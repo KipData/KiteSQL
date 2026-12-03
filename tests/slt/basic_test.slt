@@ -204,6 +204,36 @@ select abs(cast('-9223372036854775808' as bigint));
 statement ok
 drop table t_abs;
 
+# Overload resolution: an argument that is not an exact parameter type matches by implicit cast.
+statement ok
+create table t_resolve(id int primary key, s varchar(20), c char(3));
+
+statement ok
+insert into t_resolve values (0, 'ab', 'xy');
+
+query TIT
+select upper(s), char_length(s), lower(upper(s)) from t_resolve;
+----
+AB 2 ab
+
+query TI
+select upper(null), abs(null);
+----
+NULL NULL
+
+query I
+select number from table(numbers(cast(2 as tinyint))) order by number
+----
+0
+1
+
+# CHAR has no implicit cast to VARCHAR, so it still needs an explicit cast.
+statement error
+select upper(c) from t_resolve;
+
+statement ok
+drop table t_resolve;
+
 # A table function can only be the outermost expression of a FROM source. Anywhere else, e.g. as
 # an argument of another call or an operand, it has no scalar type and must be rejected.
 
