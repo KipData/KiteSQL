@@ -721,10 +721,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             }
             _ => (),
         }
-        let arg_types = {
-            let arena: &PlanArena = arena;
-            args.iter().map(move |arg| arg.return_type(arena))
-        };
+        let arg_types = args.iter().map(|arg| arg.return_type(arena));
         // Exact signature first; otherwise the first overload whose parameters
         // accept the arguments by implicit cast (see `FunctionRegistry::resolve`).
         // Arguments are cast to the declared parameter types.

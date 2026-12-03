@@ -78,9 +78,6 @@ impl<V> FunctionRegistry<V> {
         self.0.iter().map(|(_, v)| v)
     }
 
-    /// Scans the overloads of `name` once: an exact signature wins, otherwise
-    /// the first overload of the same arity whose parameters accept every
-    /// argument. On a miss `arg_types` is handed back for the next lookup.
     pub(crate) fn resolve<T, I>(
         &self,
         name: &str,
@@ -91,35 +88,27 @@ impl<V> FunctionRegistry<V> {
         I: ExactSizeIterator<Item = T> + Clone,
     {
         let start = self.0.partition_point(|(s, _)| s.name.as_ref() < name);
-        let mut fallback = None;
-        for (s, v) in self.0[start..]
+        self.0[start..]
             .iter()
             .take_while(|(s, _)| s.name.as_ref() == name)
-        {
-            if s.arg_types.len() != arg_types.len() {
-                continue;
-            }
-            let mut exact = true;
-            let accepted = arg_types.clone().zip(&s.arg_types).all(|(arg, param)| {
-                let arg = arg.borrow();
-                exact &= arg == param;
-                Self::accepts(arg, param)
-            });
-            if accepted && exact {
-                return Ok((s, v));
-            }
-            if accepted && fallback.is_none() {
-                fallback = Some((s, v));
-            }
-        }
-        fallback.ok_or(arg_types)
+            .find(|(s, _)| {
+                s.arg_types.len() == arg_types.len()
+                    && arg_types
+                        .clone()
+                        .zip(&s.arg_types)
+                        .all(|(arg, param)| Self::accepts(arg.borrow(), param))
+            })
+            .map(|(s, v)| (s, v))
+            .ok_or(arg_types)
     }
 
+    /// `can_implicit_cast` limited to the narrow -> wide direction. This drops
+    /// `DATETIME`/`TIMESTAMP -> DATE`, which would silently cut the time part.
     fn accepts(arg: &LogicalType, param: &LogicalType) -> bool {
         matches!(
             (arg, param),
             (LogicalType::Varchar(..), LogicalType::Varchar(None, _))
-        ) || LogicalType::can_implicit_cast(arg, param)
+        ) || (arg <= param && LogicalType::can_implicit_cast(arg, param))
     }
 }
 
@@ -156,6 +145,7 @@ mod tests {
         // `DATETIME -> DATE` is an implicit cast against the sort order.
         registry.insert(summary("d", vec![LogicalType::DateTime]), "d_datetime");
         registry.insert(summary("d", vec![LogicalType::Date]), "d_date");
+        registry.insert(summary("c", vec![LogicalType::Date]), "c_date");
 
         assert_eq!(resolve(&registry, LogicalType::Bigint), Some("f_bigint"));
         assert_eq!(resolve(&registry, LogicalType::Integer), Some("f_bigint"));
@@ -171,10 +161,16 @@ mod tests {
         assert!(registry
             .resolve("h", [LogicalType::Integer].iter())
             .is_err());
-        // An exact signature wins over an earlier overload that also accepts it.
+        // An exact signature is the first accepting overload.
         let d = |arg: LogicalType| registry.resolve("d", [arg].iter()).map(|(_, v)| *v).ok();
         assert_eq!(d(LogicalType::DateTime), Some("d_datetime"));
         assert_eq!(d(LogicalType::Date), Some("d_date"));
+        // Casts against the sort order (lossy `DATETIME`/`TIMESTAMP -> DATE`)
+        // are not used for resolution.
+        let c = |arg: LogicalType| registry.resolve("c", [arg].iter()).map(|(_, v)| *v).ok();
+        assert_eq!(c(LogicalType::Date), Some("c_date"));
+        assert_eq!(c(LogicalType::DateTime), None);
+        assert_eq!(c(LogicalType::TimeStamp(None, false)), None);
 
         // `get` stays an exact lookup; re-inserting a summary replaces its value.
         assert_eq!(
@@ -183,7 +179,7 @@ mod tests {
         );
         registry.insert(summary("f", vec![LogicalType::Bigint]), "f_bigint_2");
         assert_eq!(resolve(&registry, LogicalType::Integer), Some("f_bigint_2"));
-        assert_eq!(registry.values().count(), 8);
+        assert_eq!(registry.values().count(), 9);
     }
 
     #[test]
