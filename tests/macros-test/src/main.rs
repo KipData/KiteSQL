@@ -3041,6 +3041,14 @@ mod test {
         Ok(DataValue::Int32(v1.i32().unwrap() + 1))
     }));
 
+    scala_function!(MyPlusOneFunction::PLUS1(LogicalType::Bigint) -> LogicalType::Bigint => (|v1: DataValue| {
+        Ok(DataValue::Int64(v1.i64().unwrap() + 1))
+    }));
+
+    scala_function!(MyBoundedFunction::BOUNDED(LogicalType::Varchar(Some(20), CharLengthUnits::Characters)) -> LogicalType::Integer => (|_v1: DataValue| {
+        Ok(DataValue::Int32(0))
+    }));
+
     table_function!(MyTableFunction::TEST_NUMBERS(LogicalType::Integer) -> [c1: LogicalType::Integer, c2: LogicalType::Integer] => (|v1: DataValue| {
         let num = v1.i32().unwrap();
 
@@ -3126,6 +3134,33 @@ mod test {
         assert_eq!(c2.name(), "c2");
         assert_eq!(c2.datatype(), &LogicalType::Integer);
         assert!(c2.nullable());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_function_resolves_by_implicit_cast() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyPlusOneFunction::new(),
+        ))?;
+
+        database.ddl("create table t_plus1 (id int primary key, n int)")?;
+        drain_result_iter(database.run("insert into t_plus1 values (1, 41)")?)?;
+        // `plus1(BIGINT)` accepts an INT column and an integer literal.
+        let rows = collect_result_tuples(database.run("select plus1(n), plus1(5) from t_plus1")?)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DataValue::Int64(42));
+        assert_eq!(rows[0][1], DataValue::Int64(6));
+
+        // A parameter type with a length is rejected at registration.
+        assert!(matches!(
+            database.load(kite_sql::db::CatalogKind::ScalarFunction(
+                MyBoundedFunction::new()
+            )),
+            Err(DatabaseError::InvalidValue(_))
+        ));
 
         Ok(())
     }

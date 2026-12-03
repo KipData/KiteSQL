@@ -63,12 +63,14 @@ pub enum LogicalType {
     UBigint,
     Float,
     Double,
-    Char(u32, CharLengthUnits),
-    Varchar(Option<u32>, CharLengthUnits),
+    // Variant order follows the implicit cast direction (narrow -> wide), so
+    // sorted function overloads try the most specific candidate first.
     Date,
     DateTime,
-    Time(Option<u64>),
     TimeStamp(Option<u64>, bool),
+    Time(Option<u64>),
+    Char(u32, CharLengthUnits),
+    Varchar(Option<u32>, CharLengthUnits),
     // decimal (precision, scale)
     Decimal(Option<u8>, Option<u8>),
     Tuple(Vec<LogicalType>),
