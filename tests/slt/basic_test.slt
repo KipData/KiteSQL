@@ -227,9 +227,11 @@ select number from table(numbers(cast(2 as tinyint))) order by number
 0
 1
 
-# CHAR has no implicit cast to VARCHAR, so it still needs an explicit cast.
-statement error
-select upper(c) from t_resolve;
+# A CHAR argument reaches a VARCHAR parameter.
+query TT
+select upper(c), lower(upper(c)) from t_resolve;
+----
+XY xy
 
 statement ok
 drop table t_resolve;

@@ -60,6 +60,7 @@ fn format_not_null_message(column: &Option<String>, span: &Option<SqlErrorSpan>)
 pub enum DatabaseError {
     AggMiss(String),
     AmbiguousColumn(String),
+    AmbiguousFunction(String),
     CacheSizeOverFlow,
     CastFail {
         from: LogicalType,
@@ -157,6 +158,10 @@ impl fmt::Display for DatabaseError {
         match self {
             Self::AggMiss(value) => write!(f, "agg miss: {value}"),
             Self::AmbiguousColumn(value) => write!(f, "column: `{value}` is ambiguous"),
+            Self::AmbiguousFunction(value) => write!(
+                f,
+                "function: `{value}` is ambiguous for the given argument types, add explicit casts"
+            ),
             Self::CacheSizeOverFlow => f.write_str("cache size overflow"),
             Self::CastFail { from, to, span } => {
                 write!(f, "cast fail: {from} -> {to}{}", format_sql_error_loc(span))

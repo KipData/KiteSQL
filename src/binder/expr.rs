@@ -722,28 +722,22 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             _ => (),
         }
         let arg_types = args.iter().map(|arg| arg.return_type(arena));
-        // Exact signature first; otherwise the first overload whose parameters
-        // accept the arguments by implicit cast (see `FunctionRegistry::resolve`).
-        // Arguments are cast to the declared parameter types.
-        let arg_types = match self
+        if let Some((resolved, function)) = self
             .context
             .scala_functions
-            .resolve(&function_name, arg_types)
+            .resolve(&function_name, &arg_types)?
         {
-            Ok((resolved, function)) => {
-                let function = function.clone();
-                Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
-                return Ok(ScalarExpression::ScalaFunction(ScalarFunction {
-                    args,
-                    inner: ArcScalarFunctionImpl(function),
-                }));
-            }
-            Err(arg_types) => arg_types,
-        };
-        if let Ok((resolved, function)) = self
+            let function = function.clone();
+            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
+            return Ok(ScalarExpression::ScalaFunction(ScalarFunction {
+                args,
+                inner: ArcScalarFunctionImpl(function),
+            }));
+        }
+        if let Some((resolved, function)) = self
             .context
             .table_functions
-            .resolve(&function_name, arg_types)
+            .resolve(&function_name, &arg_types)?
         {
             if !table_function_source || !matches!(self.context.step_now(), QueryBindStep::From) {
                 return Err(DatabaseError::UnsupportedStmt(format!(

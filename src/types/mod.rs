@@ -63,14 +63,12 @@ pub enum LogicalType {
     UBigint,
     Float,
     Double,
-    // Variant order follows the implicit cast direction (narrow -> wide), so
-    // sorted function overloads try the most specific candidate first.
-    Date,
-    DateTime,
-    TimeStamp(Option<u64>, bool),
-    Time(Option<u64>),
     Char(u32, CharLengthUnits),
     Varchar(Option<u32>, CharLengthUnits),
+    Date,
+    DateTime,
+    Time(Option<u64>),
+    TimeStamp(Option<u64>, bool),
     // decimal (precision, scale)
     Decimal(Option<u8>, Option<u8>),
     Tuple(Vec<LogicalType>),
@@ -385,6 +383,44 @@ impl LogicalType {
         }
     }
 
+    pub(crate) fn unbounded(&self) -> Option<Cow<'_, LogicalType>> {
+        let owned = |ty: LogicalType| Some(Cow::Owned(ty));
+        match self {
+            LogicalType::SqlNull
+            | LogicalType::Boolean
+            | LogicalType::Tinyint
+            | LogicalType::UTinyint
+            | LogicalType::Smallint
+            | LogicalType::USmallint
+            | LogicalType::Integer
+            | LogicalType::UInteger
+            | LogicalType::Bigint
+            | LogicalType::UBigint
+            | LogicalType::Float
+            | LogicalType::Double
+            | LogicalType::Date
+            | LogicalType::DateTime
+            | LogicalType::Tuple(_)
+            | LogicalType::Varchar(None, CharLengthUnits::Characters)
+            | LogicalType::Varbinary(None)
+            | LogicalType::Time(None)
+            | LogicalType::TimeStamp(None, _)
+            | LogicalType::Decimal(None, None) => Some(Cow::Borrowed(self)),
+            LogicalType::Char(..) => None,
+            LogicalType::Varchar(..) => {
+                owned(LogicalType::Varchar(None, CharLengthUnits::Characters))
+            }
+            LogicalType::Varbinary(Some(_)) => owned(LogicalType::Varbinary(None)),
+            LogicalType::Time(Some(_)) => owned(LogicalType::Time(None)),
+            LogicalType::TimeStamp(Some(_), zone) => owned(LogicalType::TimeStamp(None, *zone)),
+            LogicalType::Decimal(..) => owned(LogicalType::Decimal(None, None)),
+        }
+    }
+
+    pub(crate) fn is_unbounded(&self) -> bool {
+        self.unbounded().is_some_and(|ty| ty.as_ref() == self)
+    }
+
     pub fn can_implicit_cast(from: &LogicalType, to: &LogicalType) -> bool {
         if from == to {
             return true;
@@ -456,7 +492,8 @@ impl LogicalType {
             ),
             LogicalType::Float => matches!(to, LogicalType::Double | LogicalType::Decimal(_, _)),
             LogicalType::Double => matches!(to, LogicalType::Decimal(_, _)),
-            LogicalType::Char(..) => false,
+            // CHAR does not keep trailing spaces, so any CHAR fits an unbounded VARCHAR.
+            LogicalType::Char(..) => matches!(to, LogicalType::Varchar(None, _)),
             LogicalType::Varchar(..) | LogicalType::Varbinary(..) => false,
             LogicalType::Date => matches!(
                 to,
@@ -922,6 +959,10 @@ pub(crate) mod test {
                 LogicalType::Time(None),
                 LogicalType::Char(8, CharLengthUnits::Characters),
             ),
+            (
+                LogicalType::Char(1, CharLengthUnits::Characters),
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            ),
         ];
         for (from, to) in castable {
             assert!(LogicalType::can_implicit_cast(&from, &to), "{from} -> {to}");
@@ -934,8 +975,8 @@ pub(crate) mod test {
             (LogicalType::Smallint, LogicalType::USmallint),
             (LogicalType::USmallint, LogicalType::Smallint),
             (
-                LogicalType::Char(1, CharLengthUnits::Characters),
-                LogicalType::Varchar(None, CharLengthUnits::Characters),
+                LogicalType::Char(5, CharLengthUnits::Characters),
+                LogicalType::Varchar(Some(3), CharLengthUnits::Characters),
             ),
             (
                 LogicalType::Varchar(None, CharLengthUnits::Characters),
