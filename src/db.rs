@@ -24,7 +24,7 @@ use crate::expression::function::scala::ScalarFunctionImpl;
 use crate::expression::function::table::{
     ArcTableFunctionImpl, TableFunctionCatalog, TableFunctionImpl,
 };
-use crate::expression::function::FunctionSummary;
+use crate::expression::function::FunctionRegistry;
 use crate::function::abs::Abs;
 use crate::function::char_length::CharLength;
 #[cfg(feature = "time")]
@@ -65,7 +65,7 @@ use ordered_float::OrderedFloat;
 pub use program::{Param, Program, ProgramIter};
 pub use session::{Session, SessionIter};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::mem;
 use std::ops::Deref;
@@ -107,8 +107,8 @@ impl<T> Drop for OwnedPtr<T> {
 
 pub(crate) type Execution<'a, 'p, A, T> = (ExecMetaArena<A>, (Executor<'p>, ExecArena<'p, 'a, T>));
 
-pub(crate) type ScalaFunctions = HashMap<FunctionSummary, Arc<dyn ScalarFunctionImpl>>;
-pub(crate) type TableFunctions = HashMap<FunctionSummary, TableFunctionCatalog>;
+pub(crate) type ScalaFunctions = FunctionRegistry<Arc<dyn ScalarFunctionImpl>>;
+pub(crate) type TableFunctions = FunctionRegistry<TableFunctionCatalog>;
 pub(crate) type FunctionRegistries<'a> = (&'a ScalaFunctions, &'a TableFunctions);
 
 pub enum CatalogKind {
@@ -482,17 +482,17 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
         };
 
         for ty in Abs::types() {
-            state.load_scalar_function(Abs::new(ty));
+            state.load_scalar_function(Abs::new(ty))?;
         }
-        state.load_scalar_function(CharLength::new("char_length".to_lowercase()));
-        state.load_scalar_function(CharLength::new("character_length".to_lowercase()));
+        state.load_scalar_function(CharLength::new("char_length".to_lowercase()))?;
+        state.load_scalar_function(CharLength::new("character_length".to_lowercase()))?;
         #[cfg(feature = "time")]
-        state.load_scalar_function(CurrentDate::new());
+        state.load_scalar_function(CurrentDate::new())?;
         #[cfg(feature = "time")]
-        state.load_scalar_function(CurrentTimeStamp::new());
-        state.load_scalar_function(Lower::new());
-        state.load_scalar_function(OctetLength::new());
-        state.load_scalar_function(Upper::new());
+        state.load_scalar_function(CurrentTimeStamp::new())?;
+        state.load_scalar_function(Lower::new())?;
+        state.load_scalar_function(OctetLength::new())?;
+        state.load_scalar_function(Upper::new())?;
         state.load_table_function(Numbers::new())?;
 
         Ok(Database {
@@ -765,15 +765,21 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         &self.table_arena
     }
 
-    fn load_scalar_function(&mut self, function: Arc<dyn ScalarFunctionImpl>) {
+    fn load_scalar_function(
+        &mut self,
+        function: Arc<dyn ScalarFunctionImpl>,
+    ) -> Result<(), DatabaseError> {
+        function.summary().check_arg_types()?;
         self.scala_functions
             .insert(function.summary().clone(), function);
+        Ok(())
     }
 
     fn load_table_function(
         &mut self,
         function: Arc<dyn TableFunctionImpl>,
     ) -> Result<(), DatabaseError> {
+        function.summary().check_arg_types()?;
         let summary = function.summary().clone();
         let mut schema = Schema::new();
         function.output_schema_into(self.table_arena.borrow_mut(), &mut schema);
@@ -1122,10 +1128,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
 
     pub async fn load(&mut self, kind: CatalogKind) -> Result<(), DatabaseError> {
         match kind {
-            CatalogKind::ScalarFunction(function) => {
-                self.state.load_scalar_function(function);
-                Ok(())
-            }
+            CatalogKind::ScalarFunction(function) => self.state.load_scalar_function(function),
             CatalogKind::TableFunction(function) => {
                 self.state.load_table_function(function)?;
                 self.state.recycle_table_arena()?;

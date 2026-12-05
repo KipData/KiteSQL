@@ -3041,6 +3041,38 @@ mod test {
         Ok(DataValue::Int32(v1.i32().unwrap() + 1))
     }));
 
+    scala_function!(MyPlusOneFunction::PLUS1(LogicalType::Bigint) -> LogicalType::Bigint => (|v1: DataValue| {
+        Ok(DataValue::Int64(v1.i64().unwrap() + 1))
+    }));
+
+    scala_function!(MyBoundedFunction::BOUNDED(LogicalType::Varchar(Some(20), CharLengthUnits::Characters)) -> LogicalType::Integer => (|_v1: DataValue| {
+        Ok(DataValue::Int32(0))
+    }));
+
+    scala_function!(MyDecimalFunction::ID_DEC(LogicalType::Decimal(None, None)) -> LogicalType::Decimal(None, None) => (|v1: DataValue| {
+        Ok(v1)
+    }));
+
+    scala_function!(MyPickBigintFirst::PICK(LogicalType::Bigint, LogicalType::Double) -> LogicalType::Integer => (|_v1: DataValue, _v2: DataValue| {
+        Ok(DataValue::Int32(1))
+    }));
+
+    scala_function!(MyPickDoubleFirst::PICK(LogicalType::Double, LogicalType::Bigint) -> LogicalType::Integer => (|_v1: DataValue, _v2: DataValue| {
+        Ok(DataValue::Int32(2))
+    }));
+
+    scala_function!(MyBinaryFunction::IS_BIN(LogicalType::Varbinary(None)) -> LogicalType::Boolean => (|v1: DataValue| {
+        Ok(DataValue::Boolean(!v1.is_null()))
+    }));
+
+    scala_function!(MyTimeFunction::IS_TIME(LogicalType::Time(None)) -> LogicalType::Boolean => (|v1: DataValue| {
+        Ok(DataValue::Boolean(!v1.is_null()))
+    }));
+
+    scala_function!(MyTimestampFunction::IS_TS(LogicalType::TimeStamp(None, false)) -> LogicalType::Boolean => (|v1: DataValue| {
+        Ok(DataValue::Boolean(!v1.is_null()))
+    }));
+
     table_function!(MyTableFunction::TEST_NUMBERS(LogicalType::Integer) -> [c1: LogicalType::Integer, c2: LogicalType::Integer] => (|v1: DataValue| {
         let num = v1.i32().unwrap();
 
@@ -3126,6 +3158,102 @@ mod test {
         assert_eq!(c2.name(), "c2");
         assert_eq!(c2.datatype(), &LogicalType::Integer);
         assert!(c2.nullable());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_function_resolves_by_implicit_cast() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyPlusOneFunction::new(),
+        ))?;
+
+        database.ddl("create table t_plus1 (id int primary key, n int)")?;
+        drain_result_iter(database.run("insert into t_plus1 values (1, 41)")?)?;
+        // `plus1(BIGINT)` accepts an INT column and an integer literal.
+        let rows = collect_result_tuples(database.run("select plus1(n), plus1(5) from t_plus1")?)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DataValue::Int64(42));
+        assert_eq!(rows[0][1], DataValue::Int64(6));
+
+        // A parameter type with a length is rejected at registration.
+        assert!(matches!(
+            database.load(kite_sql::db::CatalogKind::ScalarFunction(
+                MyBoundedFunction::new()
+            )),
+            Err(DatabaseError::InvalidValue(_))
+        ));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_function_accepts_bounded_arguments() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyDecimalFunction::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyBinaryFunction::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyTimeFunction::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyTimestampFunction::new(),
+        ))?;
+
+        database.ddl(
+            "create table t_bounded (id int primary key, d decimal(10,2), b varbinary(8), \
+             t time(3), ts timestamp(3))",
+        )?;
+        drain_result_iter(database.run(
+            "insert into t_bounded values \
+             (1, 12.34, x'00ff', '03:04:05.123', '2026-01-02 03:04:05.123')",
+        )?)?;
+        // Columns with a precision or length reach the unbounded parameters.
+        let rows = collect_result_tuples(
+            database.run("select id_dec(d), is_bin(b), is_time(t), is_ts(ts) from t_bounded")?,
+        )?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DataValue::Decimal(Decimal::new(1234, 2)));
+        assert_eq!(rows[0][1], DataValue::Boolean(true));
+        assert_eq!(rows[0][2], DataValue::Boolean(true));
+        assert_eq!(rows[0][3], DataValue::Boolean(true));
+
+        // `TIMESTAMP -> TIME` drops the date part, so it is not used to resolve.
+        assert!(database
+            .run("select is_time(ts) from t_bounded")
+            .and_then(collect_result_tuples)
+            .is_err());
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_load_function_reports_ambiguous_overloads() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyPickBigintFirst::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyPickDoubleFirst::new(),
+        ))?;
+
+        // Neither `pick(BIGINT, DOUBLE)` nor `pick(DOUBLE, BIGINT)` is narrower.
+        assert!(matches!(
+            database.run("select pick(1, 2)").and_then(collect_result_tuples),
+            Err(DatabaseError::AmbiguousFunction(name)) if name == "pick"
+        ));
+        let rows = collect_result_tuples(
+            database.run("select pick(1, cast(2 as double)), pick(cast(1 as double), 2)")?,
+        )?;
+        assert_eq!(rows[0][0], DataValue::Int32(1));
+        assert_eq!(rows[0][1], DataValue::Int32(2));
 
         Ok(())
     }

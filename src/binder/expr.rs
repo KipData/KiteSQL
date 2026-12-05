@@ -15,12 +15,10 @@
 use crate::errors::DatabaseError;
 use crate::expression;
 use crate::expression::agg::AggKind;
-use crate::iter_ext::Itertools;
 
 use super::{Binder, BinderContext, BoundScalarQuery, QueryBindStep, SubQueryType};
 use crate::expression::function::scala::{ArcScalarFunctionImpl, ScalarFunction};
 use crate::expression::function::table::TableFunction;
-use crate::expression::function::FunctionSummary;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::scalar_subquery::ScalarSubqueryOperator;
@@ -723,37 +721,49 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             }
             _ => (),
         }
-        let arg_types = args
-            .iter()
-            .map(|arg| arg.return_type(arena).into_owned())
-            .collect_vec();
-        let summary = FunctionSummary {
-            name: function_name.into(),
-            arg_types,
-        };
-        // TODO: a NULL literal argument has type `SqlNull`, so the exact lookup
-        // misses e.g. `upper(null)` (FunctionNotFound). PostgreSQL treats it as
-        // an unknown type that matches any parameter and returns NULL.
-        if let Some(function) = self.context.scala_functions.get(&summary) {
+        let arg_types = args.iter().map(|arg| arg.return_type(arena));
+        if let Some((resolved, function)) = self
+            .context
+            .scala_functions
+            .resolve(&function_name, &arg_types)?
+        {
+            let function = function.clone();
+            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
             return Ok(ScalarExpression::ScalaFunction(ScalarFunction {
                 args,
-                inner: ArcScalarFunctionImpl(function.clone()),
+                inner: ArcScalarFunctionImpl(function),
             }));
         }
-        if let Some(function) = self.context.table_functions.get(&summary) {
+        if let Some((resolved, function)) = self
+            .context
+            .table_functions
+            .resolve(&function_name, &arg_types)?
+        {
             if !table_function_source || !matches!(self.context.step_now(), QueryBindStep::From) {
                 return Err(DatabaseError::UnsupportedStmt(format!(
-                    "table function `{}` can only be used as a FROM source",
-                    summary.name
+                    "table function `{function_name}` can only be used as a FROM source",
                 )));
             }
+            let catalog = function.clone();
+            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
             return Ok(ScalarExpression::TableFunction(TableFunction {
                 args,
-                catalog: function.clone(),
+                catalog,
             }));
         }
 
-        Err(DatabaseError::function_not_found(summary.name.to_string()))
+        Err(DatabaseError::function_not_found(function_name))
+    }
+
+    fn cast_function_args(
+        args: &mut [ExprRef],
+        param_types: &[LogicalType],
+        arena: &mut PlanArena,
+    ) -> Result<(), DatabaseError> {
+        for (arg, param) in args.iter_mut().zip(param_types) {
+            *arg = arg.type_cast(Cow::Borrowed(param), arena)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn return_type(
