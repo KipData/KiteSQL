@@ -214,7 +214,8 @@ impl ComputedValue {
                 Cow::Owned(left.cast(&self.eval_ty)?),
                 &right.cast(&self.eval_ty)?,
             )?
-            // As for a parameter, see `DataValue::bind_from`.
+            // As a parameter in `DataValue::bind_from`, e.g. `a < $1 + 0.5` with a DOUBLE
+            // `$1` of 1e10 on an INT column scans every row up to MAX.
             .cast_saturating(&self.ty)?;
         if value.is_null() {
             return Ok(true);

@@ -763,9 +763,11 @@ impl DataValue {
         };
         self.clone_from(input);
         if self.logical_type() != *ty {
-            // Saturating is exact for a value whose type casts into `ty` losslessly, and an
-            // operand widens into its calculation. Any other value only bounds a range that
-            // keeps its predicate in the Filter, so it may land next to its matches.
+            // A value out of `ty` lands on MIN or MAX instead of failing. E.g. a DOUBLE `$1`
+            // on an INT column, whose range keeps the predicate in the Filter:
+            //   `a = $1`, 1e10   scans MAX, which the Filter drops
+            //   `a < $1`, 1e10   scans every row up to MAX
+            //   `a < $1`, NaN    the same: NaN is the greatest float, not 0
             *self = mem::replace(self, DataValue::Null).cast_saturating(ty)?;
         }
         Ok(self.is_null())
