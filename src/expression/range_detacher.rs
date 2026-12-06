@@ -214,7 +214,8 @@ impl ComputedValue {
                 Cow::Owned(left.cast(&self.eval_ty)?),
                 &right.cast(&self.eval_ty)?,
             )?
-            .cast(&self.ty)?;
+            // As for a parameter, see `DataValue::bind_from`.
+            .cast_saturating(&self.ty)?;
         if value.is_null() {
             return Ok(true);
         }

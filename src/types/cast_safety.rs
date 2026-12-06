@@ -145,12 +145,7 @@ impl DataValue {
     ) -> Result<(DataValue, CastFit), DatabaseError> {
         let value = self.cast(domain)?;
         // NaN, the greatest float, casts to 0 for an integer.
-        let is_nan = match &value {
-            DataValue::Float32(value) => value.is_nan(),
-            DataValue::Float64(value) => value.is_nan(),
-            _ => false,
-        };
-        if is_nan && to.is_integer() {
+        if value.is_nan() && to.is_integer() {
             return Err(DatabaseError::InvalidValue(format!(
                 "NaN does not cast to {to}"
             )));
@@ -167,6 +162,32 @@ impl DataValue {
             }
         };
         Ok((fitted, fit))
+    }
+
+    pub fn cast_saturating(self, to: &LogicalType) -> Result<DataValue, DatabaseError> {
+        let Some((min, max)) = to
+            .integer_range()
+            .filter(|_| self.logical_type().is_numeric())
+        else {
+            return self.cast(to);
+        };
+        if self.is_nan() {
+            return Ok(to.integer_value(max));
+        }
+        let zero = DataValue::Int8(0).cast(&self.logical_type())?;
+        let above_zero = self.partial_cmp(&zero) == Some(Ordering::Greater);
+        // A numeric cast to an integer fails only out of its range.
+        Ok(self
+            .cast(to)
+            .unwrap_or_else(|_| to.integer_value(if above_zero { max } else { min })))
+    }
+
+    fn is_nan(&self) -> bool {
+        match self {
+            DataValue::Float32(value) => value.is_nan(),
+            DataValue::Float64(value) => value.is_nan(),
+            _ => false,
+        }
     }
 
     pub fn cast_bounds(
@@ -314,6 +335,24 @@ mod test {
         }
         assert!(double(1e10).cast_fit(&Integer, &Double).is_err());
         assert!(double(f64::NAN).cast_fit(&Integer, &Double).is_err());
+
+        for (value, expected) in [
+            (double(1.5), DataValue::Int32(1)),
+            (double(1e10), DataValue::Int32(i32::MAX)),
+            (double(-1e10), DataValue::Int32(i32::MIN)),
+            (double(f64::NAN), DataValue::Int32(i32::MAX)),
+            (DataValue::Int64(-(1 << 40)), DataValue::Int32(i32::MIN)),
+        ] {
+            assert_eq!(
+                value.clone().cast_saturating(&Integer)?,
+                expected,
+                "{value}"
+            );
+        }
+        assert_eq!(
+            DataValue::Int64(-1).cast_saturating(&UInteger)?,
+            DataValue::UInt32(0)
+        );
         Ok(())
     }
 

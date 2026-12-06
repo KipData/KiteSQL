@@ -2870,6 +2870,39 @@ pub(crate) mod test {
                 vec![2],
                 range_filter,
             ),
+            // Out of the INT range or NaN, the greatest float: the range ends at MAX or MIN.
+            ("a = $1", double(1e10), vec![], range_filter),
+            (
+                "a < $1 and a > 998",
+                double(1e10),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a > $1 and a < 1",
+                double(-1e10),
+                vec![-2, -1, 0],
+                range_filter,
+            ),
+            ("a > $1", double(f64::NAN), vec![], range_filter),
+            (
+                "a < $1 and a > 998",
+                double(f64::NAN),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a < $1 + 0.5 and a > 998",
+                double(1e10),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a = $1",
+                (LogicalType::Bigint, DataValue::Int64(1 << 40)),
+                vec![],
+                range_filter,
+            ),
             // Text does not keep the order of integers.
             (
                 "a = $1",

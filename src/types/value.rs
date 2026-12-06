@@ -763,7 +763,10 @@ impl DataValue {
         };
         self.clone_from(input);
         if self.logical_type() != *ty {
-            *self = mem::replace(self, DataValue::Null).cast(ty)?;
+            // Saturating is exact for a value whose type casts into `ty` losslessly, and an
+            // operand widens into its calculation. Any other value only bounds a range that
+            // keeps its predicate in the Filter, so it may land next to its matches.
+            *self = mem::replace(self, DataValue::Null).cast_saturating(ty)?;
         }
         Ok(self.is_null())
     }
