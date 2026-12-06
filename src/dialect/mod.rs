@@ -420,6 +420,7 @@ mod tests {
             "select v, count(*) from t group by v having count(*) > 0 order by 1",
             "",
         ),
+        ("select concat_ws('-', id, v, n) from t order by id", ""),
         (
             "select substr(v, 1, 1), trim(v, 'a'), ltrim('  x') from t order by id",
             "select substring(v from 1 for 1), trim('a' from v), trim(leading ' ' from '  x') \

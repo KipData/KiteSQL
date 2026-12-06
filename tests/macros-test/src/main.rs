@@ -3109,6 +3109,7 @@ mod test {
             FunctionSummary {
                 name: "sum".into(),
                 arg_types: vec![LogicalType::Integer, LogicalType::Integer],
+                variadic: false,
             }
         );
         assert_eq!(sum, DataValue::Int32(2));
@@ -3132,6 +3133,7 @@ mod test {
             FunctionSummary {
                 name: "test_numbers".into(),
                 arg_types: vec![LogicalType::Integer],
+                variadic: false,
             }
         );
         assert_eq!(
@@ -3254,6 +3256,142 @@ mod test {
         )?;
         assert_eq!(rows[0][0], DataValue::Int32(1));
         assert_eq!(rows[0][1], DataValue::Int32(2));
+
+        Ok(())
+    }
+
+    // `Any` takes an argument of any type, uncast.
+    scala_function!(MyTypeName::TYPE_NAME(LogicalType::Any) -> LogicalType::Varchar(None, CharLengthUnits::Characters) => (|v1: DataValue| {
+        Ok(DataValue::from(v1.logical_type().to_string()))
+    }));
+
+    // `my_concat_ws(sep, value, ...)`: the separator and then one or more values of any type.
+    scala_function!(MyConcatWs::MY_CONCAT_WS(LogicalType::Varchar(None, CharLengthUnits::Characters), LogicalType::Any, ...) -> LogicalType::Varchar(None, CharLengthUnits::Characters) => (|values: Vec<DataValue>| {
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        let mut values = values.into_iter();
+        let Some(sep) = values.next().and_then(|sep| sep.utf8().map(str::to_string)) else {
+            return Ok(DataValue::Null);
+        };
+        let mut parts = Vec::new();
+        for value in values.filter(|value| !value.is_null()) {
+            parts.push(value.cast(&varchar)?.utf8().unwrap_or_default().to_string());
+        }
+        Ok(DataValue::from(parts.join(&sep)))
+    }));
+
+    // `greatest(a, ...)` over BIGINT or DOUBLE, NULL if any argument is NULL: the
+    // overload sets the result type.
+    scala_function!(MyGreatestBigint::GREATEST(LogicalType::Bigint, ...) -> LogicalType::Bigint => (|values: Vec<DataValue>| {
+        if values.iter().any(DataValue::is_null) {
+            return Ok(DataValue::Null);
+        }
+        Ok(values
+            .into_iter()
+            .reduce(|max, value| if value > max { value } else { max })
+            .unwrap_or(DataValue::Null))
+    }));
+
+    scala_function!(MyGreatestDouble::GREATEST(LogicalType::Double, ...) -> LogicalType::Double => (|values: Vec<DataValue>| {
+        if values.iter().any(DataValue::is_null) {
+            return Ok(DataValue::Null);
+        }
+        Ok(values
+            .into_iter()
+            .reduce(|max, value| if value > max { value } else { max })
+            .unwrap_or(DataValue::Null))
+    }));
+
+    table_function!(MyValuesFunction::TEST_VALUES(LogicalType::Integer, ...) -> [v: LogicalType::Integer] => (|values: Vec<DataValue>| {
+        Ok(Box::new(values.into_iter().map(|value| Ok(Tuple::new(None, vec![value]))))
+            as Box<dyn Iterator<Item = Result<Tuple, DatabaseError>> + Send>)
+    }));
+
+    #[test]
+    fn test_load_function_any_and_variadic() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(MyTypeName::new()))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(MyConcatWs::new()))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyGreatestBigint::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(
+            MyGreatestDouble::new(),
+        ))?;
+        database.load(kite_sql::db::CatalogKind::TableFunction(
+            MyValuesFunction::new(),
+        ))?;
+
+        database.ddl(
+            "create table t_any (id int primary key, a int, b bigint, c double, s varchar(10))",
+        )?;
+        drain_result_iter(
+            database
+                .run("insert into t_any values (1, 3, 7, 2.5, 'kite'), (2, 9, null, 1.5, 'sql')")?,
+        )?;
+
+        // An `Any` argument keeps its own type.
+        let rows = collect_result_tuples(
+            database
+                .run("select type_name(a), type_name(c), type_name(s) from t_any where id = 1")?,
+        )?;
+        assert_eq!(rows[0][0].utf8(), Some("Integer"));
+        assert_eq!(rows[0][1].utf8(), Some("Double"));
+        assert_eq!(rows[0][2].utf8(), Some("Varchar(Some(10), CHARACTERS)"));
+
+        // Any number of trailing arguments of mixed types.
+        let rows = collect_result_tuples(database.run(
+            "select my_concat_ws('-', s), my_concat_ws('-', s, a, c) from t_any order by id",
+        )?)?;
+        assert_eq!(rows[0][0].utf8(), Some("kite"));
+        assert_eq!(rows[0][1].utf8(), Some("kite-3-2.5"));
+        assert_eq!(rows[1][1].utf8(), Some("sql-9-1.5"));
+        // Every declared parameter is still required.
+        for sql in ["select my_concat_ws()", "select my_concat_ws(',')"] {
+            assert!(matches!(
+                database.run(sql).and_then(collect_result_tuples),
+                Err(DatabaseError::FunctionNotFound { .. })
+            ));
+        }
+
+        // The repeated parameter casts every argument; the overload picks the result type.
+        let rows = collect_result_tuples(database.run(
+            "select greatest(a), greatest(a, b), greatest(a, 4, 1, 0, 2), greatest(a, c) \
+             from t_any order by id",
+        )?)?;
+        assert_eq!(rows[0][0], DataValue::Int64(3));
+        assert_eq!(rows[0][1], DataValue::Int64(7));
+        assert_eq!(rows[0][2], DataValue::Int64(4));
+        assert_eq!(rows[0][3], DataValue::Float64(3.0.into()));
+        assert_eq!(rows[1][1], DataValue::Null);
+        assert_eq!(rows[1][2], DataValue::Int64(9));
+        assert_eq!(rows[1][3], DataValue::Float64(9.0.into()));
+        // The result type is used when binding the rest of the statement.
+        let rows = collect_result_tuples(
+            database.run("select id from t_any where greatest(a, b) + 1 > 7 order by id")?,
+        )?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DataValue::Int32(1));
+        // `greatest(BIGINT, ...)` needs at least one argument.
+        assert!(matches!(
+            database
+                .run("select greatest()")
+                .and_then(collect_result_tuples),
+            Err(DatabaseError::FunctionNotFound { .. })
+        ));
+
+        // A variadic table function.
+        let rows = collect_result_tuples(
+            database.run("select v from table(test_values(3, 1, 2)) order by v")?,
+        )?;
+        assert_eq!(
+            rows.iter().map(|row| row[0].clone()).collect::<Vec<_>>(),
+            vec![
+                DataValue::Int32(1),
+                DataValue::Int32(2),
+                DataValue::Int32(3)
+            ]
+        );
 
         Ok(())
     }

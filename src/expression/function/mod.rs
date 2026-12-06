@@ -26,10 +26,37 @@ pub mod table;
 pub struct FunctionSummary {
     pub name: Arc<str>,
     pub arg_types: Vec<LogicalType>,
+    pub variadic: bool,
 }
 
 impl FunctionSummary {
+    pub(crate) fn accepts_arity(&self, n: usize) -> bool {
+        if self.variadic {
+            n >= self.arg_types.len()
+        } else {
+            n == self.arg_types.len()
+        }
+    }
+
+    pub(crate) fn param_types(&self, n: usize) -> impl Iterator<Item = &LogicalType> {
+        let extra = if self.variadic {
+            n.saturating_sub(self.arg_types.len())
+        } else {
+            0
+        };
+        self.arg_types
+            .iter()
+            .chain(self.arg_types.last().into_iter().cycle().take(extra))
+            .take(n)
+    }
+
     pub(crate) fn check_arg_types(&self) -> Result<(), DatabaseError> {
+        if self.variadic && self.arg_types.is_empty() {
+            return Err(DatabaseError::InvalidValue(format!(
+                "variadic function `{}` must declare a parameter to repeat",
+                self.name
+            )));
+        }
         for ty in &self.arg_types {
             if !ty.is_unbounded() {
                 return Err(DatabaseError::InvalidValue(format!(
@@ -65,6 +92,7 @@ fn cast_rank(ty: &LogicalType) -> u8 {
         LogicalType::Varbinary(_) => 18,
         LogicalType::Char(..) => 19,
         LogicalType::Varchar(..) => 20,
+        LogicalType::Any => 21,
     }
 }
 
@@ -78,6 +106,7 @@ fn cmp_summary(a: &FunctionSummary, b: &FunctionSummary) -> Ordering {
                 .cmp(b.arg_types.iter().map(cast_rank))
         })
         .then_with(|| a.arg_types.cmp(&b.arg_types))
+        .then_with(|| a.variadic.cmp(&b.variadic))
 }
 
 #[derive(Debug)]
@@ -124,10 +153,10 @@ impl<V> FunctionRegistry<V> {
         let mut ambiguous = false;
         let candidates = || {
             self.0[start..end].iter().filter(|(s, _)| {
-                s.arg_types.len() == arg_types.len()
+                s.accepts_arity(arg_types.len())
                     && arg_types
                         .clone()
-                        .zip(&s.arg_types)
+                        .zip(s.param_types(arg_types.len()))
                         .all(|(arg, param)| Self::accepts(arg.borrow(), param))
             })
         };
@@ -136,14 +165,22 @@ impl<V> FunctionRegistry<V> {
                 best = Some(candidate);
                 continue;
             };
-            if Self::prefers(arg_types.clone(), &current.0, &candidate.0) {
-                continue;
-            }
-            if Self::prefers(arg_types.clone(), &candidate.0, &current.0) {
-                best = Some(candidate);
-                ambiguous = false;
-            } else {
-                ambiguous = true;
+            match (
+                Self::prefers(arg_types.clone(), &current.0, &candidate.0),
+                Self::prefers(arg_types.clone(), &candidate.0, &current.0),
+            ) {
+                // Same parameter types for this call: a fixed arity beats a variadic one.
+                (true, true) => {
+                    if current.0.variadic && !candidate.0.variadic {
+                        best = Some(candidate);
+                    }
+                }
+                (true, false) => (),
+                (false, true) => {
+                    best = Some(candidate);
+                    ambiguous = false;
+                }
+                (false, false) => ambiguous = true,
             }
         }
         if let Some(best) = best {
@@ -163,12 +200,13 @@ impl<V> FunctionRegistry<V> {
     }
 
     fn prefers<T: Borrow<LogicalType>>(
-        arg_types: impl Iterator<Item = T>,
+        arg_types: impl ExactSizeIterator<Item = T>,
         a: &FunctionSummary,
         b: &FunctionSummary,
     ) -> bool {
+        let n = arg_types.len();
         arg_types
-            .zip(a.arg_types.iter().zip(&b.arg_types))
+            .zip(a.param_types(n).zip(b.param_types(n)))
             .all(|(arg, (a, b))| {
                 if *arg.borrow() == LogicalType::SqlNull {
                     cast_rank(a) >= cast_rank(b)
@@ -179,7 +217,8 @@ impl<V> FunctionRegistry<V> {
     }
 
     fn accepts(arg: &LogicalType, param: &LogicalType) -> bool {
-        arg.unbounded().is_some_and(|ty| ty.as_ref() == param)
+        *param == LogicalType::Any
+            || arg.unbounded().is_some_and(|ty| ty.as_ref() == param)
             || (cast_rank(arg) <= cast_rank(param) && LogicalType::can_implicit_cast(arg, param))
     }
 }
@@ -193,6 +232,14 @@ mod tests {
         FunctionSummary {
             name: name.into(),
             arg_types,
+            variadic: false,
+        }
+    }
+
+    fn variadic(name: &str, arg_types: Vec<LogicalType>) -> FunctionSummary {
+        FunctionSummary {
+            variadic: true,
+            ..summary(name, arg_types)
         }
     }
 
@@ -453,5 +500,107 @@ mod tests {
         assert!(!check(LogicalType::TimeStamp(Some(3), false)));
         assert!(!check(LogicalType::Decimal(Some(10), None)));
         assert!(!check(LogicalType::Decimal(None, Some(2))));
+
+        assert!(check(LogicalType::Any));
+        assert!(variadic("f", vec![LogicalType::Any])
+            .check_arg_types()
+            .is_ok());
+        assert!(variadic("f", vec![]).check_arg_types().is_err());
+    }
+
+    #[test]
+    fn test_resolve_any_parameter() {
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        let mut registry = FunctionRegistry::default();
+        registry.insert(summary("f", vec![LogicalType::Any]), "f_any");
+        registry.insert(summary("f", vec![LogicalType::Bigint]), "f_bigint");
+        registry.insert(
+            summary("g", vec![LogicalType::Integer, LogicalType::Any]),
+            "g_integer_any",
+        );
+        registry.insert(
+            summary("g", vec![LogicalType::Any, LogicalType::Integer]),
+            "g_any_integer",
+        );
+
+        // A declared type that accepts the argument beats `Any`.
+        assert_eq!(resolve(&registry, LogicalType::Integer), Some("f_bigint"));
+        // `Any` takes what no declared type accepts.
+        assert_eq!(resolve(&registry, varchar.clone()), Some("f_any"));
+        assert_eq!(resolve(&registry, LogicalType::Boolean), Some("f_any"));
+        // NULL prefers the widest overload, which is `Any`.
+        assert_eq!(resolve(&registry, LogicalType::SqlNull), Some("f_any"));
+        // `Any` does not change the arity.
+        assert_eq!(found(&registry, "f", &[]), None);
+
+        let args = [LogicalType::Integer, varchar.clone()];
+        assert_eq!(found(&registry, "g", &args), Some("g_integer_any"));
+        let args = [varchar, LogicalType::Integer];
+        assert_eq!(found(&registry, "g", &args), Some("g_any_integer"));
+        let ints = [LogicalType::Integer, LogicalType::Integer];
+        assert!(matches!(
+            registry.resolve("g", &ints.iter()),
+            Err(DatabaseError::AmbiguousFunction(_))
+        ));
+    }
+
+    #[test]
+    fn test_resolve_variadic() {
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        let mut registry = FunctionRegistry::default();
+        // `c(VARCHAR, Any, ...)`: a separator and one or more values.
+        registry.insert(
+            variadic("c", vec![varchar.clone(), LogicalType::Any]),
+            "c_variadic",
+        );
+        registry.insert(variadic("m", vec![LogicalType::Double]), "m_double");
+        registry.insert(variadic("m", vec![LogicalType::Bigint]), "m_bigint");
+        registry.insert(
+            summary("m", vec![LogicalType::Bigint, LogicalType::Bigint]),
+            "m_bigint_2",
+        );
+
+        let c = |args: &[LogicalType]| found(&registry, "c", args);
+        assert_eq!(
+            c(&[varchar.clone(), LogicalType::Integer]),
+            Some("c_variadic")
+        );
+        assert_eq!(
+            c(&[
+                varchar.clone(),
+                LogicalType::Integer,
+                LogicalType::Double,
+                LogicalType::Date
+            ]),
+            Some("c_variadic")
+        );
+        // Every declared parameter is still required and checked.
+        assert_eq!(c(&[]), None);
+        assert_eq!(c(std::slice::from_ref(&varchar)), None);
+        assert_eq!(c(&[LogicalType::Boolean, LogicalType::Integer]), None);
+
+        let m = |args: &[LogicalType]| found(&registry, "m", args);
+        assert_eq!(m(&[]), None);
+        assert_eq!(m(&[LogicalType::Integer]), Some("m_bigint"));
+        // Each repeated argument must be accepted by the repeated parameter.
+        assert_eq!(
+            m(&[
+                LogicalType::Integer,
+                LogicalType::Float,
+                LogicalType::Integer
+            ]),
+            Some("m_double")
+        );
+        assert_eq!(m(&[LogicalType::Integer, varchar]), None);
+        // For the same parameter types, a fixed arity beats a variadic one.
+        let ints = [LogicalType::Integer, LogicalType::Integer];
+        assert_eq!(m(&ints), Some("m_bigint_2"));
+
+        // Variadic and fixed summaries are distinct registry keys.
+        assert_eq!(
+            registry.get(&variadic("m", vec![LogicalType::Bigint])),
+            Some(&"m_bigint")
+        );
+        assert_eq!(registry.get(&summary("m", vec![LogicalType::Bigint])), None);
     }
 }

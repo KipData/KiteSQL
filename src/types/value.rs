@@ -1144,6 +1144,7 @@ impl DataValue {
 
                 DataValue::Tuple(values)
             }
+            LogicalType::Any => unreachable!("`Any` is only a function parameter type"),
         }
     }
 
@@ -1489,6 +1490,7 @@ impl DataValue {
                 }
                 return Ok(());
             }
+            LogicalType::Any => unreachable!("`Any` is only a function parameter type"),
         };
         let mut discard = [0u8; 8];
         reader.read_exact(&mut discard[..size])?;
@@ -1599,6 +1601,7 @@ impl DataValue {
                 }
                 Ok(DataValue::Tuple(values))
             }
+            LogicalType::Any => unreachable!("`Any` is only a function parameter type"),
         }
     }
 
@@ -1799,7 +1802,7 @@ impl DataValue {
 
     pub fn cast(self, to: &LogicalType) -> Result<DataValue, DatabaseError> {
         let from = self.logical_type();
-        if &from == to {
+        if &from == to || matches!(to, LogicalType::Any) {
             return Ok(self);
         }
 

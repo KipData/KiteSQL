@@ -104,6 +104,7 @@ fn cast_type_code(ty: &LogicalType) -> u16 {
         LogicalType::Decimal(_, _) => unreachable!("DECIMAL requires the `decimal` feature"),
         LogicalType::Tuple(_) => CAST_TUPLE,
         LogicalType::Varbinary(_) => CAST_BINARY,
+        LogicalType::Any => unreachable!("`Any` is rejected by `cast_create`"),
     }
 }
 
@@ -562,6 +563,9 @@ pub fn cast_create(
     from: &LogicalType,
     to: &LogicalType,
 ) -> Result<CastEvaluatorRef, DatabaseError> {
+    if matches!(from, LogicalType::Any) || matches!(to, LogicalType::Any) {
+        return Err(cast_fail(from.clone(), to.clone()));
+    }
     if from == to {
         return Ok(CastEvaluatorRef::new(
             cast_pos(from, to),

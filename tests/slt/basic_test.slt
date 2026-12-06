@@ -236,6 +236,38 @@ XY xy
 statement ok
 drop table t_resolve;
 
+# `concat_ws(sep, value, ...)` joins the non-NULL values of any type.
+statement ok
+create table t_concat_ws (id int primary key, s varchar(10), n int, d double, b boolean);
+
+statement ok
+insert into t_concat_ws values (1, 'kite', 3, 2.5, true), (2, null, null, null, null);
+
+query TTT
+select concat_ws('-', s, n, d, b), concat_ws(', ', s), concat_ws('', 'a', 'b', 'c') from t_concat_ws where id = 1;
+----
+kite-3-2.5-true kite abc
+
+# Every value NULL gives an empty string.
+query II
+select char_length(concat_ws('-', s, n, d, b)), char_length(concat_ws(', ', s)) from t_concat_ws where id = 2;
+----
+0 0
+
+query TT
+select concat_ws(null, 'a'), concat_ws(',', null, 'x', null, 'y') from t_concat_ws where id = 1;
+----
+NULL x,y
+
+statement error
+select concat_ws(',');
+
+statement error
+select concat_ws();
+
+statement ok
+drop table t_concat_ws;
+
 # A table function can only be the outermost expression of a FROM source. Anywhere else, e.g. as
 # an argument of another call or an operand, it has no scalar type and must be rejected.
 

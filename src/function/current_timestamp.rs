@@ -38,6 +38,7 @@ impl CurrentTimeStamp {
             summary: FunctionSummary {
                 name: function_name.into(),
                 arg_types: Vec::new(),
+                variadic: false,
             },
         })
     }
