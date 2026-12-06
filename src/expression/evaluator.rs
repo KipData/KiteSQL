@@ -260,7 +260,10 @@ impl ScalarExpression {
                             arena.expression(*trim_what_expr).eval(arena, tuple)?,
                             &LogicalType::Varchar(None, CharLengthUnits::Characters),
                         )?;
-                        trim_what = value.utf8().unwrap_or("").to_owned();
+                        let Some(trim_what_str) = value.utf8() else {
+                            return Ok(Cow::Owned(DataValue::Null));
+                        };
+                        trim_what = trim_what_str.to_owned();
                     }
                     let string_trimmed = trim_string(string, &trim_what, *trim_where);
 
@@ -667,6 +670,46 @@ mod tests {
                 .into_owned(),
             DataValue::Boolean(false)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn trim_with_null_operand_is_null() -> Result<(), DatabaseError> {
+        let table_arena = TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let cases = [
+            (
+                DataValue::from("xhellox".to_string()),
+                DataValue::from("x".to_string()),
+                Some("hello"),
+            ),
+            (
+                DataValue::from("xhellox".to_string()),
+                DataValue::Null,
+                None,
+            ),
+            (DataValue::Null, DataValue::from("x".to_string()), None),
+            (DataValue::Null, DataValue::Null, None),
+        ];
+        for (value, trim_what, expected) in cases {
+            let expr = arena.alloc_expression(value.into());
+            let trim_what_expr = Some(arena.alloc_expression(trim_what.into()));
+            let trim = arena.alloc_expression(ScalarExpression::Trim {
+                expr,
+                trim_what_expr,
+                trim_where: None,
+            });
+            let expected =
+                expected.map_or(DataValue::Null, |value| DataValue::from(value.to_string()));
+
+            assert_eq!(
+                arena
+                    .expression(trim)
+                    .eval::<crate::types::tuple::Tuple>(&arena, None)?
+                    .into_owned(),
+                expected
+            );
+        }
         Ok(())
     }
 
