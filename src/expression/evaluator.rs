@@ -281,12 +281,13 @@ impl ScalarExpression {
                 }
                 Ok(Cow::Owned(DataValue::Tuple(values)))
             }
-            ScalarExpression::ScalaFunction(ScalarFunction { inner, args, .. }) => {
+            ScalarExpression::ScalaFunction(function) => {
+                let ScalarFunction { inner, args } = function;
                 let value = match tuple {
                     Some(tuple) => inner.eval(args, arena, Some(&InputRef(tuple)))?,
                     None => inner.eval(args, arena, None)?,
                 };
-                value.cast(inner.return_type()).map(Cow::Owned)
+                value.cast(&function.return_type(arena)).map(Cow::Owned)
             }
             ScalarExpression::Empty => unreachable!(),
             ScalarExpression::If {
