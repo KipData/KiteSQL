@@ -157,6 +157,7 @@ pub(super) fn expr(expr: &Expr<'_>) -> Result<ast::Expr, DatabaseError> {
             name: ast::ObjectName(vec![ident(name.0)]),
             args: vec![ast::FunctionArg::Wildcard],
             distinct: false,
+            separator: None,
             over: over(filter_over.as_ref())?,
             span: ast::Span::empty(),
         }),
@@ -179,6 +180,7 @@ fn literal(literal: &Literal<'_>) -> Result<ast::Expr, DatabaseError> {
             name: ast::ObjectName(vec![ident(function)]),
             args: Vec::new(),
             distinct: false,
+            separator: None,
             over: None,
             span: ast::Span::empty(),
         })
@@ -295,6 +297,7 @@ pub(super) fn function(
             .map(|arg| expr(arg).map(ast::FunctionArg::Expr))
             .collect::<Result<_, _>>()?,
         distinct,
+        separator: None,
         over: over(tail)?,
         span: ast::Span::empty(),
     }))

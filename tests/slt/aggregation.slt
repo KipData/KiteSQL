@@ -139,6 +139,37 @@ select group_concat(v), group_concat(distinct id % 2) from ss;
 ----
 10,x 1,0
 
+# MySQL's SEPARATOR clause sets the separator; a NULL one joins with nothing.
+query TTTT
+select group_concat(v separator ';'), group_concat(distinct id % 2 separator ''),
+       group_concat(v separator 'ab'), group_concat(v separator null) from ss;
+----
+10;x 10 10abx 10x
+
+query T
+select group_concat(v separator ';') from ss where id > 2;
+----
+NULL
+
+# SQLite's second argument is the separator too.
+query TT
+select group_concat(v, ';'), group_concat(v, null) from ss;
+----
+10;x 10x
+
+# As in SQLite, DISTINCT allows no second argument; SEPARATOR still works with it.
+statement error
+select group_concat(distinct v, ';') from ss;
+
+statement error
+select group_concat(v, ';' separator ',') from ss;
+
+statement error
+select sum(id separator ';') from ss;
+
+statement error
+select group_concat(v order by id) from ss;
+
 statement ok
 drop table ss;
 

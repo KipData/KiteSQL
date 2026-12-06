@@ -2042,7 +2042,37 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             }
         }
         let function_name = func.name.to_string().to_lowercase();
-
+        let is_group_concat = function_name == AggKind::GroupConcat.name();
+        if let Some(separator) = &func.separator {
+            if !is_group_concat {
+                return Err(attach_span_if_absent(
+                    DatabaseError::UnsupportedStmt(format!(
+                        "`{function_name}` does not take a separator"
+                    )),
+                    func_span,
+                ));
+            }
+            // `SEPARATOR` stands for the second argument, so it cannot come with one.
+            if func.args.len() != 1 {
+                return Err(attach_span_if_absent(
+                    DatabaseError::MisMatch(
+                        "number of group_concat() parameters with SEPARATOR",
+                        "1",
+                    ),
+                    func_span,
+                ));
+            }
+            let separator = self.bind_expr(separator, arena)?;
+            args.push(arena.alloc_expression(separator));
+        } else if is_group_concat && func.distinct && func.args.len() > 1 {
+            // As in SQLite; only the `SEPARATOR` clause can set a DISTINCT call's separator.
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(
+                    "DISTINCT aggregates must have exactly one argument".to_string(),
+                ),
+                func_span,
+            ));
+        }
         if let Some(over) = &func.over {
             let Some(kind) = WindowFunctionKind::from_name(&function_name) else {
                 return Err(attach_span_if_absent(

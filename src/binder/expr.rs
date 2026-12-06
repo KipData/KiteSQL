@@ -624,11 +624,21 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 LogicalType::Double
             }
             AggKind::GroupConcat => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch(
-                        "number of group_concat() parameters",
-                        "1",
-                    ));
+                match args.as_slice() {
+                    [_] => (),
+                    [_, separator] => {
+                        if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
+                            return Err(DatabaseError::UnsupportedStmt(
+                                "the group_concat() separator must be a constant".to_string(),
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(DatabaseError::MisMatch(
+                            "number of group_concat() parameters",
+                            "1 or 2",
+                        ))
+                    }
                 }
                 LogicalType::Varchar(None, CharLengthUnits::Characters)
             }

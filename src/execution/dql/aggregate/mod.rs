@@ -58,10 +58,12 @@ pub trait Accumulator: MaybeSend {
     fn reset(&mut self);
 }
 
-pub(crate) fn create_accumulator(
+pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
     kind: AggKind,
     ty: &crate::types::LogicalType,
     distinct: bool,
+    args: &[ExprRef],
+    arena: &A,
 ) -> Result<Box<dyn Accumulator>, DatabaseError> {
     Ok(match (kind, distinct) {
         (AggKind::Count, false) => Box::new(CountAccumulator::new()),
@@ -72,7 +74,20 @@ pub(crate) fn create_accumulator(
         (AggKind::Max, _) => Box::new(MinMaxAccumulator::new(true)),
         (AggKind::Avg, distinct) => Box::new(AvgAccumulator::new(distinct)),
         (AggKind::Total, distinct) => Box::new(TotalAccumulator::new(distinct)),
-        (AggKind::GroupConcat, distinct) => Box::new(GroupConcatAccumulator::new(distinct)),
+        (AggKind::GroupConcat, distinct) => {
+            let separator = match args.get(1).map(|arg| arena.expression(*arg)) {
+                None => ",".to_string(),
+                // A NULL separator joins the values with nothing between them, as in SQLite.
+                Some(ScalarExpression::Constant(DataValue::Null)) => String::new(),
+                Some(ScalarExpression::Constant(separator)) => separator.to_string(),
+                Some(_) => {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "the group_concat() separator must be a constant".to_string(),
+                    ))
+                }
+            };
+            Box::new(GroupConcatAccumulator::new(distinct, separator))
+        }
     })
 }
 
@@ -84,12 +99,15 @@ pub(crate) fn push_accumulators(
 ) -> Result<(), DatabaseError> {
     for expr in exprs {
         let ScalarExpression::AggCall {
-            kind, ty, distinct, ..
+            kind,
+            ty,
+            distinct,
+            args,
         } = arena.expression(*expr)
         else {
             unreachable!("push_accumulators called with non-aggregate expression {expr}")
         };
-        accs.push(create_accumulator(*kind, ty, *distinct)?);
+        accs.push(create_accumulator(*kind, ty, *distinct, args, arena)?);
     }
     Ok(())
 }
@@ -129,11 +147,6 @@ pub(crate) fn aggregate_arg<'a, T: TupleLike + ?Sized>(
     let ScalarExpression::AggCall { args, .. } = arena.expression(agg_call) else {
         unreachable!()
     };
-    if args.len() > 1 {
-        return Err(DatabaseError::UnsupportedStmt(
-            "currently aggregate functions only support a single Column as a parameter".to_string(),
-        ));
-    }
     arena.expression(args[0]).eval(arena, Some(tuple))
 }
 
