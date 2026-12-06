@@ -168,16 +168,32 @@ substantially more work on large inputs.
 ### User-Defined Function: `features = ["macros"]`
 ```rust
 scala_function!(TestFunction::test(LogicalType::Integer, LogicalType::Integer) -> LogicalType::Integer => |v1: DataValue, v2: DataValue| {
-    let plus_binary_evaluator = EvaluatorFactory::binary_create(LogicalType::Integer, BinaryOperator::Plus)?;
-    let value = plus_binary_evaluator.binary_eval(&v1, &v2);
-
-    let plus_unary_evaluator = EvaluatorFactory::unary_create(LogicalType::Integer, UnaryOperator::Minus)?;
-    Ok(plus_unary_evaluator.unary_eval(&value))
+    let value = binary_create(Cow::Owned(LogicalType::Integer), BinaryOperator::Plus)?
+        .binary_eval(Cow::Owned(v1), &v2)?;
+    unary_create(Cow::Owned(LogicalType::Integer), UnaryOperator::Minus)?.unary_eval(&value)
 });
 
-let kite_sql = DataBaseBuilder::path("./data")
-    .register_scala_function(TestFunction::new())
-    .build()?;
+let mut kite_sql = DataBaseBuilder::path("./data").build_rocksdb()?;
+kite_sql.load(CatalogKind::ScalarFunction(TestFunction::new()))?;
+```
+
+A trailing `, ...` lets the last parameter repeat one or more times, and the closure then
+receives every argument in one `Vec<DataValue>`. A `LogicalType::Any` parameter accepts an
+argument of any type and passes it uncast.
+```rust
+// my_concat_ws(sep, value, ...)
+scala_function!(MyConcatWs::my_concat_ws(LogicalType::Varchar(None, CharLengthUnits::Characters), LogicalType::Any, ...) -> LogicalType::Varchar(None, CharLengthUnits::Characters) => |values: Vec<DataValue>| {
+    let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+    let mut values = values.into_iter();
+    let Some(sep) = values.next().and_then(|sep| sep.utf8().map(str::to_string)) else {
+        return Ok(DataValue::Null);
+    };
+    let mut parts = Vec::new();
+    for value in values.filter(|value| !value.is_null()) {
+        parts.push(value.cast(&varchar)?.utf8().unwrap_or_default().to_string());
+    }
+    Ok(DataValue::from(parts.join(&sep)))
+});
 ```
 
 ### User-Defined Table Function: `features = ["macros"]`
@@ -186,18 +202,14 @@ table_function!(MyTableFunction::test_numbers(LogicalType::Integer) -> [c1: Logi
     let num = v1.i32().unwrap();
 
     Ok(Box::new((0..num)
-        .into_iter()
-        .map(|i| Ok(Tuple {
-            id: None,
-            values: vec![
-                DataValue::Int32(Some(i)),
-                DataValue::Int32(Some(i)),
-            ]
-        }))) as TableFunctionIter)
+        .map(|i| Ok(Tuple::new(None, vec![
+            DataValue::Int32(i),
+            DataValue::Int32(i),
+        ])))) as TableFunctionIter)
 }));
-let kite_sql = DataBaseBuilder::path("./data")
-   .register_table_function(MyTableFunction::new())
-   .build()?;
+
+let mut kite_sql = DataBaseBuilder::path("./data").build_rocksdb()?;
+kite_sql.load(CatalogKind::TableFunction(MyTableFunction::new()))?;
 ```
 
 ### Optimizer
