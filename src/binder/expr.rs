@@ -631,6 +631,16 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 }
                 LogicalType::Varchar(None, CharLengthUnits::Characters)
             }
+            AggKind::GroupConcatWith(ref options) => {
+                // The value, then one argument per sort key.
+                if args.len() != 1 + options.order_by.len() {
+                    return Err(DatabaseError::MisMatch(
+                        "number of group_concat() parameters",
+                        "1 plus one per ORDER BY key",
+                    ));
+                }
+                LogicalType::Varchar(None, CharLengthUnits::Characters)
+            }
         };
         Ok(ScalarExpression::AggCall {
             distinct: is_distinct,

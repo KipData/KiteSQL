@@ -134,9 +134,9 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
                 }
                 (args, LogicalType::Bigint)
             }
-            WindowFunctionKind::Aggregate(agg_kind) => {
+            WindowFunctionKind::Aggregate(ref agg_kind) => {
                 let ScalarExpression::AggCall { args, ty, .. } =
-                    self.bind_aggregate_function(agg_kind, args, false, arena)?
+                    self.bind_aggregate_function(agg_kind.clone(), args, false, arena)?
                 else {
                     unreachable!()
                 };

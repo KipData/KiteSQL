@@ -1,0 +1,88 @@
+statement ok
+create table gc (id int primary key, g int, b varchar(10), n int);
+
+statement ok
+insert into gc values (1, 1, 'x', 3), (2, 1, 'y', 1), (3, 1, 'z', 2), (4, 2, 'x', null), (5, 2, null, 5), (6, 2, 'x', 4);
+
+query T
+select group_concat(b) from gc;
+----
+x,y,z,x,x
+
+query T
+select group_concat(b separator '|') from gc;
+----
+x|y|z|x|x
+
+query T
+select group_concat(b separator ',') from gc;
+----
+x,y,z,x,x
+
+query T
+select group_concat(b order by b desc) from gc;
+----
+z,y,x,x,x
+
+query T
+select group_concat(b order by n separator '') from gc;
+----
+yzxxx
+
+query T
+select group_concat(b order by n nulls first) from gc;
+----
+x,y,z,x,x
+
+query T
+select group_concat(b order by n desc nulls first, id) from gc;
+----
+x,x,x,z,y
+
+query T
+select group_concat(distinct b order by b separator ';') from gc;
+----
+x;y;z
+
+query IT
+select g, group_concat(b order by id desc separator '-') from gc group by g order by g;
+----
+1 z-y-x
+2 x-x
+
+query T
+select group_concat(b order by n) from gc where id > 100;
+----
+NULL
+
+query T
+select group_concat(id order by n separator '+') from gc where g = 2;
+----
+6+5+4
+
+statement ok
+create view gcv as select g, group_concat(b order by n desc separator '/') as bs from gc group by g;
+
+query IT
+select g, bs from gcv order by g;
+----
+1 x/z/y
+2 x/x
+
+statement ok
+drop view gcv;
+
+statement error
+select count(b order by b) from gc;
+
+statement error
+select upper(b separator '|') from gc;
+
+statement error
+select group_concat(b separator '|') over () from gc;
+
+statement error
+select group_concat(b limit 1) from gc;
+
+statement ok
+drop table gc;

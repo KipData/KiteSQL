@@ -18,7 +18,7 @@ use crate::planner::ExprRef;
 use crate::types::LogicalType;
 use kite_sql_serde_macros::ReferenceSerialization;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
 pub enum WindowFunctionKind {
     RowNumber,
     Rank,
@@ -36,7 +36,7 @@ impl WindowFunctionKind {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::RowNumber => "row_number",
             Self::Rank => "rank",

@@ -38,7 +38,7 @@ use crate::db::{
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression;
-use crate::expression::agg::AggKind;
+use crate::expression::agg::{AggKind, GroupConcatOptions, GroupConcatOrder};
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::expression::window::WindowFunctionKind;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
@@ -2042,6 +2042,16 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             }
         }
         let function_name = func.name.to_string().to_lowercase();
+        let has_clauses = !func.order_by.is_empty() || func.separator.is_some();
+        if has_clauses && (function_name != "group_concat" || func.over.is_some()) {
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(format!(
+                    "ORDER BY or SEPARATOR inside the arguments of `{function_name}()`{} is not supported",
+                    if func.over.is_some() { " with OVER" } else { "" }
+                )),
+                func_span,
+            ));
+        }
 
         if let Some(over) = &func.over {
             let Some(kind) = WindowFunctionKind::from_name(&function_name) else {
@@ -2057,13 +2067,54 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 .map_err(|err| attach_span_if_absent(err, func_span));
         }
 
-        let result = if let Some(kind) = AggKind::from_name(&function_name) {
+        let result = if has_clauses {
+            self.bind_group_concat_with(func, args, arena)
+        } else if let Some(kind) = AggKind::from_name(&function_name) {
             self.bind_aggregate_function(kind, args, func.distinct, arena)
         } else {
             self.table_function_source = table_function_source;
             self.bind_function_call(function_name, args, arena)
         };
         result.map_err(|err| attach_span_if_absent(err, func_span))
+    }
+
+    /// Binds `group_concat(value [ORDER BY key [ASC|DESC] [NULLS FIRST|LAST], ...] [SEPARATOR 'sep'])`.
+    /// The sort keys become extra arguments after the value; the separator and the directions are
+    /// carried by [`AggKind::GroupConcatWith`].
+    fn bind_group_concat_with(
+        &mut self,
+        func: &Function,
+        mut args: Vec<ExprRef>,
+        arena: &mut PlanArena,
+    ) -> Result<ScalarExpression, DatabaseError> {
+        if args.len() != 1 {
+            return Err(DatabaseError::MisMatch(
+                "number of group_concat() parameters",
+                "1",
+            ));
+        }
+        let mut order_by = Vec::with_capacity(func.order_by.len());
+        for key in &func.order_by {
+            let expr = self.bind_expr(&key.expr, arena)?;
+            args.push(arena.alloc_expression(expr));
+            order_by.push(GroupConcatOrder {
+                asc: key.asc.unwrap_or(true),
+                nulls_first: key.nulls_first.unwrap_or(false),
+            });
+        }
+        let options = GroupConcatOptions {
+            separator: func
+                .separator
+                .clone()
+                .unwrap_or_else(|| GroupConcatOptions::DEFAULT_SEPARATOR.to_string()),
+            order_by,
+        };
+        Ok(ScalarExpression::AggCall {
+            distinct: func.distinct,
+            kind: options.into_kind(),
+            args,
+            ty: LogicalType::Varchar(None, CharLengthUnits::Characters),
+        })
     }
 
     fn bind_window_call(

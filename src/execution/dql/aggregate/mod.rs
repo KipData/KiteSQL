@@ -59,7 +59,7 @@ pub trait Accumulator: MaybeSend {
 }
 
 pub(crate) fn create_accumulator(
-    kind: AggKind,
+    kind: &AggKind,
     ty: &crate::types::LogicalType,
     distinct: bool,
 ) -> Result<Box<dyn Accumulator>, DatabaseError> {
@@ -73,6 +73,9 @@ pub(crate) fn create_accumulator(
         (AggKind::Avg, distinct) => Box::new(AvgAccumulator::new(distinct)),
         (AggKind::Total, distinct) => Box::new(TotalAccumulator::new(distinct)),
         (AggKind::GroupConcat, distinct) => Box::new(GroupConcatAccumulator::new(distinct)),
+        (AggKind::GroupConcatWith(options), distinct) => {
+            Box::new(GroupConcatAccumulator::with_options(distinct, options))
+        }
     })
 }
 
@@ -89,7 +92,7 @@ pub(crate) fn push_accumulators(
         else {
             unreachable!("push_accumulators called with non-aggregate expression {expr}")
         };
-        accs.push(create_accumulator(*kind, ty, *distinct)?);
+        accs.push(create_accumulator(kind, ty, *distinct)?);
     }
     Ok(())
 }
@@ -126,9 +129,24 @@ pub(crate) fn aggregate_arg<'a, T: TupleLike + ?Sized>(
     tuple: &'a T,
     arena: &'a (dyn MetaArena + '_),
 ) -> Result<Cow<'a, DataValue>, DatabaseError> {
-    let ScalarExpression::AggCall { args, .. } = arena.expression(agg_call) else {
+    let ScalarExpression::AggCall { kind, args, .. } = arena.expression(agg_call) else {
         unreachable!()
     };
+    if let AggKind::GroupConcatWith(options) = kind {
+        if !options.order_by.is_empty() {
+            // The value and its sort keys, which the accumulator splits again.
+            return args
+                .iter()
+                .map(|arg| {
+                    arena
+                        .expression(*arg)
+                        .eval(arena, Some(tuple))
+                        .map(Cow::into_owned)
+                })
+                .collect::<Result<_, _>>()
+                .map(|values| Cow::Owned(DataValue::Tuple(values)));
+        }
+    }
     if args.len() > 1 {
         return Err(DatabaseError::UnsupportedStmt(
             "currently aggregate functions only support a single Column as a parameter".to_string(),

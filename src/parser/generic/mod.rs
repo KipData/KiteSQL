@@ -142,7 +142,7 @@ fn unsupported(message: impl Into<String>) -> DatabaseError {
 #[cfg(test)]
 mod tests {
     use super::parse_sql;
-    use crate::ast::{SetExpr, Statement};
+    use crate::ast::{Expr, SelectItem, SetExpr, Statement};
 
     #[test]
     fn parses_optimizer_hint() {
@@ -158,6 +158,32 @@ mod tests {
             select.optimizer_hint.as_deref().map(str::trim),
             Some("FORCE_AGG_SPILL")
         );
+    }
+
+    #[test]
+    fn parses_group_concat_order_by_and_separator() {
+        let statements =
+            parse_sql("SELECT group_concat(a ORDER BY b DESC, c SEPARATOR '|') FROM t").unwrap();
+        let Statement::Query(query) = &statements[0] else {
+            panic!("expected query statement");
+        };
+        let SetExpr::Select(select) = query.body.as_ref() else {
+            panic!("expected select query");
+        };
+        let SelectItem::UnnamedExpr(Expr::Function(function)) = &select.projection[0] else {
+            panic!("expected a function call");
+        };
+        assert_eq!(function.args.len(), 1);
+        assert_eq!(function.separator.as_deref(), Some("|"));
+        let directions = function
+            .order_by
+            .iter()
+            .map(|key| key.asc)
+            .collect::<Vec<_>>();
+        assert_eq!(directions, vec![Some(false), None]);
+
+        // Clauses that are not lowered are rejected instead of being dropped.
+        assert!(parse_sql("SELECT group_concat(a LIMIT 1) FROM t").is_err());
     }
 }
 // GRCOV_EXCL_STOP

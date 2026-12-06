@@ -133,6 +133,10 @@ pub struct Function {
     pub name: ObjectName,
     pub args: Vec<FunctionArg>,
     pub distinct: bool,
+    /// `ORDER BY` inside the argument list, as in `group_concat(a ORDER BY b)`.
+    pub order_by: Vec<OrderByExpr>,
+    /// `SEPARATOR 'text'` inside the argument list, as in `group_concat(a SEPARATOR '|')`.
+    pub separator: Option<String>,
     pub over: Option<WindowSpec>,
     pub span: Span,
 }
