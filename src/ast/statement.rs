@@ -103,6 +103,9 @@ pub struct CreateTable {
 pub struct ColumnDef {
     pub name: Ident,
     pub data_type: LogicalType,
+    /// The type as the definition spelled it (`TINYTEXT`, `INT(11)`), kept for `DESCRIBE`
+    /// when the dialect asks for it; typing always uses `data_type`.
+    pub declared_type: Option<String>,
     pub options: Vec<ColumnOption>,
     pub span: Span,
 }

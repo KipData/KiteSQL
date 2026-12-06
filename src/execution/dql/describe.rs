@@ -136,7 +136,11 @@ fn fill_describe_row(values: &mut Vec<DataValue>, column: &ColumnCatalog, defaul
         unit: CharLengthUnits::Characters,
     });
     values.push(DataValue::Utf8 {
-        value: datatype.to_string().into(),
+        value: column
+            .declared_type()
+            .map(str::to_string)
+            .unwrap_or_else(|| datatype.to_string())
+            .into(),
         ty: Utf8Type::Variable(None),
         unit: CharLengthUnits::Characters,
     });

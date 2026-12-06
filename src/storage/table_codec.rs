@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use crate::catalog::view::View;
-use crate::catalog::{ColumnCatalog, ColumnRelation, TableId, TableMeta, TableName};
+use crate::catalog::{
+    ColumnCatalog, ColumnExtensions, ColumnRelation, TableId, TableMeta, TableName,
+};
 use crate::db::{ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::optimizer::core::cm_sketch::{CountMinSketchMeta, CountMinSketchPage};
@@ -969,20 +971,26 @@ impl TableCodec {
         DataValue::decode_reference_value(&mut Cursor::new(Self::strip_stamp(bytes)?))
     }
 
+    /// The column's encoding, then its extension records, if any (see [`ColumnExtensions`]).
     fn encode_column_value_into(
         col: &ColumnCatalog,
         value: &mut Bytes,
         arena: &(impl MetaArena + ?Sized),
     ) -> Result<(), DatabaseError> {
-        col.encode(value, true, arena)
+        col.encode(value, true, arena)?;
+        col.desc().extensions.write_records(value)
     }
 
+    /// Decodes a column record; one without extension records, as every record written
+    /// before they existed, decodes with no extensions.
     pub fn decode_column<T: StorageTransaction, R: Read>(
         reader: &mut R,
         arena: &mut (impl MetaArena + ?Sized),
         context: &mut ReferenceDecodeContext<'_, T>,
     ) -> Result<ColumnCatalog, DatabaseError> {
-        ColumnCatalog::decode::<T, R, _>(reader, Some(context), arena)
+        let mut column = ColumnCatalog::decode::<T, R, _>(reader, Some(context), arena)?;
+        column.desc_mut().extensions = ColumnExtensions::read_records(reader)?;
+        Ok(column)
     }
 
     pub fn decode_index_statistics<T: StorageTransaction>(
@@ -1140,6 +1148,7 @@ mod tests {
     };
     use crate::optimizer::core::statistics_meta::IndexStatistics;
     use crate::planner::{PlanArena, TableArenaCell};
+    use crate::serdes::ReferenceSerialization;
     use crate::storage::table_codec::{Bytes, TableCodec};
     use crate::storage::TestTransaction;
     use crate::types::index::{Index, IndexMeta, IndexType, IndexValType};
@@ -1533,6 +1542,104 @@ mod tests {
 
         assert_eq!(TableCodec::decode_index(&bytes)?, tuple_id);
 
+        Ok(())
+    }
+
+    /// A column record as `main` wrote it before extension records existed: column `c2`,
+    /// `VARCHAR(20)` in characters, not null, table 7, column 3.
+    const COLUMN_RECORD_WITHOUT_EXTENSIONS: [u8; 35] = [
+        2, 0, 0, 0, 99, 50, 1, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 13, 1, 20, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    ];
+
+    fn fixture_column() -> ColumnCatalog {
+        let mut col = ColumnCatalog::new(
+            "c2".to_string(),
+            false,
+            ColumnDesc::new(
+                LogicalType::Varchar(Some(20), CharLengthUnits::Characters),
+                None,
+                false,
+                None,
+            )
+            .unwrap(),
+        );
+        col.summary_mut().relation = ColumnRelation::Table {
+            table_id: 7,
+            column_id: 3,
+        };
+        col
+    }
+
+    #[test]
+    fn column_records_stay_compatible() -> Result<(), DatabaseError> {
+        let table_arena = TableArenaCell::default();
+        let mut plan_arena = PlanArena::new(&table_arena);
+        let encode = |col: &ColumnCatalog, plan_arena: &PlanArena<'_>| {
+            TableCodec::default()
+                .with_column(7, col, true, plan_arena, |_, value| {
+                    Ok::<_, DatabaseError>(value.to_vec())
+                })
+                .unwrap()
+        };
+
+        // A record written before extensions existed decodes, with none set.
+        let old = TableCodec::decode_column::<TestTransaction, _>(
+            &mut Cursor::new(COLUMN_RECORD_WITHOUT_EXTENSIONS),
+            &mut plan_arena,
+            &mut Default::default(),
+        )?;
+        assert_eq!(old, fixture_column());
+        assert_eq!(old.declared_type(), None);
+
+        // A column without extensions is still written byte for byte as before.
+        assert_eq!(
+            encode(&fixture_column(), &plan_arena),
+            COLUMN_RECORD_WITHOUT_EXTENSIONS
+        );
+
+        // With a declared type, the record is the old one plus a trailing extension record.
+        let mut declared = fixture_column();
+        declared.desc_mut().extensions.declared_type = Some("TINYTEXT".into());
+        let bytes = encode(&declared, &plan_arena);
+        assert_eq!(bytes[..35], COLUMN_RECORD_WITHOUT_EXTENSIONS);
+        assert_eq!(
+            bytes[35..],
+            [&[1u8, 8, 0, 0, 0][..], b"TINYTEXT"].concat()[..]
+        );
+        let decoded = TableCodec::decode_column::<TestTransaction, _>(
+            &mut Cursor::new(&bytes),
+            &mut plan_arena,
+            &mut Default::default(),
+        )?;
+        assert_eq!(decoded, declared);
+        assert_eq!(decoded.declared_type(), Some("TINYTEXT"));
+
+        // A reader that predates extensions decodes the column and ignores the records.
+        let earlier = ColumnCatalog::decode::<TestTransaction, _, _>(
+            &mut Cursor::new(&bytes),
+            None,
+            &mut plan_arena,
+        )?;
+        assert_eq!(earlier, fixture_column());
+
+        // Unknown records, from a later version, are skipped.
+        let mut later = bytes.clone();
+        later.extend_from_slice(&[9, 2, 0, 0, 0, 0xAB, 0xCD]);
+        let decoded = TableCodec::decode_column::<TestTransaction, _>(
+            &mut Cursor::new(&later),
+            &mut plan_arena,
+            &mut Default::default(),
+        )?;
+        assert_eq!(decoded, declared);
+
+        // A truncated record is an error, not a silent default.
+        assert!(TableCodec::decode_column::<TestTransaction, _>(
+            &mut Cursor::new(&bytes[..bytes.len() - 1]),
+            &mut plan_arena,
+            &mut Default::default(),
+        )
+        .is_err());
         Ok(())
     }
 

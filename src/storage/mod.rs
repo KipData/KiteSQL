@@ -463,6 +463,9 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             if new_column.name() == old_column_name {
                 found = true;
                 new_column.set_name(new_column_name.to_string());
+                if new_column.datatype() != new_data_type {
+                    new_column.desc_mut().extensions.declared_type = None;
+                }
                 new_column.desc_mut().column_datatype = new_data_type.clone();
                 match default_change {
                     DefaultChange::NoChange => {

@@ -321,6 +321,7 @@ fn column_def(column: &ColumnDefinition<'_>) -> Result<ast::ColumnDef, DatabaseE
     Ok(ast::ColumnDef {
         name: name(&column.col_name),
         data_type,
+        declared_type: None,
         options,
         span: ast::Span::empty(),
     })

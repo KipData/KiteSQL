@@ -322,6 +322,7 @@ impl Lower<'_> {
 
         Ok(ast::ColumnDef {
             name: self.ident(column.name),
+            declared_type: self.types.declared_column_type(&column.data_type),
             data_type: self.column_type(column.data_type)?,
             options,
             span: column_span,

@@ -33,6 +33,14 @@ pub trait DataTypeMapper {
     fn map_column_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
         self.map_data_type(data_type)
     }
+
+    /// The type text to keep for a column definition, shown by `DESCRIBE` instead of the
+    /// mapped type, for dialects whose tools compare it with what they declared.
+    ///
+    /// The default implementation keeps none, so `DESCRIBE` shows the mapped type.
+    fn declared_column_type(&self, _data_type: &DataType) -> Option<String> {
+        None
+    }
 }
 
 /// The built-in type mapping.

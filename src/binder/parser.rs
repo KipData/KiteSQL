@@ -60,6 +60,7 @@ use crate::types::value::{DataValue, Utf8Type};
 use crate::types::{CharLengthUnits, ColumnId, LogicalType};
 use std::borrow::Cow;
 use std::slice;
+use std::sync::Arc;
 
 pub fn command_type(stmt: &Statement) -> Result<CommandType, DatabaseError> {
     Ok(match stmt {
@@ -703,6 +704,7 @@ where
     ) -> Result<ColumnCatalog, DatabaseError> {
         let column_name = lower_ident(&column_def.name).into_owned();
         let mut column_desc = ColumnDesc::new(column_def.data_type.clone(), None, false, None)?;
+        column_desc.extensions.declared_type = column_def.declared_type.as_deref().map(Arc::from);
         let mut nullable = true;
         let mut is_primary = false;
 

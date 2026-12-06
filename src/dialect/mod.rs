@@ -308,6 +308,116 @@ mod tests {
         Ok(())
     }
 
+    #[derive(Debug)]
+    struct DeclaredTypeDialect;
+
+    impl DataTypeMapper for DeclaredTypeDialect {
+        fn declared_column_type(&self, data_type: &DataType) -> Option<String> {
+            Some(data_type.to_string())
+        }
+    }
+
+    impl SqlDialect for DeclaredTypeDialect {
+        fn name(&self) -> &str {
+            "declared"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            SqlParser::new(&GenericDialect {})
+                .with_type_mapper(self)
+                .parse(sql)
+        }
+    }
+
+    async fn described_types<S: Storage, D: SqlDialect>(
+        db: &Database<S, D>,
+    ) -> Result<Vec<DataValue>, DatabaseError> {
+        Ok(query(db, "describe t")
+            .await?
+            .into_iter()
+            .map(|mut row| row.swap_remove(1))
+            .collect())
+    }
+
+    fn texts(values: &[&str]) -> Vec<DataValue> {
+        values
+            .iter()
+            .map(|value| DataValue::from(value.to_string()))
+            .collect()
+    }
+
+    async fn create_declared_table<S: Storage, D: SqlDialect>(
+        db: &mut Database<S, D>,
+    ) -> Result<(), DatabaseError> {
+        db.ddl("create table t (id int(11) primary key, name varchar(20), flag boolean)")
+            .await?;
+        db.ddl("alter table t add column note varchar(5)").await
+    }
+
+    #[test]
+    async fn declared_column_type_is_shown_by_describe() -> Result<(), DatabaseError> {
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(DeclaredTypeDialect)
+            .build_in_memory()
+            .await?;
+        create_declared_table(&mut db).await?;
+        assert_eq!(
+            described_types(&db).await?,
+            texts(&["INT(11)", "VARCHAR(20)", "BOOLEAN", "VARCHAR(5)"])
+        );
+        db.run("insert into t values (1, 'a', true, 'b')")
+            .await?
+            .done()
+            .await?;
+        assert_eq!(query(&db, "select id, name from t").await?.len(), 1);
+
+        // By default DESCRIBE shows the mapped type, as before.
+        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        create_declared_table(&mut generic).await?;
+        let mapped = described_types(&generic).await?;
+        assert_ne!(mapped, described_types(&db).await?);
+        assert_eq!(
+            mapped,
+            texts(&[
+                &LogicalType::Integer.to_string(),
+                &LogicalType::Varchar(Some(20), crate::types::CharLengthUnits::Characters)
+                    .to_string(),
+                &LogicalType::Boolean.to_string(),
+                &LogicalType::Varchar(Some(5), crate::types::CharLengthUnits::Characters)
+                    .to_string(),
+            ])
+        );
+        Ok(())
+    }
+
+    #[cfg(all(feature = "rocksdb", not(feature = "async")))]
+    #[test]
+    fn declared_column_type_survives_reopening() -> Result<(), DatabaseError> {
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        {
+            let mut db = DataBaseBuilder::path(dir.path())
+                .dialect(DeclaredTypeDialect)
+                .build_rocksdb()?;
+            create_declared_table(&mut db)?;
+            // A type change drops the declared text, which no longer describes the column.
+            db.ddl("alter table t alter column note type varchar(9)")?;
+        }
+        // Stored with the column, so it does not depend on the dialect that reads it.
+        let mut db = DataBaseBuilder::path(dir.path()).build_rocksdb()?;
+        db.load(crate::db::CatalogKind::Table("t".into()))?;
+        assert_eq!(
+            described_types(&db)?,
+            texts(&[
+                "INT(11)",
+                "VARCHAR(20)",
+                "BOOLEAN",
+                &LogicalType::Varchar(Some(9), crate::types::CharLengthUnits::Characters)
+                    .to_string(),
+            ])
+        );
+        Ok(())
+    }
+
     #[test]
     async fn dyn_dialect_switches_at_runtime() -> Result<(), DatabaseError> {
         let mut dialect = DynDialect::new();
