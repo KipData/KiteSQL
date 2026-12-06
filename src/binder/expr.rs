@@ -434,6 +434,23 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 arena,
             )?;
         }
+        if matches!(
+            op,
+            expression::BinaryOperator::Plus
+                | expression::BinaryOperator::Minus
+                | expression::BinaryOperator::Multiply
+                | expression::BinaryOperator::Divide
+                | expression::BinaryOperator::Modulo
+        ) {
+            let dialect_ty = self.context.dialect.arithmetic_return_type(
+                &op,
+                &left_expr.return_type(arena),
+                &right_expr.return_type(arena),
+            );
+            if let Some(ty) = dialect_ty {
+                return Self::dialect_arithmetic(op, left_expr, right_expr, ty, arena);
+            }
+        }
         let left_ty = left_expr.return_type(arena);
         let right_ty = right_expr.return_type(arena);
         let ty = match &op {
@@ -476,6 +493,40 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             right_expr,
             evaluator: None,
             ty,
+        })
+    }
+
+    /// Arithmetic typed `ty` by [`SqlDialect::arithmetic_return_type`]. A `DECIMAL(p, s)`
+    /// result is computed in `DECIMAL` without precision or scale, so integer operands are
+    /// converted rather than divided as integers, and then cast to `ty`, which rounds it to
+    /// scale `s`. Any other type casts both operands to it.
+    ///
+    /// [`SqlDialect::arithmetic_return_type`]: crate::dialect::SqlDialect::arithmetic_return_type
+    fn dialect_arithmetic(
+        op: expression::BinaryOperator,
+        left_expr: ExprRef,
+        right_expr: ExprRef,
+        ty: LogicalType,
+        arena: &mut PlanArena,
+    ) -> Result<ScalarExpression, DatabaseError> {
+        let operand_ty = match ty {
+            LogicalType::Decimal(..) => LogicalType::Decimal(None, None),
+            ref ty => ty.clone(),
+        };
+        let binary = ScalarExpression::Binary {
+            op,
+            left_expr: left_expr.type_cast(Cow::Borrowed(&operand_ty), arena)?,
+            right_expr: right_expr.type_cast(Cow::Borrowed(&operand_ty), arena)?,
+            evaluator: None,
+            ty: operand_ty.clone(),
+        };
+        if operand_ty == ty {
+            return Ok(binary);
+        }
+        Ok(ScalarExpression::TypeCast {
+            expr: arena.alloc_expression(binary),
+            ty,
+            evaluator: None,
         })
     }
 
@@ -614,7 +665,14 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 if args.len() != 1 {
                     return Err(DatabaseError::MisMatch("number of avg() parameters", "1"));
                 }
-                LogicalType::Double
+                match self
+                    .context
+                    .dialect
+                    .avg_return_type(&args[0].return_type(arena))
+                {
+                    Some(ty @ LogicalType::Decimal(..)) => ty,
+                    _ => LogicalType::Double,
+                }
             }
             AggKind::Total => {
                 if args.len() != 1 {

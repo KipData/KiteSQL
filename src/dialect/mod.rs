@@ -14,6 +14,7 @@
 
 use crate::ast::Statement;
 use crate::errors::DatabaseError;
+use crate::expression::BinaryOperator;
 #[cfg(feature = "parser")]
 use crate::parser::generic::SqlParser;
 #[cfg(feature = "sqlite-parser")]
@@ -68,6 +69,34 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     /// open transaction as it was.
     fn begin_commits_active_transaction(&self) -> bool {
         false
+    }
+
+    /// Returns the result type of the arithmetic `left op right` (`+`, `-`, `*`, `/` or `%`).
+    ///
+    /// Called by the binder with the operand types. Return `None` to keep the built-in type.
+    /// When the result is `DECIMAL`, the operation is computed in `DECIMAL`, integer operands
+    /// included (so `7 / 2` is `3.5`, not `3`), and rounded half away from zero to the scale of
+    /// the returned type when it has one. Any other returned type casts both operands to it.
+    ///
+    /// The default implementation returns `None` for all operands.
+    fn arithmetic_return_type(
+        &self,
+        _op: &BinaryOperator,
+        _left: &LogicalType,
+        _right: &LogicalType,
+    ) -> Option<LogicalType> {
+        None
+    }
+
+    /// Returns the result type of `AVG` over an argument of type `arg`.
+    ///
+    /// Called by the binder. Return `None` to keep the built-in `DOUBLE`. Only `DOUBLE` and
+    /// `DECIMAL` are honoured: an `AVG` typed `DECIMAL(p, s)` is summed exactly and its quotient
+    /// rounded half away from zero to scale `s` (left unrounded when `s` is not set).
+    ///
+    /// The default implementation returns `None` for all types.
+    fn avg_return_type(&self, _arg: &LogicalType) -> Option<LogicalType> {
+        None
     }
 }
 
@@ -218,6 +247,19 @@ impl SqlDialect for DynDialect {
 
     fn begin_commits_active_transaction(&self) -> bool {
         self.current().begin_commits_active_transaction()
+    }
+
+    fn arithmetic_return_type(
+        &self,
+        op: &BinaryOperator,
+        left: &LogicalType,
+        right: &LogicalType,
+    ) -> Option<LogicalType> {
+        self.current().arithmetic_return_type(op, left, right)
+    }
+
+    fn avg_return_type(&self, arg: &LogicalType) -> Option<LogicalType> {
+        self.current().avg_return_type(arg)
     }
 }
 
@@ -390,6 +432,91 @@ mod tests {
         assert_eq!(
             text(query(&custom, sql).await?),
             ["false", "true", "true", "true", "1", "0", "true"]
+        );
+
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct ExactArithmeticDialect;
+
+    impl SqlDialect for ExactArithmeticDialect {
+        fn name(&self) -> &str {
+            "test_exact_arithmetic"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn arithmetic_return_type(
+            &self,
+            op: &BinaryOperator,
+            left: &LogicalType,
+            right: &LogicalType,
+        ) -> Option<LogicalType> {
+            let exact = |ty: &LogicalType| {
+                ty.is_signed_numeric()
+                    || ty.is_unsigned_numeric()
+                    || matches!(ty, LogicalType::Decimal(..))
+            };
+            let scale = matches!(op, BinaryOperator::Divide).then_some(4);
+            (exact(left) && exact(right)).then_some(LogicalType::Decimal(None, scale))
+        }
+
+        fn avg_return_type(&self, arg: &LogicalType) -> Option<LogicalType> {
+            arg.is_signed_numeric()
+                .then_some(LogicalType::Decimal(None, Some(4)))
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    async fn arithmetic_and_avg_return_types() -> Result<(), DatabaseError> {
+        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        let mut custom = DataBaseBuilder::path(".")
+            .dialect(ExactArithmeticDialect)
+            .build_in_memory()
+            .await?;
+        let ddl = "create table t (id int primary key, n int)";
+        generic.ddl(ddl).await?;
+        custom.ddl(ddl).await?;
+        let sql = "insert into t values (1, 1), (2, 2), (3, 2), (4, null)";
+        generic.run(sql).await?.done().await?;
+        custom.run(sql).await?.done().await?;
+        // Trailing zeros of a DECIMAL are not significant here.
+        let text = |rows: Vec<Vec<DataValue>>| -> Vec<String> {
+            rows[0]
+                .iter()
+                .map(|value| match value {
+                    DataValue::Decimal(decimal) => decimal.normalize().to_string(),
+                    value => value.to_string(),
+                })
+                .collect()
+        };
+        let sql = "select 7 / 2, 1 / 3, 10 % 3, 2 * 3 - 1, 1.5 + 1";
+        assert_eq!(
+            text(query(&generic, sql).await?),
+            ["3", "0", "1", "5", "2.5"]
+        );
+        // `1.5` is a DOUBLE literal, so the dialect keeps the engine's type for it.
+        assert_eq!(
+            text(query(&custom, sql).await?),
+            ["3.5", "0.3333", "1", "5", "2.5"]
+        );
+
+        let sql = "select avg(n), avg(id), avg(n * 1.0) from t";
+        assert_eq!(
+            text(query(&generic, sql).await?),
+            ["1.6666666666666667", "2.5", "1.6666666666666667"]
+        );
+        assert_eq!(
+            text(query(&custom, sql).await?),
+            ["1.6667", "2.5", "1.6666666666666667"]
+        );
+        assert_eq!(
+            text(query(&custom, "select avg(n) from t where id > 10").await?),
+            ["NULL"]
         );
 
         Ok(())

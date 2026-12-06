@@ -59,9 +59,15 @@ crate::define_cast_evaluator!(decimal_to_double_cast_eval, DataValue::Decimal(va
         )
     })?)))
 });
-crate::define_cast_evaluator!(decimal_to_decimal_cast_eval, DataValue::Decimal(value) => {
-    Ok(DataValue::Decimal(value))
-});
+crate::define_cast_evaluator!(
+    decimal_to_decimal_cast_eval { scale: Option<u8> },
+    DataValue::Decimal(value) => |this| {
+        let mut decimal = value;
+        DataValue::decimal_round_f(&this.scale, &mut decimal);
+
+        Ok(DataValue::Decimal(decimal))
+    }
+);
 crate::define_cast_evaluator!(
     decimal_to_char_cast_eval {
         len: u32,
@@ -163,7 +169,7 @@ mod test {
             DataValue::Float64(OrderedFloat(12.5))
         );
         assert_eq!(
-            decimal_to_decimal_cast_eval(value.clone()).unwrap(),
+            decimal_to_decimal_cast_eval(None, value.clone()).unwrap(),
             DataValue::Decimal(Decimal::new(125, 1))
         );
         assert_eq!(

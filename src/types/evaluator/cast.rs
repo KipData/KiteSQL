@@ -818,9 +818,11 @@ pub fn cast_create(
         }
         #[cfg(feature = "decimal")]
         (LogicalType::Decimal(_, _), to) => match to {
+            LogicalType::Decimal(precision, scale) => {
+                cast_decimal_ref!(from, to, *precision, *scale)
+            }
             LogicalType::Float
             | LogicalType::Double
-            | LogicalType::Decimal(_, _)
             | LogicalType::Tinyint
             | LogicalType::Smallint
             | LogicalType::Integer
@@ -1192,7 +1194,10 @@ impl CastEvaluatorRef {
             (CAST_DECIMAL, to_code) => match to_code {
                 CAST_FLOAT => run!(decimal_to_float_cast_eval),
                 CAST_DOUBLE => run!(decimal_to_double_cast_eval),
-                CAST_DECIMAL => run!(decimal_to_decimal_cast_eval),
+                CAST_DECIMAL => {
+                    let (_, scale) = decimal_param(params);
+                    run!(decimal_to_decimal_cast_eval { scale })
+                }
                 CAST_CHAR => {
                     let (len, unit) = string_param(params);
                     let len = len.expect("char cast must have fixed length");
