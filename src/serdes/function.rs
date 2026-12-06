@@ -109,6 +109,7 @@ mod tests {
         let summary = FunctionSummary {
             name: name.into(),
             arg_types: vec![LogicalType::Integer],
+            variadic: false,
         };
         let mut bytes = Vec::new();
         summary

@@ -836,7 +836,7 @@ impl LogicalType {
                 zone: *zone,
             },
             LogicalType::Decimal(_, _) => TupleValueSerializableImpl::Decimal,
-            LogicalType::SqlNull | LogicalType::Tuple(_) => unreachable!(),
+            LogicalType::SqlNull | LogicalType::Tuple(_) | LogicalType::Any => unreachable!(),
         }
     }
 }

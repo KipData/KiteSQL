@@ -39,6 +39,7 @@ impl Numbers {
             summary: FunctionSummary {
                 name: function_name.into(),
                 arg_types: vec![LogicalType::Integer],
+                variadic: false,
             },
         })
     }

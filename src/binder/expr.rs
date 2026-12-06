@@ -19,6 +19,7 @@ use crate::expression::agg::AggKind;
 use super::{Binder, BinderContext, BoundScalarQuery, QueryBindStep, SubQueryType};
 use crate::expression::function::scala::{ArcScalarFunctionImpl, ScalarFunction};
 use crate::expression::function::table::TableFunction;
+use crate::expression::function::FunctionSummary;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::scalar_subquery::ScalarSubqueryOperator;
@@ -728,7 +729,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             .resolve(&function_name, &arg_types)?
         {
             let function = function.clone();
-            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
+            Self::cast_function_args(&mut args, resolved, arena)?;
             return Ok(ScalarExpression::ScalaFunction(ScalarFunction {
                 args,
                 inner: ArcScalarFunctionImpl(function),
@@ -745,7 +746,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 )));
             }
             let catalog = function.clone();
-            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
+            Self::cast_function_args(&mut args, resolved, arena)?;
             return Ok(ScalarExpression::TableFunction(TableFunction {
                 args,
                 catalog,
@@ -757,11 +758,14 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
 
     fn cast_function_args(
         args: &mut [ExprRef],
-        param_types: &[LogicalType],
+        summary: &FunctionSummary,
         arena: &mut PlanArena,
     ) -> Result<(), DatabaseError> {
+        let param_types = summary.param_types(args.len());
         for (arg, param) in args.iter_mut().zip(param_types) {
-            *arg = arg.type_cast(Cow::Borrowed(param), arena)?;
+            if *param != LogicalType::Any {
+                *arg = arg.type_cast(Cow::Borrowed(param), arena)?;
+            }
         }
         Ok(())
     }
