@@ -181,18 +181,9 @@ A trailing `, ...` lets the last parameter repeat one or more times, and the clo
 receives every argument in one `Vec<DataValue>`. A `LogicalType::Any` parameter accepts an
 argument of any type and passes it uncast.
 ```rust
-// my_concat_ws(sep, value, ...)
-scala_function!(MyConcatWs::my_concat_ws(LogicalType::Varchar(None, CharLengthUnits::Characters), LogicalType::Any, ...) -> LogicalType::Varchar(None, CharLengthUnits::Characters) => |values: Vec<DataValue>| {
-    let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
-    let mut values = values.into_iter();
-    let Some(sep) = values.next().and_then(|sep| sep.utf8().map(str::to_string)) else {
-        return Ok(DataValue::Null);
-    };
-    let mut parts = Vec::new();
-    for value in values.filter(|value| !value.is_null()) {
-        parts.push(value.cast(&varchar)?.utf8().unwrap_or_default().to_string());
-    }
-    Ok(DataValue::from(parts.join(&sep)))
+// count_non_null(value, ...): how many arguments, of any type, are not NULL
+scala_function!(CountNonNull::count_non_null(LogicalType::Any, ...) -> LogicalType::Integer => |values: Vec<DataValue>| {
+    Ok(DataValue::Int32(values.iter().filter(|value| !value.is_null()).count() as i32))
 });
 ```
 
