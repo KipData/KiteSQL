@@ -543,7 +543,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
 
     pub(crate) fn bind_unary_op_expr(
         &mut self,
-        expr: ExprRef,
+        mut expr: ExprRef,
         op: expression::UnaryOperator,
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
@@ -560,9 +560,31 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             return Err(DatabaseError::UnsupportedUnaryOperator(ty.into_owned(), op));
         }
         let ty = if let expression::UnaryOperator::Not = op {
+            // The boolean evaluator assumes a boolean operand, and constant folding
+            // picks it from the result type, so a non-boolean operand must fail here.
+            let ty = expr.return_type(arena);
+            if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
+                return Err(DatabaseError::UnsupportedUnaryOperator(ty.into_owned(), op));
+            }
             LogicalType::Boolean
         } else {
-            expr.return_type(arena).into_owned()
+            let ty = expr.return_type(arena).into_owned();
+            // Negate unsigned operands in the signed type of the same width, and declare that
+            // type, so parents (casts, comparisons) see the type the value actually has.
+            let signed_ty = match ty {
+                LogicalType::UTinyint => Some(LogicalType::Tinyint),
+                LogicalType::USmallint => Some(LogicalType::Smallint),
+                LogicalType::UInteger => Some(LogicalType::Integer),
+                LogicalType::UBigint => Some(LogicalType::Bigint),
+                _ => None,
+            };
+            match signed_ty {
+                Some(signed_ty) if op == expression::UnaryOperator::Minus => {
+                    expr = expr.type_cast(Cow::Borrowed(&signed_ty), arena)?;
+                    signed_ty
+                }
+                _ => ty,
+            }
         };
 
         Ok(ScalarExpression::Unary {
