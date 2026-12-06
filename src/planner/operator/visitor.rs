@@ -748,6 +748,7 @@ pub(crate) mod tests {
             Operator::Insert(InsertOperator {
                 table: crate::catalog::table::DmlTable::default(),
                 is_overwrite: false,
+                identity_zero_generates: false,
             }),
             Operator::Update(UpdateOperator {
                 table: crate::catalog::table::DmlTable::default(),

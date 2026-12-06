@@ -20,6 +20,9 @@ use kite_sql_serde_macros::ReferenceSerialization;
 pub struct InsertOperator {
     pub(crate) table: DmlTable,
     pub is_overwrite: bool,
+    /// Whether 0 in the identity column generates a value (see
+    /// [`SqlDialect::identity_zero_generates`](crate::dialect::SqlDialect::identity_zero_generates)).
+    pub identity_zero_generates: bool,
 }
 
 impl Explain for InsertOperator {

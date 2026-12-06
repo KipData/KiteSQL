@@ -440,6 +440,12 @@ where
                 column_def,
             } => {
                 let column = self.bind_column(column_def, None)?;
+                if column.is_identity() {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "adding an identity column to an existing table is not supported"
+                            .to_string(),
+                    ));
+                }
 
                 if !is_valid_identifier(column.name()) {
                     return Err(attach_span_if_absent(
@@ -647,6 +653,11 @@ where
         let mut columns = Vec::with_capacity(create.columns.len());
         for (i, column) in create.columns.iter().enumerate() {
             columns.push(self.bind_column(column, Some(i))?);
+            if columns.iter().filter(|column| column.is_identity()).count() > 1 {
+                return Err(DatabaseError::UnsupportedStmt(
+                    "a table can have only one identity column".to_string(),
+                ));
+            }
         }
         let mut composite_unique_keys = Vec::new();
         for constraint in &create.constraints {
@@ -708,6 +719,7 @@ where
 
         for option in &column_def.options {
             match option {
+                ColumnOption::Identity => column_desc.extensions.identity = true,
                 ColumnOption::Null => nullable = true,
                 ColumnOption::NotNull => nullable = false,
                 ColumnOption::PrimaryKey => {
@@ -730,6 +742,20 @@ where
                         expr.type_cast(Cow::Borrowed(&column_desc.column_datatype), self.arena)?;
                     column_desc.default = Some(expr);
                 }
+            }
+        }
+
+        if column_desc.extensions.identity {
+            let ty = &column_desc.column_datatype;
+            if !(ty.is_signed_numeric() || ty.is_unsigned_numeric()) {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "identity column `{column_name}` must have an integer type"
+                )));
+            }
+            if column_desc.default.is_some() {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "identity column `{column_name}` cannot have a DEFAULT"
+                )));
             }
         }
 
