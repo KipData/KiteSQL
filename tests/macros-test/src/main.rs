@@ -3257,5 +3257,135 @@ mod test {
 
         Ok(())
     }
+
+    /// `greatest(a, b, ...)`: one or more arguments of any comparable types, NULL if any
+    /// argument is NULL, typed by the widest argument type.
+    #[derive(Debug)]
+    struct Greatest {
+        summary: FunctionSummary,
+    }
+
+    impl Greatest {
+        fn new() -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                summary: FunctionSummary {
+                    name: "greatest".into(),
+                    // Identifies the function only: calls are not resolved by it.
+                    arg_types: vec![LogicalType::SqlNull],
+                },
+            })
+        }
+    }
+
+    impl ScalarFunctionImpl for Greatest {
+        fn eval(
+            &self,
+            args: &[kite_sql::planner::ExprRef],
+            arena: &(dyn MetaArena + '_),
+            tuple: Option<&dyn kite_sql::types::tuple::Input>,
+        ) -> Result<DataValue, DatabaseError> {
+            use kite_sql::expression::TypeCast;
+
+            let arg_types = args
+                .iter()
+                .map(|arg| arena.expression(*arg).return_type(arena).into_owned())
+                .collect::<Vec<_>>();
+            let ty = self.return_type_for(&arg_types);
+            let mut greatest: Option<DataValue> = None;
+            for arg in args {
+                let value = arena.expression(*arg).eval(arena, tuple)?.into_owned();
+                if value.is_null() {
+                    return Ok(DataValue::Null);
+                }
+                let value = value.cast(&ty)?;
+                if greatest.as_ref().is_none_or(|max| value > *max) {
+                    greatest = Some(value);
+                }
+            }
+            Ok(greatest.unwrap_or(DataValue::Null))
+        }
+
+        fn monotonicity(&self) -> Option<kite_sql::expression::function::scala::FuncMonotonicity> {
+            None
+        }
+
+        fn return_type(&self) -> &LogicalType {
+            &LogicalType::SqlNull
+        }
+
+        fn summary(&self) -> &FunctionSummary {
+            &self.summary
+        }
+
+        fn accepts_any_args(&self) -> bool {
+            true
+        }
+
+        fn accepts_arity(&self, n: usize) -> bool {
+            n >= 1
+        }
+
+        fn return_type_for(&self, arg_types: &[LogicalType]) -> LogicalType {
+            arg_types.iter().fold(LogicalType::SqlNull, |ty, arg| {
+                LogicalType::max_logical_type(&ty, arg)
+                    .map(Cow::into_owned)
+                    .unwrap_or(ty)
+            })
+        }
+    }
+
+    #[test]
+    fn test_load_function_accepts_any_args() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("create temp dir for function test");
+        let mut database = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        database.load(kite_sql::db::CatalogKind::ScalarFunction(Greatest::new()))?;
+
+        database.ddl(
+            "create table t_greatest (id int primary key, a int, b bigint, c double, \
+             d date, e datetime, s varchar(10))",
+        )?;
+        drain_result_iter(database.run(
+            "insert into t_greatest values \
+             (1, 3, 7, 2.5, '2026-01-02', '2026-01-01 10:00:00', 'kite'), \
+             (2, 9, null, 1.5, '2026-03-04', '2026-05-06 07:08:09', 'sql')",
+        )?)?;
+
+        // Any count of arguments, of any types, reaches the function uncast; the result type
+        // follows the arguments.
+        let rows = collect_result_tuples(database.run(
+            "select greatest(a), greatest(a, b), greatest(a, c, 4, 1, 0, 2), greatest(d, e), \
+             greatest(s, 'kitesql') from t_greatest order by id",
+        )?)?;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0], DataValue::Int32(3));
+        assert_eq!(rows[0][1], DataValue::Int64(7));
+        assert_eq!(rows[0][2], DataValue::Float64(4.0.into()));
+        // `DATE` and `DATETIME` arguments compare as `DATETIME`.
+        let expected =
+            collect_result_tuples(database.run("select cast('2026-01-02 00:00:00' as datetime)")?)?;
+        assert_eq!(rows[0][3], expected[0][0]);
+        assert_eq!(rows[0][4].utf8(), Some("kitesql"));
+        assert_eq!(rows[1][0], DataValue::Int32(9));
+        // A NULL argument makes the result NULL.
+        assert_eq!(rows[1][1], DataValue::Null);
+        assert_eq!(rows[1][2], DataValue::Float64(9.0.into()));
+
+        // The result type is used when binding the rest of the statement.
+        let rows = collect_result_tuples(
+            database.run("select id from t_greatest where greatest(a, b) + 1 > 7 order by id")?,
+        )?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0][0], DataValue::Int32(1));
+
+        // The function rejects an arity it does not accept.
+        assert!(matches!(
+            database
+                .run("select greatest()")
+                .and_then(collect_result_tuples),
+            Err(DatabaseError::FunctionNotFound { .. })
+        ));
+
+        Ok(())
+    }
 }
 // GRCOV_EXCL_STOP

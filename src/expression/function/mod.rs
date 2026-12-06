@@ -80,6 +80,21 @@ fn cmp_summary(a: &FunctionSummary, b: &FunctionSummary) -> Ordering {
         .then_with(|| a.arg_types.cmp(&b.arg_types))
 }
 
+/// How a registered function takes its arguments, as far as resolution is concerned.
+pub(crate) trait FunctionArgs {
+    /// Whether the function takes its arguments as they are, of any type, instead of by its
+    /// declared parameter types. The default implementation returns `false`.
+    fn accepts_any_args(&self) -> bool {
+        false
+    }
+
+    /// Whether a function that [`accepts_any_args`](Self::accepts_any_args) takes `n`
+    /// arguments. The default implementation returns `false`.
+    fn accepts_arity(&self, _n: usize) -> bool {
+        false
+    }
+}
+
 #[derive(Debug)]
 pub struct FunctionRegistry<V>(Vec<(FunctionSummary, V)>);
 
@@ -109,6 +124,12 @@ impl<V> FunctionRegistry<V> {
         self.0.iter().map(|(_, v)| v)
     }
 
+    /// Finds the function `name` that takes arguments of `arg_types`.
+    ///
+    /// Overloads resolved by their declared parameter types are tried first. When none of them
+    /// accepts the arguments, a function of that name that
+    /// [`accepts_any_args`](FunctionArgs::accepts_any_args) with this many arguments is used;
+    /// its arguments are not cast.
     pub(crate) fn resolve<T, I>(
         &self,
         name: &str,
@@ -117,14 +138,16 @@ impl<V> FunctionRegistry<V> {
     where
         T: Borrow<LogicalType>,
         I: ExactSizeIterator<Item = T> + Clone,
+        V: FunctionArgs,
     {
         let start = self.0.partition_point(|(s, _)| s.name.as_ref() < name);
         let end = start + self.0[start..].partition_point(|(s, _)| s.name.as_ref() == name);
         let mut best = None;
         let mut ambiguous = false;
         let candidates = || {
-            self.0[start..end].iter().filter(|(s, _)| {
-                s.arg_types.len() == arg_types.len()
+            self.0[start..end].iter().filter(|(s, v)| {
+                !v.accepts_any_args()
+                    && s.arg_types.len() == arg_types.len()
                     && arg_types
                         .clone()
                         .zip(&s.arg_types)
@@ -159,6 +182,15 @@ impl<V> FunctionRegistry<V> {
         if ambiguous {
             return Err(DatabaseError::AmbiguousFunction(name.to_string()));
         }
+        if best.is_none() {
+            let mut any_args = self.0[start..end]
+                .iter()
+                .filter(|(_, v)| v.accepts_any_args() && v.accepts_arity(arg_types.len()));
+            best = any_args.next();
+            if best.is_some() && any_args.next().is_some() {
+                return Err(DatabaseError::AmbiguousFunction(name.to_string()));
+            }
+        }
         Ok(best.map(|(s, v)| (s, v)))
     }
 
@@ -188,6 +220,22 @@ impl<V> FunctionRegistry<V> {
 mod tests {
     use super::*;
     use crate::types::CharLengthUnits;
+
+    impl FunctionArgs for &'static str {}
+
+    /// A function that takes any arguments, between `min` and `max` of them.
+    #[derive(Debug, PartialEq)]
+    struct AnyArgs(&'static str, usize, usize);
+
+    impl FunctionArgs for AnyArgs {
+        fn accepts_any_args(&self) -> bool {
+            self.1 <= self.2
+        }
+
+        fn accepts_arity(&self, n: usize) -> bool {
+            (self.1..=self.2).contains(&n)
+        }
+    }
 
     fn summary(name: &str, arg_types: Vec<LogicalType>) -> FunctionSummary {
         FunctionSummary {
@@ -430,6 +478,64 @@ mod tests {
         ];
         registry.insert(summary("p", bigint_first.to_vec()), "p_bigint");
         assert_eq!(found(&registry, "p", &args), Some("p_bigint"));
+    }
+
+    #[test]
+    fn test_resolve_any_args_after_declared_overloads() {
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        let found = |registry: &FunctionRegistry<AnyArgs>, name: &str, args: &[LogicalType]| {
+            registry
+                .resolve(name, &args.iter())
+                .unwrap()
+                .map(|(_, v)| v.0)
+        };
+        let mut registry = FunctionRegistry::default();
+        // A declared overload: `AnyArgs(_, 1, 0)` does not accept any args.
+        registry.insert(
+            summary("m", vec![LogicalType::Bigint, LogicalType::Bigint]),
+            AnyArgs("m_bigint", 1, 0),
+        );
+        // Variadic: its declared parameter types are never used for resolution.
+        registry.insert(
+            summary("m", vec![varchar.clone()]),
+            AnyArgs("m_any", 1, usize::MAX),
+        );
+        registry.insert(summary("z", vec![]), AnyArgs("z_two", 2, 2));
+
+        // The declared overload wins whenever it accepts the arguments.
+        let ints = [LogicalType::Integer, LogicalType::Bigint];
+        assert_eq!(found(&registry, "m", &ints), Some("m_bigint"));
+        // Otherwise the any-args function takes them, whatever their types and count.
+        let mixed = [LogicalType::Integer, varchar.clone()];
+        assert_eq!(found(&registry, "m", &mixed), Some("m_any"));
+        let dates = [
+            LogicalType::Date,
+            LogicalType::DateTime,
+            LogicalType::SqlNull,
+        ];
+        assert_eq!(found(&registry, "m", &dates), Some("m_any"));
+        assert_eq!(
+            found(&registry, "m", &[LogicalType::Boolean]),
+            Some("m_any")
+        );
+        // A one-argument call no longer matches the summary's single VARCHAR exactly.
+        assert_eq!(
+            found(&registry, "m", std::slice::from_ref(&varchar)),
+            Some("m_any")
+        );
+        assert_eq!(found(&registry, "m", &[]), None);
+        // The arity is checked by the function, not by its summary.
+        assert_eq!(found(&registry, "z", &[]), None);
+        assert_eq!(found(&registry, "z", &ints), Some("z_two"));
+        assert_eq!(found(&registry, "z", &dates), None);
+
+        // Two any-args functions of one name that take the arguments are ambiguous.
+        registry.insert(summary("z", vec![varchar]), AnyArgs("z_more", 2, 3));
+        assert!(matches!(
+            registry.resolve("z", &ints.iter()),
+            Err(DatabaseError::AmbiguousFunction(_))
+        ));
+        assert_eq!(found(&registry, "z", &dates), Some("z_more"));
     }
 
     #[test]

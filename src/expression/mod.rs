@@ -504,9 +504,7 @@ impl TypeCast for ScalarExpression {
                     .map(|expr| expr.return_type(arena).into_owned())
                     .collect(),
             )),
-            ScalarExpression::ScalaFunction(ScalarFunction { inner, .. }) => {
-                Cow::Borrowed(inner.return_type())
-            }
+            ScalarExpression::ScalaFunction(function) => function.return_type(arena),
         }
     }
 

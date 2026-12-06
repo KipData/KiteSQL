@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
-use crate::expression::function::FunctionSummary;
+use crate::expression::function::{FunctionArgs, FunctionSummary};
 use crate::planner::MetaArena;
 use crate::planner::{ExprRef, TableArena};
 use crate::types::tuple::{Schema, Tuple};
@@ -45,6 +45,8 @@ pub struct TableFunctionCatalog {
     pub(crate) schema: Schema,
     pub(crate) inner: ArcTableFunctionImpl,
 }
+
+impl FunctionArgs for TableFunctionCatalog {}
 
 impl PartialEq for TableFunction {
     fn eq(&self, other: &Self) -> bool {

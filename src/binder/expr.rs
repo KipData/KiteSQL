@@ -728,7 +728,9 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             .resolve(&function_name, &arg_types)?
         {
             let function = function.clone();
-            Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
+            if !function.accepts_any_args() {
+                Self::cast_function_args(&mut args, &resolved.arg_types, arena)?;
+            }
             return Ok(ScalarExpression::ScalaFunction(ScalarFunction {
                 args,
                 inner: ArcScalarFunctionImpl(function),
