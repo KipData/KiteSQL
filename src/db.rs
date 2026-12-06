@@ -2832,6 +2832,114 @@ pub(crate) mod test {
         Ok(())
     }
 
+    /// A parameter whose type does not cast into the column type exactly still selects the
+    /// rows its predicate does: its index range holds every match and the Filter stays.
+    #[test]
+    async fn test_prepare_range_casts_parameter() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path())
+            .build_in_memory()
+            .await?;
+        kite_sql
+            .ddl("create table t1 (a int primary key, b int)")
+            .await?;
+        let values = (-2..=1000).map(|a| format!("({a}, 0)")).collect::<Vec<_>>();
+        kite_sql
+            .run(format!("insert into t1 values {}", values.join(", ")))
+            .await?
+            .done()
+            .await?;
+        kite_sql.analyze("t1").await?;
+        let mut tx = kite_sql.new_transaction(false)?;
+
+        let double = |value: f64| (LogicalType::Double, DataValue::from(value));
+        let int = |value: i32| (LogicalType::Integer, DataValue::Int32(value));
+        let varchar = LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters);
+        let (range, range_filter, filter) = ((true, false), (true, true), (false, true));
+        // (predicate, parameter, rows, (whether an index range, whether a Filter))
+        let cases = [
+            ("a = $1", int(1), vec![1], range),
+            ("a > $1 - 1 and a < 4", int(2), vec![2, 3], range),
+            ("a = $1", double(1.5), vec![], range_filter),
+            ("a > $1 and a < 4", double(1.5), vec![2, 3], range_filter),
+            ("a < $1 and a > -5", double(-1.5), vec![-2], range_filter),
+            ("a = $1 + 0.5", int(1), vec![], range_filter),
+            (
+                "a = $1",
+                (LogicalType::Bigint, DataValue::Int64(2)),
+                vec![2],
+                range_filter,
+            ),
+            // Out of the INT range or NaN, the greatest float: the range ends at MAX or MIN.
+            ("a = $1", double(1e10), vec![], range_filter),
+            (
+                "a < $1 and a > 998",
+                double(1e10),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a > $1 and a < 1",
+                double(-1e10),
+                vec![-2, -1, 0],
+                range_filter,
+            ),
+            ("a > $1", double(f64::NAN), vec![], range_filter),
+            (
+                "a < $1 and a > 998",
+                double(f64::NAN),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a < $1 + 0.5 and a > 998",
+                double(1e10),
+                vec![999, 1000],
+                range_filter,
+            ),
+            (
+                "a = $1",
+                (LogicalType::Bigint, DataValue::Int64(1 << 40)),
+                vec![],
+                range_filter,
+            ),
+            // Text does not keep the order of integers.
+            (
+                "a = $1",
+                (varchar, DataValue::from("1".to_string())),
+                vec![1],
+                filter,
+            ),
+        ];
+        for (predicate, (ty, value), expected, (is_range, is_filter)) in cases {
+            let sql = format!("select a from t1 where {predicate}");
+            for sql in [format!("explain {sql}"), sql] {
+                let mut statement = kite_sql.program_sql(&sql, &[(1, ty.clone())])?;
+                let mut iter = statement
+                    .execute(&mut tx, &[(1, value.clone().into())])
+                    .await?;
+                let mut rows = Vec::new();
+                while let Some(row) = next_tuple_owned(&mut iter).await? {
+                    match row.get(0) {
+                        Some(DataValue::Int32(value)) => rows.push(*value),
+                        Some(DataValue::Utf8 { value: plan, .. }) => assert_eq!(
+                            (plan.contains("IndexScan"), plan.contains("Filter")),
+                            (is_range, is_filter),
+                            "{plan}"
+                        ),
+                        row => panic!("unexpected row {row:?}"),
+                    }
+                }
+                iter.done().await?;
+                if !sql.starts_with("explain") {
+                    assert_eq!(rows, expected, "{predicate} with {value}");
+                }
+            }
+        }
+
+        Ok(())
+    }
+
     #[test]
     async fn test_run_multi_statement() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");

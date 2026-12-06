@@ -615,3 +615,128 @@ select count(*) from t_analyze_small where v is null;
 
 statement ok
 drop table t_analyze_small;
+
+# An index range must compare the value the way the predicate does: casting the
+# value to the column type may not change which rows match.
+
+statement ok
+create table cast_t(id int primary key, c1 int, c2 int);
+
+statement ok
+copy cast_t from 'tests/data/row_20000.csv' ( DELIMITER '|' );
+
+statement ok
+insert into cast_t values (-3, -2, -1);
+
+statement ok
+analyze table cast_t;
+
+# INT compared as DOUBLE: 3.5 lies between two INT values, and 3 is a row.
+query I
+select id from cast_t where 3.5 = id;
+----
+
+query I
+select id from cast_t where id = 3.0;
+----
+3
+
+query I
+select id from cast_t where id > 3.5 and id < 9.5;
+----
+6
+9
+
+query I
+select id from cast_t where id >= -3.5 and id <= 3.5;
+----
+-3
+0
+3
+
+query T
+explain select id from cast_t where id = 3.5;
+----
+Projection [cast_t.id] [Project => (Sort Option: Follow)] TableScan cast_t -> [cast_t.id] [IndexScan By pk_index => Dummy Covered => (Sort Option: OrderBy: (cast_t.id Asc Nulls Last) ignore_prefix_len: 0)]
+
+query T
+explain select id from cast_t where id > 3.5 and id < 9.5;
+----
+Projection [cast_t.id] [Project => (Sort Option: Follow)] TableScan cast_t -> [cast_t.id] [IndexScan By pk_index => (3, 9] Covered => (Sort Option: OrderBy: (cast_t.id Asc Nulls Last) ignore_prefix_len: 0)]
+
+# Beyond the INT range.
+query I
+select id from cast_t where id = 10000000000.0;
+----
+
+query I
+select id from cast_t where id > 59990.5 and id < 10000000000.0;
+----
+59991
+59994
+59997
+
+# INT compared as VARCHAR: `'03'` is not how 3 prints, and text orders differently.
+query I
+select id from cast_t where id = '03';
+----
+
+query I
+select id from cast_t where id = '3';
+----
+3
+
+query I
+select count(*) from cast_t where id > '3' and id < '4';
+----
+3706
+
+statement ok
+drop table cast_t;
+
+# BIGINT compared as DOUBLE: values beyond 2^53 merge, so the range is searched for.
+statement ok
+create table cast_b(id bigint primary key, c1 int, c2 int);
+
+statement ok
+copy cast_b from 'tests/data/row_20000.csv' ( DELIMITER '|' );
+
+statement ok
+insert into cast_b values (9007199254740992, 0, 0), (9007199254740993, 0, 0), (9007199254740994, 0, 0);
+
+statement ok
+analyze table cast_b;
+
+query I
+select id from cast_b where id = 3.5;
+----
+
+query I
+select id from cast_b where id > 3.5 and id < 9.5;
+----
+6
+9
+
+query I
+select id from cast_b where id = 9007199254740992.0;
+----
+9007199254740992
+9007199254740993
+
+query I
+select id from cast_b where id > 9007199254740992.0;
+----
+9007199254740994
+
+query T
+explain select id from cast_b where id > 3.5 and id < 9.5;
+----
+Projection [cast_b.id] [Project => (Sort Option: Follow)] TableScan cast_b -> [cast_b.id] [IndexScan By pk_index => (3, 10) Covered => (Sort Option: OrderBy: (cast_b.id Asc Nulls Last) ignore_prefix_len: 0)]
+
+query T
+explain select id from cast_b where id = 9007199254740992.0;
+----
+Projection [cast_b.id] [Project => (Sort Option: Follow)] TableScan cast_b -> [cast_b.id] [IndexScan By pk_index => [9007199254740992, 9007199254740993] Covered => (Sort Option: OrderBy: (cast_b.id Asc Nulls Last) ignore_prefix_len: 0)]
+
+statement ok
+drop table cast_b;

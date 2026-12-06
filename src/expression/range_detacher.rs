@@ -19,6 +19,7 @@ use crate::iter_ext::Itertools;
 use crate::planner::ExprRef;
 use crate::planner::MetaArena;
 use crate::planner::ScalarQueryRef;
+use crate::types::cast_safety::{CastBounds, CastFit, CastSafety};
 use crate::types::evaluator::binary_create;
 use crate::types::index::IndexMetaRef;
 use crate::types::value::{DataValue, DataValueRef};
@@ -213,7 +214,9 @@ impl ComputedValue {
                 Cow::Owned(left.cast(&self.eval_ty)?),
                 &right.cast(&self.eval_ty)?,
             )?
-            .cast(&self.ty)?;
+            // As a parameter in `DataValue::bind_from`, e.g. `a < $1 + 0.5` with a DOUBLE
+            // `$1` of 1e10 on an INT column scans every row up to MAX.
+            .cast_saturating(&self.ty)?;
         if value.is_null() {
             return Ok(true);
         }
@@ -716,18 +719,26 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
                         .map(|(column, _)| column),
                     self.range_val(right_expr, op),
                 ) {
-                    return self
-                        .new_range(op, col, val, false)
-                        .map(|range| range.map(DetachedPredicate::consumed));
+                    return Ok(self.new_range(op, col, val, false)?.map(|(range, exact)| {
+                        // An inexact range holds every match, and the Filter keeps the rest out.
+                        DetachedPredicate {
+                            range,
+                            residual: (!exact).then_some(expr),
+                        }
+                    }));
                 } else if let (Some(val), Some(col)) = (
                     self.range_val(left_expr, op),
                     right_expr
                         .unpack_bound_col(self.arena, false)
                         .map(|(column, _)| column),
                 ) {
-                    return self
-                        .new_range(op, col, val, true)
-                        .map(|range| range.map(DetachedPredicate::consumed));
+                    return Ok(self.new_range(op, col, val, true)?.map(|(range, exact)| {
+                        // An inexact range holds every match, and the Filter keeps the rest out.
+                        DetachedPredicate {
+                            range,
+                            residual: (!exact).then_some(expr),
+                        }
+                    }));
                 }
 
                 match op {
@@ -1458,7 +1469,25 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
             Ordering::Less => left_max,
             Ordering::Greater | Ordering::Equal => right_max,
         };
-        Ok(match Self::bound_compared(&min, &max, false, true) {
+        Ok(Self::between(min, max))
+    }
+
+    fn between(min: Bound<RangeValue>, max: Bound<RangeValue>) -> Range {
+        // `bound_compared` breaks ties for bounds on the same side, not a lower against an
+        // upper one: `(3, 3]` is nothing.
+        if let (
+            Bound::Included(low) | Bound::Excluded(low),
+            Bound::Included(high) | Bound::Excluded(high),
+        ) = (&min, &max)
+        {
+            if low.partial_cmp(high) == Some(Ordering::Equal) {
+                return match (min, max) {
+                    (Bound::Included(value), Bound::Included(_)) => Range::Eq(value),
+                    _ => Range::Dummy,
+                };
+            }
+        }
+        match Self::bound_compared(&min, &max, false, true) {
             Some(Ordering::Greater) => Range::Dummy,
             Some(Ordering::Equal) => match min {
                 Bound::Included(val) => Range::Eq(val),
@@ -1469,7 +1498,7 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
                 },
             },
             _ => Range::Scope { min, max },
-        })
+        }
     }
 
     fn matches_column(&self, col: ColumnRef) -> bool {
@@ -1546,26 +1575,26 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
         &mut self,
         mut op: BinaryOperator,
         col: ColumnRef,
-        mut val: RangeValue,
+        val: RangeValue,
         is_flip: bool,
-    ) -> Result<Option<Range>, DatabaseError> {
+    ) -> Result<Option<(Range, bool)>, DatabaseError> {
         if !self.matches_column(col) {
             return Ok(None);
         }
         let column = self.arena.column(col);
         if val.is_null() {
-            return Ok(match op {
-                BinaryOperator::Spaceship => Some(Range::Eq(RangeValue::NULL)),
+            let range = match op {
+                BinaryOperator::Spaceship => Range::Eq(RangeValue::NULL),
                 BinaryOperator::Eq
                 | BinaryOperator::NotEq
                 | BinaryOperator::Gt
                 | BinaryOperator::Lt
                 | BinaryOperator::GtEq
-                | BinaryOperator::LtEq => Some(Range::Dummy),
-                _ => None,
-            });
+                | BinaryOperator::LtEq => Range::Dummy,
+                _ => return Ok(None),
+            };
+            return Ok(Some((range, true)));
         }
-        val = val.cast(column.datatype())?;
         if is_flip {
             op = match op {
                 BinaryOperator::Gt => BinaryOperator::Lt,
@@ -1575,34 +1604,93 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
                 source_op => source_op,
             };
         }
-        Ok(match op {
-            BinaryOperator::Gt => Some(Range::Scope {
-                min: Bound::Excluded(val.clone()),
-                max: if column.nullable() {
-                    Bound::Excluded(RangeValue::NULL)
+        let is_eq = matches!(op, BinaryOperator::Eq | BinaryOperator::Spaceship);
+        let ty = column.datatype();
+        let val_ty = match &val {
+            RangeValue::Value(value) => value.logical_type(),
+            RangeValue::Computed(computed) => computed.ty.clone(),
+        };
+        // The predicate compares in `domain`, the range compares column values.
+        let Ok(domain) = LogicalType::max_logical_type(ty, &val_ty).map(Cow::into_owned) else {
+            return Ok(None);
+        };
+        let safety = ty.cast_safety(&domain);
+        let (ge, le, exact) = match val {
+            RangeValue::Value(value) if !value.has_parameter() => {
+                if safety.preserves_order() {
+                    let Ok(CastBounds { ge, le }) = value.cast_bounds(ty, &domain) else {
+                        return Ok(None);
+                    };
+                    (ge.map(RangeValue::Value), le.map(RangeValue::Value), true)
+                } else if safety.is_injective() && is_eq {
+                    // Column values lose their order in `domain`, e.g. INT in text, but an
+                    // equal value has to cast back exactly: `'01'` is no INT.
+                    let range = match value.cast_fit(ty, &domain) {
+                        Ok((value, CastFit::Exact)) => Range::Eq(RangeValue::Value(value)),
+                        _ => Range::Dummy,
+                    };
+                    return Ok(Some((range, true)));
                 } else {
-                    Bound::Unbounded
-                },
-            }),
-            BinaryOperator::Lt => Some(Range::Scope {
+                    return Ok(None);
+                }
+            }
+            // Cast as is on binding, so exact if every value of its type casts exactly.
+            // Otherwise, for column values that keep distinct and ordered in `domain`, the
+            // cast lands next to the value: inclusive bounds still hold every match, and the
+            // predicate stays in the Filter.
+            val => {
+                let exact = matches!(
+                    val_ty.cast_safety(ty),
+                    CastSafety::Identity | CastSafety::Lossless
+                );
+                if !exact && !(safety.is_injective() && safety.preserves_order()) {
+                    return Ok(None);
+                }
+                let val = val.cast(ty)?;
+                (Bound::Included(val.clone()), Bound::Included(val), exact)
+            }
+        };
+        let op = match op {
+            BinaryOperator::Gt if !exact => BinaryOperator::GtEq,
+            BinaryOperator::Lt if !exact => BinaryOperator::LtEq,
+            op => op,
+        };
+        let flip = |bound| match bound {
+            Bound::Included(value) => Bound::Excluded(value),
+            Bound::Excluded(value) => Bound::Included(value),
+            Bound::Unbounded => Bound::Unbounded,
+        };
+        let not_null = if column.nullable() {
+            Bound::Excluded(RangeValue::NULL)
+        } else {
+            Bound::Unbounded
+        };
+        // Column values comparing at least the value lie above `ge`, at most it below `le`.
+        let range = match op {
+            BinaryOperator::GtEq => Range::Scope {
+                min: ge,
+                max: not_null,
+            },
+            BinaryOperator::Gt => Range::Scope {
+                min: flip(le),
+                max: not_null,
+            },
+            BinaryOperator::LtEq => Range::Scope {
                 min: Bound::Unbounded,
-                max: Bound::Excluded(val.clone()),
-            }),
-            BinaryOperator::GtEq => Some(Range::Scope {
-                min: Bound::Included(val.clone()),
-                max: if column.nullable() {
-                    Bound::Excluded(RangeValue::NULL)
-                } else {
-                    Bound::Unbounded
-                },
-            }),
-            BinaryOperator::LtEq => Some(Range::Scope {
+                max: le,
+            },
+            BinaryOperator::Lt => Range::Scope {
                 min: Bound::Unbounded,
-                max: Bound::Included(val.clone()),
-            }),
-            BinaryOperator::Eq | BinaryOperator::Spaceship => Some(Range::Eq(val.clone())),
-            _ => None,
-        })
+                max: flip(ge),
+            },
+            // A value known only on binding does not compare, so its point is matched here.
+            BinaryOperator::Eq | BinaryOperator::Spaceship => match (ge, le) {
+                (Bound::Included(ge), Bound::Included(le)) if ge == le => Range::Eq(ge),
+                (min, max) => Self::between(min, max),
+            },
+            _ => return Ok(None),
+        };
+        Ok(Some((range, exact)))
     }
 }
 
