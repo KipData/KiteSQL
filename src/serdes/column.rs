@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation, SourceId, TableId};
+use crate::catalog::{
+    ColumnCatalog, ColumnExtensions, ColumnRef, ColumnRelation, SourceId, TableId,
+};
 use crate::errors::DatabaseError;
 use crate::planner::MetaArena;
 use crate::serdes::{ReferenceDecodeContext, ReferenceSerialization};
@@ -51,6 +53,27 @@ impl ReferenceSerialization for ColumnRef {
         }
 
         Ok(arena.alloc_column(column))
+    }
+}
+
+/// Extensions are written only to the table's column record (see [`ColumnExtensions`]), so
+/// this encoding is empty and column encodings stay as they were.
+impl ReferenceSerialization for ColumnExtensions {
+    fn encode<W: Write, A: MetaArena + ?Sized>(
+        &self,
+        _writer: &mut W,
+        _is_direct: bool,
+        _arena: &A,
+    ) -> Result<(), DatabaseError> {
+        Ok(())
+    }
+
+    fn decode<T: StorageTransaction, R: Read, A: MetaArena + ?Sized>(
+        _reader: &mut R,
+        _drive: Option<&mut ReferenceDecodeContext<'_, T>>,
+        _arena: &mut A,
+    ) -> Result<Self, DatabaseError> {
+        Ok(ColumnExtensions::default())
     }
 }
 
