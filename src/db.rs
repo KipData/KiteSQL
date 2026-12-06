@@ -2357,6 +2357,65 @@ pub(crate) mod test {
     }
 
     #[test]
+    async fn test_group_by_primary_key_determines_columns() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let mut database = DataBaseBuilder::path(temp_dir.path())
+            .build_in_memory()
+            .await?;
+        database
+            .ddl("create table t(id int primary key, a int, b varchar(10))")
+            .await?;
+        database
+            .ddl("create table s(sid int primary key, t_id int, x int)")
+            .await?;
+        database
+            .run("insert into t values (1, 10, 'one'), (2, 20, 'two')")
+            .await?
+            .done()
+            .await?;
+        database
+            .run("insert into s values (1, 1, 5), (2, 1, 6), (3, 2, 7)")
+            .await?
+            .done()
+            .await?;
+
+        let sql = "select t.id, t.a, t.b, sum(s.x) from t inner join s on t.id = s.t_id \
+                   group by t.id order by t.id";
+        let mut iter = database.run(sql).await?;
+        let mut rows = Vec::new();
+        while let Some(row) = iter
+            .next_tuple(|_, tuple| {
+                tuple
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("|")
+            })
+            .await?
+        {
+            rows.push(row);
+        }
+        iter.done().await?;
+        assert_eq!(rows, vec!["1|10|one|11", "2|20|two|7"]);
+
+        // Columns of a table whose key is not grouped are still rejected.
+        for sql in [
+            "select t.id, s.x from t inner join s on t.id = s.t_id group by t.id",
+            "select a, b from t group by a",
+        ] {
+            let Err(err) = database.run(sql).await else {
+                panic!("{sql} should be rejected");
+            };
+            assert!(
+                err.to_string()
+                    .contains("must appear in the GROUP BY clause"),
+                "{sql}: {err}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     async fn test_run_sql() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
         let mut database = DataBaseBuilder::path(temp_dir.path())

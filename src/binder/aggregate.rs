@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Binder, QueryBindStep};
+use super::{Binder, QueryBindStep, Source};
+use crate::catalog::ColumnRef;
 use crate::errors::DatabaseError;
 use crate::expression::visitor::{walk_expr, ExprVisitor};
 use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut};
@@ -45,6 +46,42 @@ impl ExprVisitor<dyn MetaArena + '_> for AggregateCallCollector<'_> {
             _ => walk_expr(self, expr, arena)?,
         }
         Ok(())
+    }
+}
+
+/// Collects the column references of an expression, outside aggregate calls, that are
+/// functionally dependent on the GROUP BY list and are not GROUP BY expressions yet.
+struct FunctionalColumnCollector<'a> {
+    functional_columns: &'a [ColumnRef],
+    group_by_exprs: &'a [ExprRef],
+    dependent_exprs: Vec<ExprRef>,
+}
+
+impl ExprVisitor<dyn MetaArena + '_> for FunctionalColumnCollector<'_> {
+    fn visit(&mut self, expr: ExprRef, arena: &(dyn MetaArena + '_)) -> Result<(), DatabaseError> {
+        match arena.expression(expr) {
+            ScalarExpression::AggCall { .. } => Ok(()),
+            ScalarExpression::ColumnRef { column, .. } => {
+                let column = *column;
+                let is_functional = self
+                    .functional_columns
+                    .iter()
+                    .any(|functional| arena.same_column(*functional, column));
+                let is_new = |exprs: &[ExprRef]| {
+                    !exprs.iter().any(|group_expr| {
+                        group_expr
+                            .unpack_alias(arena)
+                            .eq_ignore_colref_pos(expr, arena)
+                    })
+                };
+                if is_functional && is_new(self.group_by_exprs) && is_new(&self.dependent_exprs) {
+                    self.dependent_exprs.push(expr);
+                }
+                Ok(())
+            }
+            ScalarExpression::Empty | ScalarExpression::TableFunction(_) => unreachable!(),
+            _ => walk_expr(self, expr, arena),
+        }
     }
 }
 
@@ -82,10 +119,101 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
         mut group_by_exprs: Vec<ExprRef>,
         arena: &mut PlanArena<'_>,
     ) -> Result<(), DatabaseError> {
-        self.validate_groupby_illegal_column(select_list, &group_by_exprs, arena)?;
+        let grouped_columns = group_by_exprs
+            .iter()
+            .filter_map(|expr| {
+                let expr = match arena.expression(*expr) {
+                    ScalarExpression::Alias { alias, .. } => select_list
+                        .iter()
+                        .find(|item| {
+                            matches!(
+                                arena.expression(**item),
+                                ScalarExpression::Alias { alias: inner, .. } if inner == alias
+                            )
+                        })
+                        .copied()
+                        .unwrap_or(*expr),
+                    _ => *expr,
+                };
+                match arena.expression(expr.unpack_alias(arena)) {
+                    ScalarExpression::ColumnRef { column, .. } => Some(*column),
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let functional_columns = self.functionally_dependent_columns(&grouped_columns, arena);
+        self.validate_groupby_illegal_column(
+            select_list,
+            &group_by_exprs,
+            &functional_columns,
+            arena,
+        )?;
 
         for expr in group_by_exprs.iter_mut() {
             self.visit_group_by_expr(select_list, *expr, arena)?;
+        }
+        for expr in select_list.iter() {
+            self.append_functional_group_by_exprs(*expr, &functional_columns, arena)?;
+        }
+        Ok(())
+    }
+
+    /// The columns functionally dependent on the grouped columns (SQL:2003 feature T301): every
+    /// column of a table in this query's FROM whose primary-key columns are all grouped. A table
+    /// that appears more than once in FROM is left out, as its sources cannot be told apart here.
+    fn functionally_dependent_columns(
+        &self,
+        grouped_columns: &[ColumnRef],
+        arena: &(dyn MetaArena + '_),
+    ) -> Vec<ColumnRef> {
+        let sources = &self.context.bind_table[self.context.source_scope_start..];
+        let mut functional_columns = Vec::new();
+        for bound_source in sources {
+            let Source::Table(table) = &bound_source.source else {
+                continue;
+            };
+            let appears_once = sources
+                .iter()
+                .filter(|other| {
+                    matches!(&other.source, Source::Table(other) if other.id() == table.id())
+                })
+                .count()
+                == 1;
+            let primary_keys = table.primary_keys();
+            let key_grouped = !primary_keys.is_empty()
+                && primary_keys.iter().all(|(_, key)| {
+                    grouped_columns
+                        .iter()
+                        .any(|grouped| arena.same_column(*key, *grouped))
+                });
+            if appears_once && key_grouped {
+                functional_columns.extend_from_slice(table.columns().as_slice());
+            }
+        }
+        functional_columns
+    }
+
+    /// Appends the functionally dependent columns that `expr` reads outside aggregate calls to the
+    /// GROUP BY list. They do not change the groups, and let the aggregate output them like any
+    /// grouped column.
+    fn append_functional_group_by_exprs(
+        &mut self,
+        expr: ExprRef,
+        functional_columns: &[ColumnRef],
+        arena: &mut PlanArena<'_>,
+    ) -> Result<(), DatabaseError> {
+        if functional_columns.is_empty() {
+            return Ok(());
+        }
+        let mut collector = FunctionalColumnCollector {
+            functional_columns,
+            group_by_exprs: &self.context.group_by_exprs,
+            dependent_exprs: Vec::new(),
+        };
+        collector.visit(expr, arena)?;
+        for dependent_expr in collector.dependent_exprs {
+            let group_expr = dependent_expr.clone_expression(arena)?;
+            self.context.group_by_exprs.push(group_expr);
         }
         Ok(())
     }
@@ -101,8 +229,19 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
         I: IntoIterator,
         F: FnMut(&mut Self, I::Item, &mut PlanArena<'arena>) -> Result<SortField, DatabaseError>,
     {
+        let grouped_columns = self
+            .context
+            .group_by_exprs
+            .iter()
+            .filter_map(|expr| match arena.expression(expr.unpack_alias(arena)) {
+                ScalarExpression::ColumnRef { column, .. } => Some(*column),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let functional_columns = self.functionally_dependent_columns(&grouped_columns, arena);
         if let Some(having) = having.as_mut() {
             self.collect_aggregate_calls(*having, arena)?;
+            self.append_functional_group_by_exprs(*having, &functional_columns, arena)?;
         }
         let mut return_orderby = None;
         if let Some(orderby) = orderby {
@@ -110,6 +249,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
             for orderby in orderby {
                 let field = bind_sort_field(self, orderby, arena)?;
                 self.collect_aggregate_calls(field.expr, arena)?;
+                self.append_functional_group_by_exprs(field.expr, &functional_columns, arena)?;
                 fields.push(field);
             }
             return_orderby = Some(fields);
@@ -167,6 +307,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
         &mut self,
         select_items: &[ExprRef],
         groupby: &[ExprRef],
+        functional_columns: &[ColumnRef],
         arena: &PlanArena<'_>,
     ) -> Result<(), DatabaseError> {
         let mut unmatched_group_exprs = Vec::with_capacity(groupby.len());
@@ -213,6 +354,16 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
                 .iter()
                 .position(|group_expr| expr.eq_ignore_colref_pos(*group_expr, arena))
             else {
+                // Every column it reads is determined by a grouped primary key.
+                if !functional_columns.is_empty()
+                    && !expr.any_referenced_column(arena, |arena, column| {
+                        !functional_columns
+                            .iter()
+                            .any(|functional| arena.same_column(*functional, *column))
+                    })?
+                {
+                    continue;
+                }
                 return Err(DatabaseError::AggMiss(format!(
                     "`{}` must appear in the GROUP BY clause or be used in an aggregate function",
                     expr.output_name(arena)
