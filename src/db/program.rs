@@ -84,6 +84,10 @@ impl<'p> Program<'p> {
                 "cannot write in a read-only transaction".into(),
             ));
         }
+        self.executor.buffer.set_statement_undo(statement_undo(
+            transaction.state.dialect(),
+            self.executor.plan(),
+        ));
         let arena = start_execution_inner(
             transaction.state.table_cache(),
             transaction.state.functions(),

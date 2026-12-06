@@ -315,7 +315,9 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         if matches!(index.ty, IndexType::PrimaryKey { .. }) {
             return Ok(());
         }
-        table_codec
+        let record_undo = table_codec.records_undo();
+        let mut undo = None;
+        let result = table_codec
             .with_index(table_id, &index, Some(tuple_id), async |key, value| {
                 if matches!(index.ty, IndexType::Unique) && !index.is_unique_with_null() {
                     if let Some(bytes) = self.get_borrowed(key).await? {
@@ -328,9 +330,14 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         };
                     }
                 }
+                if record_undo {
+                    undo = Some((key.to_vec(), self.owned_value(key).await?));
+                }
                 self.set(key, value)
             })
-            .await
+            .await;
+        table_codec.record_undo(undo);
+        result
     }
 
     async fn del_index<V: TupleLike + ?Sized + MaybeSync>(
@@ -343,13 +350,18 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         if matches!(index.ty, IndexType::PrimaryKey { .. }) {
             return Ok(());
         }
-        table_codec
+        let record_undo = table_codec.records_undo();
+        let mut undo = None;
+        let result = table_codec
             .with_index(table_id, index, Some(tuple_id), async |key, _| {
+                if record_undo {
+                    undo = Some((key.to_vec(), self.owned_value(key).await?));
+                }
                 self.remove(key)
             })
-            .await?;
-
-        Ok(())
+            .await;
+        table_codec.record_undo(undo);
+        result
     }
 
     async fn append_tuple<I, S>(
@@ -368,7 +380,9 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
         let mut serializers = serializers.into_iter();
         let mut write_value = |value: &mut Bytes| tuple.serialize_to(&mut serializers, value);
-        table_codec
+        let record_undo = table_codec.records_undo();
+        let mut undo = None;
+        let result = table_codec
             .with_tuple(
                 table_id,
                 tuple_id,
@@ -377,10 +391,21 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     if !is_overwrite && self.exists(key).await? {
                         return Err(DatabaseError::DuplicatePrimaryKey);
                     }
+                    if record_undo {
+                        // Without overwrite the key was just checked to be absent.
+                        let previous = if is_overwrite {
+                            self.owned_value(key).await?
+                        } else {
+                            None
+                        };
+                        undo = Some((key.to_vec(), previous));
+                    }
                     self.set(key, value)
                 },
             )
-            .await
+            .await;
+        table_codec.record_undo(undo);
+        result
     }
 
     async fn remove_tuple(
@@ -389,9 +414,30 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_id: TableId,
         tuple_id: &TupleId,
     ) -> Result<(), DatabaseError> {
-        table_codec
-            .with_tuple(table_id, tuple_id, None, async |key, _| self.remove(key))
-            .await
+        let record_undo = table_codec.records_undo();
+        let mut undo = None;
+        let result = table_codec
+            .with_tuple(table_id, tuple_id, None, async |key, _| {
+                if record_undo {
+                    undo = Some((key.to_vec(), self.owned_value(key).await?));
+                }
+                self.remove(key)
+            })
+            .await;
+        table_codec.record_undo(undo);
+        result
+    }
+
+    /// Puts back the previous value of every key the current statement wrote, newest first,
+    /// and leaves the log empty. Used when a statement fails under statement-level atomicity.
+    fn undo_statement(&mut self, table_codec: &mut TableCodec) -> Result<(), DatabaseError> {
+        for (key, previous) in table_codec.take_undo().into_iter().rev() {
+            match previous {
+                Some(value) => self.set(&key, &value)?,
+                None => self.remove(&key)?,
+            }
+        }
+        Ok(())
     }
 
     async fn rewrite_table_metadata(
@@ -1326,6 +1372,14 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
 
     async fn exists(&self, key: &[u8]) -> Result<bool, DatabaseError> {
         Ok(self.get_borrowed(key).await?.is_some())
+    }
+
+    /// The value stored under `key`, copied out of the transaction.
+    async fn owned_value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, DatabaseError> {
+        Ok(self
+            .get_borrowed(key)
+            .await?
+            .map(|bytes| bytes.as_ref().to_vec()))
     }
 
     fn set(&mut self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError>;

@@ -717,9 +717,25 @@ where
     let iters = executor.buffer.iter_slots(executor.iters());
     let mut arena = ExecArena::new(table_cache, functions, transaction).with_iters(iters);
     executor.buffer.set_statement_stamp(stamp);
-    executor.start(&mut arena, plan_arena).await?;
+    if let Err(err) = executor.start(&mut arena, plan_arena).await {
+        arena.release_iters(Some(&mut executor.buffer));
+        arena.undo_statement(&mut executor.buffer)?;
+        return Err(err);
+    }
 
     Ok(arena)
+}
+
+/// Whether a statement run inside an explicit transaction records its writes so that a
+/// failure undoes it on its own (see [`SqlDialect::statement_atomicity`]).
+pub(crate) fn statement_undo(dialect: &impl SqlDialect, plan: &LogicalPlan) -> bool {
+    let writes_rows = match &plan.operator {
+        Operator::Insert(_) | Operator::Update(_) | Operator::Delete(_) => true,
+        #[cfg(feature = "copy")]
+        Operator::CopyFromFile(_) => true,
+        _ => false,
+    };
+    writes_rows && dialect.statement_atomicity()
 }
 
 pub(crate) struct State<S, D> {
@@ -1765,12 +1781,15 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
             ) -> Result<(Executor<'s>, PlanArena<'s>), DatabaseError>
             + MaybeSend,
     {
-        let (executor, arena) = build(self.state, &self.inner)?;
+        let (mut executor, arena) = build(self.state, &self.inner)?;
         if self.read_only && !executor.plan().operator.command_type().is_read_only() {
             return Err(DatabaseError::UnsupportedStmt(
                 "cannot write in a read-only transaction".into(),
             ));
         }
+        executor
+            .buffer
+            .set_statement_undo(statement_undo(self.state.dialect(), executor.plan()));
         let (arena, executor) = self.state.execute(&mut self.inner, executor, arena).await?;
         Ok(TransactionIter::new(arena, executor))
     }
@@ -1831,10 +1850,12 @@ impl<'p, T: StorageTransaction + 'p> TransactionGuard<'_, 'p, T> {
             }
             Ok(false) => {
                 self.finish(Some(&mut executor.buffer));
+                executor.buffer.set_statement_undo(false);
                 Ok(None)
             }
             Err(err) => {
                 self.finish(Some(&mut executor.buffer));
+                self.arena.undo_statement(&mut executor.buffer)?;
                 Err(err)
             }
         }

@@ -67,11 +67,18 @@ type TupleValueWriter<'a> = (
     &'a mut (dyn FnMut(&mut Bytes) -> Result<(), DatabaseError> + Send),
 );
 
+/// The value a key held before a statement wrote it, `None` if the key did not exist.
+pub(crate) type UndoEntry = (Vec<u8>, Option<Vec<u8>>);
+
 #[derive(Default)]
 pub struct TableCodec {
     buffers: [Bytes; 2],
     stamp: u64,
     bytes_pool: BytesPool,
+    /// Keys the running statement wrote, with their previous values, oldest first. `None`
+    /// unless the statement runs with statement-level atomicity
+    /// (see [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)).
+    undo: Option<Vec<UndoEntry>>,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -150,6 +157,30 @@ impl TableCodec {
 
     pub(crate) fn stamp(&self) -> u64 {
         self.stamp
+    }
+
+    /// Starts recording the previous value of every key the next statement writes (`true`),
+    /// or stops recording (`false`). Either way, what was recorded so far is dropped.
+    pub(crate) fn set_statement_undo(&mut self, enable: bool) {
+        match (&mut self.undo, enable) {
+            (Some(undo), true) => undo.clear(),
+            (undo, enable) => *undo = enable.then(Vec::new),
+        }
+    }
+
+    pub(crate) fn records_undo(&self) -> bool {
+        self.undo.is_some()
+    }
+
+    pub(crate) fn record_undo(&mut self, entry: Option<UndoEntry>) {
+        if let (Some(undo), Some(entry)) = (&mut self.undo, entry) {
+            undo.push(entry);
+        }
+    }
+
+    /// Takes the recorded entries, leaving recording on with an empty log.
+    pub(crate) fn take_undo(&mut self) -> Vec<UndoEntry> {
+        self.undo.as_mut().map(std::mem::take).unwrap_or_default()
     }
 
     pub(crate) async fn with_stamp<R>(

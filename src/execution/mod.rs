@@ -841,6 +841,12 @@ impl ExecBuffer {
         self.table_codec.set_stamp(stamp);
     }
 
+    /// Whether the next execution records what it overwrites, so that it can be undone if it
+    /// fails (see [`ExecArena::undo_statement`]).
+    pub(crate) fn set_statement_undo(&mut self, enable: bool) {
+        self.table_codec.set_statement_undo(enable);
+    }
+
     /// Drops what an unfinished execution may have left behind.
     pub(crate) fn reset(&mut self) {
         self.result.status = None;
@@ -903,6 +909,18 @@ impl<'a, 't, T: StorageTransaction + 'a> ExecArena<'a, 't, T> {
 
     pub(crate) fn take_ddl_apply(&mut self) -> Vec<DDLApply> {
         std::mem::take(&mut self.ddl_apply)
+    }
+
+    /// Undoes the writes of a failed execution that recorded them, after its storage
+    /// iterators have been released.
+    pub(crate) fn undo_statement(&mut self, buffer: &mut ExecBuffer) -> Result<(), DatabaseError> {
+        debug_assert!(self.iters.iter().all(StorageIter::is_empty));
+        if !buffer.table_codec.records_undo() {
+            return Ok(());
+        }
+        // SAFETY: the execution holds the only reference to the transaction, and its storage
+        // iterators, which borrow it, are released.
+        unsafe { &mut *self.transaction.0 }.undo_statement(&mut buffer.table_codec)
     }
 }
 
