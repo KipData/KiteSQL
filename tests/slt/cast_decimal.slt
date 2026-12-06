@@ -1,0 +1,24 @@
+query T
+select cast('1.235' as decimal(10, 2)), cast('-1.235' as decimal(10, 2)), cast('2.5' as decimal(10, 0)), cast('1.2' as decimal(10, 2)), cast(null as decimal(10, 2));
+----
+1.24 -1.24 3 1.2 NULL
+
+query T
+select cast('1.235' as decimal(10, 2)) = cast(1.235 as decimal(10, 2));
+----
+true
+
+statement ok
+create table t_decimal_cast(id int primary key, v1 decimal(10, 2));
+
+statement ok
+insert into t_decimal_cast values (0, cast('1.235' as decimal(10, 2))), (1, '2.345');
+
+query IT rowsort
+select id, v1 from t_decimal_cast;
+----
+0 1.24
+1 2.35
+
+statement ok
+drop table t_decimal_cast;

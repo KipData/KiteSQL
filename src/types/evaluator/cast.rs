@@ -758,8 +758,11 @@ pub fn cast_create(
             cast_timestamp_ref!(from, to, *precision, *zone)
         }
         #[cfg(feature = "decimal")]
-        (LogicalType::Char(_, _) | LogicalType::Varchar(_, _), LogicalType::Decimal(_, _)) => {
-            cast_ref!(from, to)
+        (
+            LogicalType::Char(_, _) | LogicalType::Varchar(_, _),
+            LogicalType::Decimal(precision, scale),
+        ) => {
+            cast_decimal_ref!(from, to, *precision, *scale)
         }
         (LogicalType::Date, LogicalType::Char(_, _)) => {
             cast_string_ref!(from, to, Some(char_params(to).0), char_params(to).1)
@@ -1113,7 +1116,10 @@ impl CastEvaluatorRef {
                 run!(utf8_to_timestamp_cast_eval { precision, zone })
             }
             #[cfg(feature = "decimal")]
-            (CAST_CHAR | CAST_VARCHAR, CAST_DECIMAL) => run!(utf8_to_decimal_cast_eval),
+            (CAST_CHAR | CAST_VARCHAR, CAST_DECIMAL) => {
+                let (_, scale) = decimal_param(params);
+                run!(utf8_to_decimal_cast_eval { scale })
+            }
             #[cfg(feature = "time")]
             (CAST_DATE, CAST_CHAR) => {
                 let (len, unit) = string_param(params);

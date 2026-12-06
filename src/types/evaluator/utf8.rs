@@ -205,9 +205,15 @@ mod chrono_cast {
 #[cfg(feature = "time")]
 pub use chrono_cast::*;
 #[cfg(feature = "decimal")]
-crate::define_cast_evaluator!(utf8_to_decimal_cast_eval, DataValue::Utf8 { value, .. } => {
-    Ok(DataValue::Decimal(Decimal::from_str(&value)?))
-});
+crate::define_cast_evaluator!(
+    utf8_to_decimal_cast_eval { scale: Option<u8> },
+    DataValue::Utf8 { value, .. } => |this| {
+        let mut decimal = Decimal::from_str(&value)?;
+        DataValue::decimal_round_f(&this.scale, &mut decimal);
+
+        Ok(DataValue::Decimal(decimal))
+    }
+);
 utf8_binary!(utf8_lt_eq_binary_eval, |v1: &Utf8Str, v2: &Utf8Str| {
     DataValue::Boolean(v1 <= v2)
 });
@@ -701,8 +707,24 @@ mod test {
             )
         );
         assert_eq!(
-            utf8_to_decimal_cast_eval(utf8("12.34")).unwrap(),
+            utf8_to_decimal_cast_eval(None, utf8("12.34")).unwrap(),
             DataValue::Decimal(Decimal::from_str("12.34").unwrap())
+        );
+        assert_eq!(
+            utf8_to_decimal_cast_eval(Some(2), utf8("1.235")).unwrap(),
+            DataValue::Decimal(Decimal::from_str("1.24").unwrap())
+        );
+        assert_eq!(
+            utf8_to_decimal_cast_eval(Some(2), utf8("-1.235")).unwrap(),
+            DataValue::Decimal(Decimal::from_str("-1.24").unwrap())
+        );
+        assert_eq!(
+            utf8_to_decimal_cast_eval(Some(0), utf8("2.5")).unwrap(),
+            DataValue::Decimal(Decimal::from_str("3").unwrap())
+        );
+        assert_eq!(
+            utf8_to_decimal_cast_eval(Some(2), DataValue::Null).unwrap(),
+            DataValue::Null
         );
 
         assert_panics(|| {
