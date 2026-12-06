@@ -1,0 +1,22 @@
+# Division and modulo by zero under the default dialect.
+
+statement error division by zero
+select 1 / 0;
+
+query I
+select 5 % 0;
+----
+NULL
+
+statement error division by zero
+select cast(1 as decimal) / cast(0 as decimal);
+
+query I
+select cast(5 as decimal) % cast(0 as decimal);
+----
+NULL
+
+query I
+select cast(7.5 as decimal) / cast(2.5 as decimal), cast(7.5 as decimal) % cast(2 as decimal);
+----
+3 1.5

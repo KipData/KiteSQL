@@ -121,6 +121,7 @@ pub mod ast;
 pub mod binder;
 pub mod catalog;
 pub mod db;
+pub mod diagnostics;
 pub mod dialect;
 pub mod errors;
 pub mod execution;

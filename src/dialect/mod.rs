@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::ast::Statement;
+use crate::diagnostics::{Diagnostic, StatementPolicy};
 use crate::errors::DatabaseError;
 #[cfg(feature = "parser")]
 use crate::parser::generic::SqlParser;
@@ -68,6 +69,20 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     /// open transaction as it was.
     fn begin_commits_active_transaction(&self) -> bool {
         false
+    }
+
+    /// Evaluation choices for `statement`, installed when it is parsed: which failures become
+    /// warnings instead of errors.
+    ///
+    /// The default policy keeps every case as it is today, so nothing is ever recorded.
+    fn statement_policy(&self, _statement: &Statement) -> StatementPolicy {
+        StatementPolicy::default()
+    }
+
+    /// Maps a diagnostic core raised to this dialect's level, code and wording; `None`
+    /// drops it. The default keeps it as raised, with code 0.
+    fn map_diagnostic(&self, diagnostic: Diagnostic) -> Option<Diagnostic> {
+        Some(diagnostic)
     }
 }
 
@@ -219,6 +234,14 @@ impl SqlDialect for DynDialect {
     fn begin_commits_active_transaction(&self) -> bool {
         self.current().begin_commits_active_transaction()
     }
+
+    fn statement_policy(&self, statement: &Statement) -> StatementPolicy {
+        self.current().statement_policy(statement)
+    }
+
+    fn map_diagnostic(&self, diagnostic: Diagnostic) -> Option<Diagnostic> {
+        self.current().map_diagnostic(diagnostic)
+    }
 }
 
 #[cfg(all(test, feature = "parser", not(target_arch = "wasm32")))]
@@ -305,6 +328,80 @@ mod tests {
         iter.done().await?;
         assert_eq!(query(&db, "select id from t1 limit 10").await?.len(), 1);
 
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct WarningDialect;
+
+    impl SqlDialect for WarningDialect {
+        fn name(&self) -> &str {
+            "warning"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn statement_policy(&self, _statement: &Statement) -> StatementPolicy {
+            StatementPolicy {
+                division_by_zero: crate::diagnostics::DivisionByZero::NullWithWarning,
+            }
+        }
+
+        fn map_diagnostic(&self, mut diagnostic: Diagnostic) -> Option<Diagnostic> {
+            diagnostic.code = 1365;
+            Some(diagnostic)
+        }
+    }
+
+    #[test]
+    async fn statement_policy_turns_division_by_zero_into_warnings() -> Result<(), DatabaseError> {
+        let sql = "select 1 / 0, 5 % 0, cast(1 as double) / 0, cast(1 as double) % 0";
+
+        let db = DataBaseBuilder::path(".")
+            .dialect(WarningDialect)
+            .build_in_memory()
+            .await?;
+        assert_eq!(query(&db, sql).await?, vec![vec![DataValue::Null; 4]]);
+        let diagnostics = db.take_diagnostics();
+        assert_eq!(diagnostics.len(), 4);
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic.code == 1365
+            && diagnostic.level == crate::diagnostics::DiagnosticLevel::Warning
+            && diagnostic.kind == crate::diagnostics::DiagnosticKind::DivisionByZero));
+        assert!(db.take_diagnostics().is_empty());
+        // Each statement starts with no diagnostics.
+        query(&db, "select 1 / 0").await?;
+        query(&db, "select 1").await?;
+        assert!(db.take_diagnostics().is_empty());
+
+        // The default policy keeps today's results and raises nothing.
+        let generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        assert!(query(&generic, "select 1 / 0").await.is_err());
+        let rows = query(&generic, "select 5 % 0, cast(1 as double) / 0").await?;
+        assert_eq!(rows[0][0], DataValue::Null);
+        assert_eq!(rows[0][1], DataValue::Float64(f64::INFINITY.into()));
+        assert!(generic.take_diagnostics().is_empty());
+        Ok(())
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    async fn statement_policy_covers_decimal_division() -> Result<(), DatabaseError> {
+        let sql = "select cast(1 as decimal) / cast(0 as decimal), cast(5 as decimal) % cast(0 as decimal)";
+        let db = DataBaseBuilder::path(".")
+            .dialect(WarningDialect)
+            .build_in_memory()
+            .await?;
+        assert_eq!(query(&db, sql).await?, vec![vec![DataValue::Null; 2]]);
+        assert_eq!(db.take_diagnostics().len(), 2);
+
+        let generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        assert!(
+            query(&generic, "select cast(1 as decimal) / cast(0 as decimal)")
+                .await
+                .is_err()
+        );
         Ok(())
     }
 

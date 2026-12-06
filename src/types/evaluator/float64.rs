@@ -136,7 +136,11 @@ float64_binary!(
 float64_binary!(
     float64_divide_binary_eval,
     |v1: &ordered_float::OrderedFloat<f64>, v2: &ordered_float::OrderedFloat<f64>| {
-        DataValue::Float64(ordered_float::OrderedFloat(v1.0 / v2.0))
+        if v2.0 == 0.0 && crate::diagnostics::float_division_by_zero() {
+            DataValue::Null
+        } else {
+            DataValue::Float64(ordered_float::OrderedFloat(v1.0 / v2.0))
+        }
     }
 );
 float64_binary!(
@@ -178,7 +182,11 @@ float64_binary!(
 float64_binary!(
     float64_mod_binary_eval,
     |v1: &ordered_float::OrderedFloat<f64>, v2: &ordered_float::OrderedFloat<f64>| {
-        DataValue::Float64(*v1 % *v2)
+        if v2.0 == 0.0 && crate::diagnostics::float_division_by_zero() {
+            DataValue::Null
+        } else {
+            DataValue::Float64(*v1 % *v2)
+        }
     }
 );
 

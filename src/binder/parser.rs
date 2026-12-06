@@ -35,6 +35,7 @@ use crate::db::{
     BindSource, ConsumeMut, Database, DatabaseIter, Executor, OwnedPtr, State, Transaction,
     TransactionIter,
 };
+use crate::diagnostics::{Diagnostic, StatementPolicy};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression;
@@ -102,7 +103,25 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         if stmts.is_empty() {
             return Err(DatabaseError::EmptyStatement);
         }
+        // One policy per call: when the statements disagree, the default (strict) one wins.
+        let mut policy = self.dialect().statement_policy(&stmts[0]);
+        if stmts[1..]
+            .iter()
+            .any(|stmt| self.dialect().statement_policy(stmt) != policy)
+        {
+            policy = StatementPolicy::default();
+        }
+        crate::diagnostics::begin_statement(policy);
         Ok(stmts)
+    }
+
+    /// The diagnostics the statements last parsed on this thread raised, mapped through the
+    /// dialect.
+    pub(crate) fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        crate::diagnostics::take()
+            .into_iter()
+            .filter_map(|diagnostic| self.dialect().map_diagnostic(diagnostic))
+            .collect()
     }
 
     pub(crate) fn parse_statement(&self, sql: &str) -> Result<Statement, DatabaseError> {
@@ -133,6 +152,13 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
     /// Parses SQL statements using this database's configured parser recursion limit.
     pub fn prepare_all<T: AsRef<str>>(&self, sql: T) -> Result<Vec<Statement>, DatabaseError> {
         self.state.prepare_all(sql)
+    }
+
+    /// Takes the warnings the last SQL run on this thread raised (see
+    /// [`SqlDialect::statement_policy`]), mapped through the dialect. Call it once the
+    /// statement's rows are drained; the next statement parsed on this thread clears them.
+    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        self.state.take_diagnostics()
     }
 
     pub async fn ddl<T: AsRef<str>>(&mut self, sql: T) -> Result<(), DatabaseError> {
@@ -285,6 +311,12 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
 
 #[maybe_async]
 impl<'txn, S: Storage, D: SqlDialect> Transaction<'txn, S, D> {
+    /// Takes the warnings the last SQL run on this thread raised; see
+    /// [`Database::take_diagnostics`].
+    pub fn take_diagnostics(&self) -> Vec<Diagnostic> {
+        self.state.take_diagnostics()
+    }
+
     /// Runs SQL inside the current transaction and returns the final result iterator.
     pub async fn run<'a, T: AsRef<str>>(
         &'a mut self,
