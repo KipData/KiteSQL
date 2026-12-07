@@ -469,7 +469,11 @@ mod tests {
                 continue;
             }
             let mut exec_buffer = crate::execution::ExecBuffer::default();
-            let functions = (&Default::default(), &Default::default());
+            let functions = (
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            );
             let mut exec_arena = ExecArena::new(context, functions, &transaction);
             let mut execution_arena =
                 crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
@@ -882,7 +886,11 @@ mod tests {
         let storage = crate::storage::new_test_storage().await;
         let transaction = storage.transaction()?;
         let mut exec_buffer = crate::execution::ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(context, functions, &transaction);
         let mut execution_arena =
             crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);

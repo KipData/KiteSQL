@@ -110,7 +110,7 @@ impl WindowFunction for Aggregate {
         let accumulator = match &mut self.accumulator {
             Some(accumulator) => accumulator,
             accumulator => accumulator.insert(create_accumulator(
-                self.kind,
+                self.kind.clone(),
                 &self.ty,
                 false,
                 &self.args,

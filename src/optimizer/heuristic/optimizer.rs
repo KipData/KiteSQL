@@ -860,6 +860,7 @@ mod tests {
         )];
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
         let mut binder = Binder::new(
             BinderContext::new(
                 database.state.names(),
@@ -868,6 +869,7 @@ mod tests {
                 &transaction,
                 &scala_functions,
                 &table_functions,
+                &aggregate_functions,
                 database.state.dialect(),
             ),
             &[],

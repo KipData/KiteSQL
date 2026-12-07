@@ -641,6 +641,7 @@ mod tests {
         let tables = build_t1_table().await?;
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
         let transaction = tables.storage.transaction()?;
         let arena = tables.table_arena.borrow();
         let dialect = crate::dialect::GenericSqlDialect::new();
@@ -653,6 +654,7 @@ mod tests {
                 &transaction,
                 &scala_functions,
                 &table_functions,
+                &aggregate_functions,
                 &dialect,
             ),
             &args,

@@ -920,8 +920,8 @@ impl<'c, 'a, 't, T: StorageTransaction + 'a> ExecContext<'c, 'a, 't, T> {
     }
 
     pub(crate) fn decode_context(&self) -> ReferenceDecodeContext<'a, T> {
-        let (scalar, table) = self.arena.functions;
-        ReferenceDecodeContext::with_functions(scalar, table)
+        let (scalar, table, aggregate) = self.arena.functions;
+        ReferenceDecodeContext::with_functions(scalar, table, aggregate)
     }
 
     pub(crate) fn iter_mut(&mut self, slot: IterSlot) -> &mut StorageIter<'t, T> {
@@ -1356,10 +1356,10 @@ pub(crate) fn build_write<'a, B: ExecBuilder>(
 #[maybe_async]
 mod test_utils {
     use super::*;
-    use crate::db::{ScalaFunctions, TableFunctions};
+    use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
     use std::sync::LazyLock;
 
-    static EMPTY_FUNCTIONS: LazyLock<(ScalaFunctions, TableFunctions)> =
+    static EMPTY_FUNCTIONS: LazyLock<(ScalaFunctions, TableFunctions, AggFunctions)> =
         LazyLock::new(Default::default);
 
     pub(crate) struct TestExecutor<'a, T: StorageTransaction + 'a> {
@@ -1394,7 +1394,7 @@ mod test_utils {
         E: ReadExecutor<'a>,
     {
         let mut buffer = ExecBuffer::default();
-        let functions = (&EMPTY_FUNCTIONS.0, &EMPTY_FUNCTIONS.1);
+        let functions = (&EMPTY_FUNCTIONS.0, &EMPTY_FUNCTIONS.1, &EMPTY_FUNCTIONS.2);
         let mut arena = ExecArena::new(cache, functions, transaction);
         let root = <E as ReadExecutor<'a>>::into_executor(
             input,
@@ -1421,7 +1421,7 @@ mod test_utils {
         E: WriteExecutor<'a>,
     {
         let mut buffer = ExecBuffer::default();
-        let functions = (&EMPTY_FUNCTIONS.0, &EMPTY_FUNCTIONS.1);
+        let functions = (&EMPTY_FUNCTIONS.0, &EMPTY_FUNCTIONS.1, &EMPTY_FUNCTIONS.2);
         let mut arena = ExecArena::new(cache, functions, transaction);
         let root = <E as WriteExecutor<'a>>::into_executor(
             input,
@@ -1490,7 +1490,11 @@ mod test {
         let storage = crate::storage::new_test_storage().await;
         let transaction = storage.transaction()?;
         let mut exec_buffer = ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(&tables, functions, &transaction);
         let mut arena = ExecContext::new(&mut exec_buffer, &mut exec_arena);
         for base in [0, 10] {

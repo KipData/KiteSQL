@@ -19,6 +19,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+pub mod aggregate;
 pub mod scala;
 pub mod table;
 

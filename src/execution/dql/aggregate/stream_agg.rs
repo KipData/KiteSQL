@@ -14,8 +14,8 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::{
-    aggregate_args, prepare_accumulators, update_accumulators, write_aggregate_output, Accumulator,
-    AggArgs,
+    aggregate_row_args, prepare_accumulators, update_accumulators, write_aggregate_output,
+    Accumulator, AggArgs,
 };
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, ReadExecutor,
@@ -38,9 +38,7 @@ pub struct StreamAggExecutor<'a> {
     in_group: bool,
     accs: Vec<Box<dyn Accumulator>>,
     carried: bool,
-    // `sum(a), group_concat(b, ';' ORDER BY c)` carries `[a, b, ';', c]`.
-    // FIXME: constant arguments such as the `';'` separator are carried too, though an accumulator
-    // reads them only when it is created.
+    // `sum(a), group_concat(b, ';' ORDER BY c)` carries `[a, b, c]`.
     carried_args: Vec<DataValue>,
     input: ExecNode<'a>,
 }
@@ -98,7 +96,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for StreamAggExecutor<'
             prepare_accumulators(&mut self.accs, self.agg_calls, plan_arena)?;
             let mut carried_args = self.carried_args.as_slice();
             for (acc, expr) in self.accs.iter_mut().zip(self.agg_calls) {
-                let (args, rest) = carried_args.split_at(aggregate_args(*expr, plan_arena).len());
+                let (args, rest) =
+                    carried_args.split_at(aggregate_row_args(*expr, plan_arena).count());
                 acc.update_value(&AggArgs::Values(args))?;
                 carried_args = rest;
             }
@@ -136,7 +135,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for StreamAggExecutor<'
             } else {
                 let (tuple, pool) = arena.result_tuple_and_pool();
                 for expr in self.agg_calls {
-                    for arg in aggregate_args(*expr, plan_arena) {
+                    for arg in aggregate_row_args(*expr, plan_arena) {
                         let arg = match plan_arena.expression(*arg).eval(plan_arena, Some(tuple))? {
                             Cow::Owned(arg) => arg,
                             Cow::Borrowed(arg) => pool.clone_value(arg),

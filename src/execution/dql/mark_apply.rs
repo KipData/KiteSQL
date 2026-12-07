@@ -569,7 +569,11 @@ mod tests {
         let transaction = storage.transaction()?;
         let context = &table_cache;
         let mut exec_buffer = crate::execution::ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(context, functions, &transaction);
         let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
         let mut root = <MarkApply as ReadExecutor>::into_executor(
@@ -693,7 +697,11 @@ mod tests {
         let (table_cache, _temp_dir, storage) = build_test_storage().await?;
         let transaction = storage.transaction()?;
         let mut exec_buffer = crate::execution::ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(&table_cache, functions, &transaction);
         let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
 
@@ -750,7 +758,11 @@ mod tests {
         let (table_cache, _temp_dir, storage) = build_test_storage().await?;
         let transaction = storage.transaction()?;
         let mut exec_buffer = crate::execution::ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(&table_cache, functions, &transaction);
         let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
 
@@ -806,7 +818,11 @@ mod tests {
         let (table_cache, _temp_dir, storage) = build_test_storage().await?;
         let transaction = storage.transaction()?;
         let mut exec_buffer = crate::execution::ExecBuffer::default();
-        let functions = (&Default::default(), &Default::default());
+        let functions = (
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
         let mut exec_arena = ExecArena::new(&table_cache, functions, &transaction);
         let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
 
@@ -945,7 +961,11 @@ mod tests {
                         );
                     }
                     let mut exec_buffer = crate::execution::ExecBuffer::default();
-                    let functions = (&Default::default(), &Default::default());
+                    let functions = (
+                        &Default::default(),
+                        &Default::default(),
+                        &Default::default(),
+                    );
                     let mut exec_arena = ExecArena::new(cache, functions, &transaction);
                     let mut arena =
                         crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
@@ -1031,7 +1051,11 @@ mod tests {
             op.materialize = materialize;
             op.guard = Some(meta.alloc_expression(ScalarExpression::column_expr(flag_column, 1)));
             let mut exec_buffer = crate::execution::ExecBuffer::default();
-            let functions = (&Default::default(), &Default::default());
+            let functions = (
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            );
             let mut exec_arena = ExecArena::new(cache, functions, &transaction);
             let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
             let left_input = build_read(&mut arena, &meta, &left);
@@ -1104,7 +1128,11 @@ mod tests {
             op.materialize = true;
             let empty = build_values(&mut meta, "empty", vec![]);
             let mut exec_buffer = crate::execution::ExecBuffer::default();
-            let functions = (&Default::default(), &Default::default());
+            let functions = (
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            );
             let mut exec_arena = ExecArena::new(cache, functions, &transaction);
             let mut arena = crate::execution::ExecContext::new(&mut exec_buffer, &mut exec_arena);
             let left_input = build_read(&mut arena, &meta, &left);

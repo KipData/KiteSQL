@@ -20,6 +20,7 @@ use crate::dialect::{DynDialect, GenericSqlDialect, SqlDialect};
 use crate::errors::DatabaseError;
 pub use crate::execution::Executor;
 use crate::execution::{DDLApply, ExecArena, ExecBuffer, TxnPtr};
+use crate::expression::function::aggregate::AggFunctionImpl;
 use crate::expression::function::scala::ScalarFunctionImpl;
 use crate::expression::function::table::{
     ArcTableFunctionImpl, TableFunctionCatalog, TableFunctionImpl,
@@ -110,13 +111,15 @@ pub(crate) type Execution<'a, 'p, A, T> = (ExecMetaArena<A>, (Executor<'p>, Exec
 
 pub(crate) type ScalaFunctions = FunctionRegistry<Arc<dyn ScalarFunctionImpl>>;
 pub(crate) type TableFunctions = FunctionRegistry<TableFunctionCatalog>;
-pub(crate) type FunctionRegistries<'a> = (&'a ScalaFunctions, &'a TableFunctions);
+pub(crate) type AggFunctions = FunctionRegistry<Arc<dyn AggFunctionImpl>>;
+pub(crate) type FunctionRegistries<'a> = (&'a ScalaFunctions, &'a TableFunctions, &'a AggFunctions);
 
 pub enum CatalogKind {
     Table(crate::catalog::TableName),
     View(crate::catalog::TableName),
     ScalarFunction(Arc<dyn ScalarFunctionImpl>),
     TableFunction(Arc<dyn TableFunctionImpl>),
+    AggFunction(Arc<dyn AggFunctionImpl>),
 }
 
 #[maybe_async]
@@ -472,6 +475,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
         let mut state = State {
             scala_functions: Default::default(),
             table_functions: Default::default(),
+            aggregate_functions: Default::default(),
             meta_cache,
             table_arena,
             optimizer_pipeline: optimizer_pipeline(),
@@ -727,6 +731,7 @@ where
 pub(crate) struct State<S, D> {
     scala_functions: ScalaFunctions,
     table_functions: TableFunctions,
+    aggregate_functions: AggFunctions,
     meta_cache: StatisticsMetaCache,
     table_arena: TableArenaCell,
     optimizer_pipeline: HepOptimizerPipeline,
@@ -748,8 +753,15 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     fn table_functions(&self) -> &TableFunctions {
         &self.table_functions
     }
+    fn aggregate_functions(&self) -> &AggFunctions {
+        &self.aggregate_functions
+    }
     pub(crate) fn functions(&self) -> FunctionRegistries<'_> {
-        (self.scala_functions(), self.table_functions())
+        (
+            self.scala_functions(),
+            self.table_functions(),
+            self.aggregate_functions(),
+        )
     }
     pub(crate) fn meta_cache(&self) -> &StatisticsMetaCache {
         &self.meta_cache
@@ -773,6 +785,16 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     ) -> Result<(), DatabaseError> {
         function.summary().check_arg_types()?;
         self.scala_functions
+            .insert(function.summary().clone(), function);
+        Ok(())
+    }
+
+    fn load_aggregate_function(
+        &mut self,
+        function: Arc<dyn AggFunctionImpl>,
+    ) -> Result<(), DatabaseError> {
+        function.summary().check_arg_types()?;
+        self.aggregate_functions
             .insert(function.summary().clone(), function);
         Ok(())
     }
@@ -845,6 +867,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
                 transaction,
                 self.scala_functions(),
                 self.table_functions(),
+                self.aggregate_functions(),
                 self.dialect(),
             ),
             &params,
@@ -914,6 +937,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         let State {
             scala_functions,
             table_functions,
+            aggregate_functions,
             meta_cache,
             table_arena,
             optimizer_pipeline,
@@ -934,6 +958,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
                 transaction,
                 scala_functions,
                 table_functions,
+                aggregate_functions,
                 dialect,
             ),
             &params,
@@ -961,7 +986,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         let executor = Executor::new(plan, &plan_arena);
         start_execution(
             table_cache,
-            (scala_functions, table_functions),
+            (scala_functions, table_functions, aggregate_functions),
             transaction,
             executor,
             plan_arena,
@@ -1131,6 +1156,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
     pub async fn load(&mut self, kind: CatalogKind) -> Result<(), DatabaseError> {
         match kind {
             CatalogKind::ScalarFunction(function) => self.state.load_scalar_function(function),
+            CatalogKind::AggFunction(function) => self.state.load_aggregate_function(function),
             CatalogKind::TableFunction(function) => {
                 self.state.load_table_function(function)?;
                 self.state.recycle_table_arena()?;
@@ -1145,6 +1171,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                 let mut decode = ReferenceDecodeContext::with_functions(
                     &self.state.scala_functions,
                     &self.state.table_functions,
+                    &self.state.aggregate_functions,
                 );
                 let table = transaction
                     .load_table(
@@ -1217,6 +1244,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                         &self.state.table_arena,
                         &self.state.scala_functions,
                         &self.state.table_functions,
+                        &self.state.aggregate_functions,
                         name.clone(),
                     )
                     .await?
@@ -2461,6 +2489,7 @@ pub(crate) mod test {
                 &transaction,
                 kite_sql.state.scala_functions(),
                 kite_sql.state.table_functions(),
+                kite_sql.state.aggregate_functions(),
                 kite_sql.state.dialect(),
             ),
             &[],
@@ -2552,6 +2581,7 @@ pub(crate) mod test {
                 &transaction,
                 kite_sql.state.scala_functions(),
                 kite_sql.state.table_functions(),
+                kite_sql.state.aggregate_functions(),
                 kite_sql.state.dialect(),
             ),
             &[],

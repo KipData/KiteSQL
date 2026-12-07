@@ -82,6 +82,7 @@ mod tests {
         let view_cache = crate::storage::ViewCache::default();
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
         let dialect = crate::dialect::GenericSqlDialect::new();
 
         let sql = "create table t1 (id int primary key default 5 null, \
@@ -94,6 +95,7 @@ mod tests {
                 &transaction,
                 &scala_functions,
                 &table_functions,
+                &aggregate_functions,
                 &dialect,
             ),
             &[],

@@ -24,6 +24,7 @@ pub mod stream_agg;
 pub mod stream_distinct;
 mod sum;
 mod total;
+mod udf;
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::avg::AvgAccumulator;
@@ -34,6 +35,7 @@ use crate::execution::dql::aggregate::min_max::MinMaxAccumulator;
 use crate::execution::dql::aggregate::ordered::OrderedAccumulator;
 use crate::execution::dql::aggregate::sum::{DistinctSumAccumulator, SumAccumulator};
 use crate::execution::dql::aggregate::total::TotalAccumulator;
+use crate::execution::dql::aggregate::udf::UdfAccumulator;
 use crate::expression::agg::{AggKind, AggOrder};
 use crate::expression::ScalarExpression;
 use crate::expression::TypeCast;
@@ -111,8 +113,13 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
     arena: &A,
 ) -> Result<Box<dyn Accumulator>, DatabaseError> {
     let args = &args[..args.len() - order_by.len()];
+    let row_args = kind.row_args(args.len());
     // The type the aggregate computes, which differs from `ty` when a dialect casts its result.
-    let computed = kind.return_type(&args[0].return_type(arena));
+    // A user-defined aggregate, which may take no arguments, computes `ty`.
+    let computed = match &kind {
+        AggKind::Udf(_) => ty.clone(),
+        kind => kind.return_type(&args[0].return_type(arena)),
+    };
     let accumulator: Box<dyn Accumulator> = match (kind, distinct) {
         (AggKind::Count, false) => Box::new(CountAccumulator::new()),
         (AggKind::Count, true) => Box::new(DistinctCountAccumulator::new()),
@@ -136,6 +143,22 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
             };
             Box::new(GroupConcatAccumulator::new(distinct, separator))
         }
+        (AggKind::Udf(function), _) => {
+            let constants = args[row_args..]
+                .iter()
+                .map(|arg| match arena.expression(*arg) {
+                    ScalarExpression::Constant(value) => Ok(value.clone()),
+                    _ => Err(DatabaseError::UnsupportedStmt(format!(
+                        "the arguments of {}() after its row arguments must be constants",
+                        function.summary().name
+                    ))),
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Box::new(UdfAccumulator::new(
+                function.accumulator(&constants),
+                row_args,
+            ))
+        }
     };
     let accumulator = if computed == *ty {
         accumulator
@@ -148,7 +171,11 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
     Ok(if order_by.is_empty() {
         accumulator
     } else {
-        Box::new(OrderedAccumulator::new(accumulator, order_by.to_vec()))
+        Box::new(OrderedAccumulator::new(
+            accumulator,
+            row_args,
+            order_by.to_vec(),
+        ))
     })
 }
 
@@ -170,7 +197,12 @@ pub(crate) fn push_accumulators(
             unreachable!("push_accumulators called with non-aggregate expression {expr}")
         };
         accs.push(create_accumulator(
-            *kind, ty, *distinct, args, order_by, arena,
+            kind.clone(),
+            ty,
+            *distinct,
+            args,
+            order_by,
+            arena,
         )?);
     }
     Ok(())
@@ -204,6 +236,25 @@ pub(crate) fn update_accumulators(
         })?;
     }
     Ok(())
+}
+
+pub(crate) fn aggregate_row_args<'a>(
+    agg_call: ExprRef,
+    arena: &'a (dyn MetaArena + '_),
+) -> impl Iterator<Item = &'a ExprRef> {
+    let ScalarExpression::AggCall {
+        kind,
+        args,
+        order_by,
+        ..
+    } = arena.expression(agg_call)
+    else {
+        unreachable!()
+    };
+    let order_keys = args.len() - order_by.len();
+    args[..kind.row_args(order_keys)]
+        .iter()
+        .chain(&args[order_keys..])
 }
 
 pub(crate) fn aggregate_args<'a>(
