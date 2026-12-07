@@ -3145,7 +3145,7 @@ pub(crate) mod test {
         let mut check_iter = kite_sql.run("select count(*) from t_multi_tx").await?;
         assert_eq!(
             next_values(&mut check_iter).await?.unwrap(),
-            vec![DataValue::Int32(2)]
+            vec![DataValue::Int64(2)]
         );
         check_iter.done().await?;
 
@@ -3522,10 +3522,12 @@ pub(crate) mod test {
         drop(snapshot);
         let mut reopened = DataBaseBuilder::path(&snapshot_path).build_optimistic()?;
         reopened.load(CatalogKind::Table("checkpoint_rows".into()))?;
+        let mut count = reopened.run("select count(*) from checkpoint_rows")?;
         assert_eq!(
-            read_single_i32(reopened.run("select count(*) from checkpoint_rows")?)?,
-            2
+            count.next_tuple(|_, row| row.clone())?.unwrap(),
+            vec![DataValue::Int64(2)]
         );
+        count.done()?;
         Ok(())
     }
 

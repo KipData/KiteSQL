@@ -27,20 +27,15 @@ pub struct AvgAccumulator {
     distinct_values: Option<FxHashSet<DataValue>>,
     inner: Option<SumAccumulator>,
     count: usize,
-    /// `DOUBLE`, or a `DECIMAL` chosen by the dialect.
-    #[cfg_attr(not(feature = "decimal"), allow(dead_code))]
-    ty: LogicalType,
     result: DataValue,
 }
 
 impl AvgAccumulator {
-    /// An `AVG` whose result has type `ty`: `DOUBLE`, or `DECIMAL` to average exactly.
-    pub fn new(distinct: bool, ty: &LogicalType) -> Self {
+    pub fn new(distinct: bool) -> Self {
         Self {
             distinct_values: distinct.then(FxHashSet::default),
             inner: None,
             count: 0,
-            ty: ty.clone(),
             result: DataValue::Null,
         }
     }
@@ -82,18 +77,13 @@ impl Accumulator for AvgAccumulator {
         if self.count == 0 {
             return Ok(());
         }
+        // A DECIMAL sum, of DECIMAL values, is divided exactly, as the binder typed it.
         #[cfg(feature = "decimal")]
-        if let LogicalType::Decimal(_, scale) = &self.ty {
-            // Sum and divide exactly, then round to the result's scale.
-            let exact = LogicalType::Decimal(None, None);
-            let value = acc.result().clone().cast(&exact)?;
-            let quantity = DataValue::Int64(self.count as i64).cast(&exact)?;
-            let evaluator = binary_create(Cow::Owned(exact), BinaryOperator::Divide)?;
-            let mut result = evaluator.binary_eval(Cow::Borrowed(&value), &quantity)?;
-            if let DataValue::Decimal(decimal) = &mut result {
-                DataValue::decimal_round_f(scale, decimal);
-            }
-            self.result = result;
+        if let DataValue::Decimal(sum) = acc.result() {
+            let avg = sum
+                .checked_div(rust_decimal::Decimal::from(self.count as u64))
+                .ok_or(DatabaseError::OverFlow)?;
+            self.result = DataValue::Decimal(avg);
             return Ok(());
         }
         // AVG returns Double even when ordinary integer division truncates.
@@ -130,7 +120,7 @@ mod tests {
 
     #[test]
     fn invalidate_cached_result_after_update() -> Result<(), DatabaseError> {
-        let mut accumulator = AvgAccumulator::new(false, &LogicalType::Double);
+        let mut accumulator = AvgAccumulator::new(false);
         accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(2)))?;
         accumulator.evaluate()?;
         let first = accumulator.result().clone();
@@ -148,7 +138,7 @@ mod tests {
 
     #[test]
     fn distinct_values_ignore_nulls_and_update_cached_result() -> Result<(), DatabaseError> {
-        let mut accumulator = AvgAccumulator::new(true, &LogicalType::Double);
+        let mut accumulator = AvgAccumulator::new(true);
         accumulator.update_value(&AggArgs::from_value(&DataValue::Null))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.result(), &DataValue::Null);
@@ -172,12 +162,12 @@ mod tests {
 
     #[test]
     fn empty_and_unsigned_results() -> Result<(), DatabaseError> {
-        let mut empty = AvgAccumulator::new(false, &LogicalType::Double);
+        let mut empty = AvgAccumulator::new(false);
         empty.evaluate()?;
         assert_eq!(empty.result(), &DataValue::Null);
         assert_eq!(empty.take_result(), DataValue::Null);
 
-        let mut accumulator = AvgAccumulator::new(false, &LogicalType::Double);
+        let mut accumulator = AvgAccumulator::new(false);
         accumulator.update_value(&AggArgs::from_value(&DataValue::UInt32(2)))?;
         accumulator.update_value(&AggArgs::from_value(&DataValue::UInt32(4)))?;
         accumulator.evaluate()?;
@@ -187,29 +177,30 @@ mod tests {
 
     #[cfg(feature = "decimal")]
     #[test]
-    fn decimal_result_is_exact_and_rounded_to_scale() -> Result<(), DatabaseError> {
+    fn decimal_values_are_averaged_exactly() -> Result<(), DatabaseError> {
         use rust_decimal::Decimal;
 
-        let mut accumulator = AvgAccumulator::new(false, &LogicalType::Decimal(None, Some(4)));
-        for value in [1, 2, 2] {
-            accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(value)))?;
-        }
-        accumulator.evaluate()?;
+        let average = |values: &[i64]| -> Result<DataValue, DatabaseError> {
+            let mut accumulator = AvgAccumulator::new(false);
+            for value in values {
+                let value = DataValue::Decimal(Decimal::from(*value));
+                accumulator.update_value(&AggArgs::from_value(&value))?;
+            }
+            accumulator.evaluate()?;
+            Ok(accumulator.take_result())
+        };
+        // Not rounded here; a cast to the result's scale rounds it.
         assert_eq!(
-            accumulator.take_result(),
-            DataValue::Decimal(Decimal::new(16667, 4))
+            average(&[1, 2, 2])?,
+            DataValue::Decimal(Decimal::from(5) / Decimal::from(3))
         );
-
-        // Without a scale the quotient is kept as computed.
-        let mut accumulator = AvgAccumulator::new(false, &LogicalType::Decimal(None, None));
-        for value in [1, 4] {
-            accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(value)))?;
-        }
-        accumulator.evaluate()?;
+        assert_eq!(average(&[1, 4])?, DataValue::Decimal(Decimal::new(25, 1)));
+        // (1 + 2^54) / 2 needs more digits than a DOUBLE has.
         assert_eq!(
-            accumulator.take_result(),
-            DataValue::Decimal(Decimal::new(25, 1))
+            average(&[1, 1 << 54])?,
+            DataValue::Decimal(Decimal::new(90071992547409925, 1))
         );
+        assert_eq!(average(&[])?, DataValue::Null);
         Ok(())
     }
 }

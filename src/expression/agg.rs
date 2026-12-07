@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::types::{CharLengthUnits, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]
@@ -50,6 +51,23 @@ impl AggKind {
             Self::Count => "count",
             Self::Total => "total",
             Self::GroupConcat => "group_concat",
+        }
+    }
+
+    pub(crate) fn return_type(self, arg: &LogicalType) -> LogicalType {
+        match self {
+            Self::Count => LogicalType::Bigint,
+            // Text is summed by its numeric prefix, as in SQLite.
+            Self::Sum if matches!(arg, LogicalType::Varchar(..) | LogicalType::Char(..)) => {
+                LogicalType::Double
+            }
+            Self::Sum | Self::Min | Self::Max => arg.clone(),
+            // An exact average of exact values, as in PostgreSQL; others are averaged as floats.
+            Self::Avg if matches!(arg, LogicalType::Decimal(..)) => {
+                LogicalType::Decimal(None, None)
+            }
+            Self::Avg | Self::Total => LogicalType::Double,
+            Self::GroupConcat => LogicalType::Varchar(None, CharLengthUnits::Characters),
         }
     }
 

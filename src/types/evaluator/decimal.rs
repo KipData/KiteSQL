@@ -172,6 +172,19 @@ mod test {
             decimal_to_decimal_cast_eval(None, value.clone()).unwrap(),
             DataValue::Decimal(Decimal::new(125, 1))
         );
+        // Half away from zero to the target scale.
+        for (value, scale, expected) in [
+            (Decimal::new(1235, 3), 2, Decimal::new(124, 2)),
+            (Decimal::new(-1235, 3), 2, Decimal::new(-124, 2)),
+            (Decimal::new(25, 1), 0, Decimal::new(3, 0)),
+            (Decimal::new(12, 1), 4, Decimal::new(12, 1)),
+        ] {
+            assert_eq!(
+                decimal_to_decimal_cast_eval(Some(scale), DataValue::Decimal(value)).unwrap(),
+                DataValue::Decimal(expected),
+                "{value} to scale {scale}"
+            );
+        }
         assert_eq!(
             decimal_to_char_cast_eval(4, CharLengthUnits::Characters, value.clone()).unwrap(),
             DataValue::Utf8 {

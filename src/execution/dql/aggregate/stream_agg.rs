@@ -215,7 +215,7 @@ mod tests {
             kind: AggKind::Count,
             args: vec![value],
             order_by: Vec::new(),
-            ty: LogicalType::Integer,
+            ty: LogicalType::Bigint,
         });
         let operator = AggregateOperator {
             groupby_exprs: vec![group],
@@ -240,8 +240,8 @@ mod tests {
                 .map(|mut row| row.take_values())
                 .collect::<Vec<_>>(),
             vec![
-                vec![30.into(), 2.into(), 1.into()],
-                vec![12.into(), 2.into(), 2.into()],
+                vec![30.into(), DataValue::Int64(2), 1.into()],
+                vec![12.into(), DataValue::Int64(2), 2.into()],
             ]
         );
         Ok(())

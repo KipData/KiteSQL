@@ -2262,7 +2262,7 @@ mod tests {
         order_keys: &[(ExprRef, AggOrder)],
     ) -> ExprRef {
         let (kind, ty) = if order_keys.is_empty() {
-            (AggKind::Count, LogicalType::Integer)
+            (AggKind::Count, LogicalType::Bigint)
         } else {
             (
                 AggKind::GroupConcat,

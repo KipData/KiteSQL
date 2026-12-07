@@ -25,7 +25,7 @@ pub struct CountAccumulator {
 impl CountAccumulator {
     pub fn new() -> Self {
         Self {
-            result: DataValue::Int32(0),
+            result: DataValue::Int64(0),
         }
     }
 }
@@ -35,7 +35,7 @@ impl Accumulator for CountAccumulator {
         let value = args.value()?;
         let value = value.as_ref();
         if !value.is_null() {
-            let DataValue::Int32(result) = &mut self.result else {
+            let DataValue::Int64(result) = &mut self.result else {
                 unreachable!()
             };
             *result += 1;
@@ -53,7 +53,7 @@ impl Accumulator for CountAccumulator {
     }
 
     fn reset(&mut self) {
-        self.result = DataValue::Int32(0);
+        self.result = DataValue::Int64(0);
     }
 }
 
@@ -66,7 +66,7 @@ impl DistinctCountAccumulator {
     pub fn new() -> Self {
         Self {
             distinct_values: FxHashSet::default(),
-            result: DataValue::Int32(0),
+            result: DataValue::Int64(0),
         }
     }
 }
@@ -78,7 +78,7 @@ impl Accumulator for DistinctCountAccumulator {
         if !value.is_null() && !self.distinct_values.contains(value) {
             // SAFETY: an executor resets its accumulators before it runs again.
             self.distinct_values.insert(unsafe { value.clone_in_txn() });
-            self.result = DataValue::Int32(self.distinct_values.len() as i32);
+            self.result = DataValue::Int64(self.distinct_values.len() as i64);
         }
 
         Ok(())
@@ -94,7 +94,7 @@ impl Accumulator for DistinctCountAccumulator {
 
     fn reset(&mut self) {
         self.distinct_values.clear();
-        self.result = DataValue::Int32(0);
+        self.result = DataValue::Int64(0);
     }
 }
 
@@ -110,8 +110,8 @@ mod tests {
         for value in [DataValue::Null, 1.into(), 1.into()] {
             accumulator.update_value(&AggArgs::from_value(&value))?;
         }
-        assert_eq!(accumulator.result(), &DataValue::Int32(2));
-        assert_eq!(accumulator.take_result(), DataValue::Int32(2));
+        assert_eq!(accumulator.result(), &DataValue::Int64(2));
+        assert_eq!(accumulator.take_result(), DataValue::Int64(2));
         Ok(())
     }
 
@@ -121,8 +121,8 @@ mod tests {
         for value in [DataValue::Null, 1.into(), 1.into(), 2.into()] {
             accumulator.update_value(&AggArgs::from_value(&value))?;
         }
-        assert_eq!(accumulator.result(), &DataValue::Int32(2));
-        assert_eq!(accumulator.take_result(), DataValue::Int32(2));
+        assert_eq!(accumulator.result(), &DataValue::Int64(2));
+        assert_eq!(accumulator.take_result(), DataValue::Int64(2));
         Ok(())
     }
 }

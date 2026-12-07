@@ -18,6 +18,7 @@ use crate::expression;
 use crate::expression::agg::{AggKind, AggOrder};
 
 use super::{Binder, BinderContext, BoundScalarQuery, QueryBindStep, SubQueryType};
+use crate::dialect::ComputeTypes;
 use crate::expression::function::scala::{ArcScalarFunctionImpl, ScalarFunction};
 use crate::expression::function::table::TableFunction;
 use crate::expression::function::FunctionSummary;
@@ -26,6 +27,7 @@ use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::scalar_subquery::ScalarSubqueryOperator;
 use crate::planner::{ExprRef, LogicalPlan, MetaArena, PlanArena};
 use crate::storage::StorageTransaction;
+use crate::types::evaluator::cast::cast_create;
 use crate::types::value::{DataValue, Utf8Type};
 use crate::types::{CharLengthUnits, LogicalType};
 use std::borrow::Cow;
@@ -436,22 +438,23 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 arena,
             )?;
         }
-        if matches!(
-            op,
-            expression::BinaryOperator::Plus
-                | expression::BinaryOperator::Minus
-                | expression::BinaryOperator::Multiply
-                | expression::BinaryOperator::Divide
-                | expression::BinaryOperator::Modulo
-        ) {
-            let dialect_ty = self.context.dialect.arithmetic_return_type(
-                &op,
-                &left_expr.return_type(arena),
-                &right_expr.return_type(arena),
-            );
-            if let Some(ty) = dialect_ty {
-                return Self::dialect_arithmetic(op, left_expr, right_expr, ty, arena);
+        // The dialect may cast the operands of an arithmetic operator, and its result.
+        let ComputeTypes { compute, result } = {
+            let dialect = self.context.dialect;
+            let left_ty = left_expr.return_type(arena);
+            let right_ty = right_expr.return_type(arena);
+            match op {
+                expression::BinaryOperator::Plus => dialect.plus_types(&left_ty, &right_ty),
+                expression::BinaryOperator::Minus => dialect.minus_types(&left_ty, &right_ty),
+                expression::BinaryOperator::Multiply => dialect.multiply_types(&left_ty, &right_ty),
+                expression::BinaryOperator::Divide => dialect.divide_types(&left_ty, &right_ty),
+                expression::BinaryOperator::Modulo => dialect.modulo_types(&left_ty, &right_ty),
+                _ => ComputeTypes::default(),
             }
+        };
+        if let Some(compute) = compute {
+            left_expr = left_expr.type_cast(Cow::Borrowed(&compute), arena)?;
+            right_expr = right_expr.type_cast(Cow::Owned(compute), arena)?;
         }
         let left_ty = left_expr.return_type(arena);
         let right_ty = right_expr.return_type(arena);
@@ -489,47 +492,17 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             op => return Err(DatabaseError::UnsupportedStmt(format!("{op}"))),
         };
 
-        Ok(ScalarExpression::Binary {
+        let binary = ScalarExpression::Binary {
             op,
             left_expr,
             right_expr,
             evaluator: None,
             ty,
-        })
-    }
-
-    /// Arithmetic typed `ty` by [`SqlDialect::arithmetic_return_type`]. A `DECIMAL(p, s)`
-    /// result is computed in `DECIMAL` without precision or scale, so integer operands are
-    /// converted rather than divided as integers, and then cast to `ty`, which rounds it to
-    /// scale `s`. Any other type casts both operands to it.
-    ///
-    /// [`SqlDialect::arithmetic_return_type`]: crate::dialect::SqlDialect::arithmetic_return_type
-    fn dialect_arithmetic(
-        op: expression::BinaryOperator,
-        left_expr: ExprRef,
-        right_expr: ExprRef,
-        ty: LogicalType,
-        arena: &mut PlanArena,
-    ) -> Result<ScalarExpression, DatabaseError> {
-        let operand_ty = match ty {
-            LogicalType::Decimal(..) => LogicalType::Decimal(None, None),
-            ref ty => ty.clone(),
         };
-        let binary = ScalarExpression::Binary {
-            op,
-            left_expr: left_expr.type_cast(Cow::Borrowed(&operand_ty), arena)?,
-            right_expr: right_expr.type_cast(Cow::Borrowed(&operand_ty), arena)?,
-            evaluator: None,
-            ty: operand_ty.clone(),
-        };
-        if operand_ty == ty {
-            return Ok(binary);
+        match result {
+            Some(result) => binary.type_cast(Cow::Owned(result), arena),
+            None => Ok(binary),
         }
-        Ok(ScalarExpression::TypeCast {
-            expr: arena.alloc_expression(binary),
-            ty,
-            evaluator: None,
-        })
     }
 
     pub(crate) fn coerce_comparison_operands(
@@ -648,75 +621,44 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
         order_by: &[OrderByExpr],
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
-        let ty = match kind {
-            AggKind::Count => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of count() parameters", "1"));
-                }
-                LogicalType::Integer
-            }
-            AggKind::Sum => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of sum() parameters", "1"));
-                }
-                let ty = args[0].return_type(arena).into_owned();
-                // Text is summed by its numeric prefix, as in SQLite.
-                if matches!(ty, LogicalType::Varchar(..) | LogicalType::Char(..)) {
-                    LogicalType::Double
-                } else {
-                    ty
+        match (kind, args.as_slice()) {
+            (AggKind::GroupConcat, [_, separator]) => {
+                if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "the group_concat() separator must be a constant".to_string(),
+                    ));
                 }
             }
-            AggKind::Min => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of min() parameters", "1"));
-                }
-                args[0].return_type(arena).into_owned()
+            (_, [_]) => (),
+            (kind, _) => {
+                let (parameters, expected) = match kind {
+                    AggKind::Count => ("number of count() parameters", "1"),
+                    AggKind::Sum => ("number of sum() parameters", "1"),
+                    AggKind::Min => ("number of min() parameters", "1"),
+                    AggKind::Max => ("number of max() parameters", "1"),
+                    AggKind::Avg => ("number of avg() parameters", "1"),
+                    AggKind::Total => ("number of total() parameters", "1"),
+                    AggKind::GroupConcat => ("number of group_concat() parameters", "1 or 2"),
+                };
+                return Err(DatabaseError::MisMatch(parameters, expected));
             }
-            AggKind::Max => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of max() parameters", "1"));
-                }
-                args[0].return_type(arena).into_owned()
+        }
+        // The dialect may cast the value the aggregate reads, its first argument, and its result.
+        let ComputeTypes { compute, result } = self
+            .context
+            .dialect
+            .aggregate_types(kind, &args[0].return_type(arena));
+        if let Some(compute) = compute {
+            args[0] = args[0].type_cast(Cow::Owned(compute), arena)?;
+        }
+        let computed = kind.return_type(&args[0].return_type(arena));
+        let ty = match result {
+            Some(result) => {
+                // Fails here rather than when the accumulator is built.
+                cast_create(&computed, &result)?;
+                result
             }
-            AggKind::Avg => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of avg() parameters", "1"));
-                }
-                match self
-                    .context
-                    .dialect
-                    .avg_return_type(&args[0].return_type(arena))
-                {
-                    Some(ty @ LogicalType::Decimal(..)) => ty,
-                    _ => LogicalType::Double,
-                }
-            }
-            AggKind::Total => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch("number of total() parameters", "1"));
-                }
-                LogicalType::Double
-            }
-            AggKind::GroupConcat => {
-                match args.as_slice() {
-                    [_] => (),
-                    [_, separator] => {
-                        if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
-                            return Err(DatabaseError::UnsupportedStmt(
-                                "the group_concat() separator must be a constant".to_string(),
-                            ));
-                        }
-                    }
-                    _ => {
-                        return Err(DatabaseError::MisMatch(
-                            "number of group_concat() parameters",
-                            "1 or 2",
-                        ))
-                    }
-                }
-                LogicalType::Varchar(None, CharLengthUnits::Characters)
-            }
+            None => computed,
         };
         // Only group_concat()'s result depends on the order it reads its input in, so only its
         // order keys are kept, after its other arguments. The others' order keys are bound to
