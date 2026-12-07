@@ -77,6 +77,15 @@ impl Accumulator for AvgAccumulator {
         if self.count == 0 {
             return Ok(());
         }
+        // A DECIMAL sum, of DECIMAL values, is divided exactly, as the binder typed it.
+        #[cfg(feature = "decimal")]
+        if let DataValue::Decimal(sum) = acc.result() {
+            let avg = sum
+                .checked_div(rust_decimal::Decimal::from(self.count as u64))
+                .ok_or(DatabaseError::OverFlow)?;
+            self.result = DataValue::Decimal(avg);
+            return Ok(());
+        }
         // AVG returns Double even when ordinary integer division truncates.
         let value = acc.result().clone().cast(&LogicalType::Double)?;
         let quantity = DataValue::Float64((self.count as f64).into());
@@ -163,6 +172,35 @@ mod tests {
         accumulator.update_value(&AggArgs::from_value(&DataValue::UInt32(4)))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.take_result(), DataValue::Float64(3.0.into()));
+        Ok(())
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    fn decimal_values_are_averaged_exactly() -> Result<(), DatabaseError> {
+        use rust_decimal::Decimal;
+
+        let average = |values: &[i64]| -> Result<DataValue, DatabaseError> {
+            let mut accumulator = AvgAccumulator::new(false);
+            for value in values {
+                let value = DataValue::Decimal(Decimal::from(*value));
+                accumulator.update_value(&AggArgs::from_value(&value))?;
+            }
+            accumulator.evaluate()?;
+            Ok(accumulator.take_result())
+        };
+        // Not rounded here; a cast to the result's scale rounds it.
+        assert_eq!(
+            average(&[1, 2, 2])?,
+            DataValue::Decimal(Decimal::from(5) / Decimal::from(3))
+        );
+        assert_eq!(average(&[1, 4])?, DataValue::Decimal(Decimal::new(25, 1)));
+        // (1 + 2^54) / 2 needs more digits than a DOUBLE has.
+        assert_eq!(
+            average(&[1, 1 << 54])?,
+            DataValue::Decimal(Decimal::new(90071992547409925, 1))
+        );
+        assert_eq!(average(&[])?, DataValue::Null);
         Ok(())
     }
 }

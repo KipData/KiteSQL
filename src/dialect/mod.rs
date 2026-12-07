@@ -14,6 +14,7 @@
 
 use crate::ast::Statement;
 use crate::errors::DatabaseError;
+use crate::expression::agg::AggKind;
 #[cfg(feature = "parser")]
 use crate::parser::generic::SqlParser;
 #[cfg(feature = "sqlite-parser")]
@@ -81,6 +82,62 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn nulls_first(&self, _asc: bool) -> bool {
         false
     }
+
+    /// Returns the types `left + right` is computed in and returns, given the operand types.
+    ///
+    /// Called by the binder. Both operands are cast to [`ComputeTypes::compute`] and added as
+    /// values of that type, and the sum is cast to [`ComputeTypes::result`]. MySQL, for example,
+    /// adds integers as `BIGINT`. A cast the engine does not support fails the statement.
+    ///
+    /// The default implementation keeps the built-in types.
+    fn plus_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+
+    /// Returns the types `left - right` is computed in and returns, as [`Self::plus_types`].
+    fn minus_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+
+    /// Returns the types `left * right` is computed in and returns, as [`Self::plus_types`].
+    fn multiply_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+
+    /// Returns the types `left / right` is computed in and returns, as [`Self::plus_types`].
+    /// MySQL, for example, divides exact values as `DECIMAL`, so `7 / 2` is `3.5000`, not `3`.
+    fn divide_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+
+    /// Returns the types `left % right` is computed in and returns, as [`Self::plus_types`].
+    fn modulo_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+
+    /// Returns the types the aggregate `kind` reads and returns, given the type `arg` of the value
+    /// it aggregates (its first argument).
+    ///
+    /// Called by the binder for aggregate and window aggregate calls. The value is cast to
+    /// [`ComputeTypes::compute`] and aggregated as a value of that type, and the result is cast
+    /// to [`ComputeTypes::result`]. MySQL, for example, sums an `INT` as a `DECIMAL`, so that
+    /// the sum does not overflow, and returns its average as a `DECIMAL` with a scale of 4. A cast
+    /// the engine does not support fails the statement.
+    ///
+    /// The default implementation keeps the built-in types.
+    fn aggregate_types(&self, _kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
+        ComputeTypes::default()
+    }
+}
+
+/// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
+/// The default keeps the built-in types.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ComputeTypes {
+    /// The type the operands, or the aggregated value, are cast to; `None` keeps their types.
+    pub compute: Option<LogicalType>,
+    /// The type the result is cast to; `None` keeps the type it is computed in.
+    pub result: Option<LogicalType>,
 }
 
 /// Standard SQL behavior with no customizations; the default dialect.
@@ -234,6 +291,30 @@ impl SqlDialect for DynDialect {
 
     fn nulls_first(&self, asc: bool) -> bool {
         self.current().nulls_first(asc)
+    }
+
+    fn plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.current().plus_types(left, right)
+    }
+
+    fn minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.current().minus_types(left, right)
+    }
+
+    fn multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.current().multiply_types(left, right)
+    }
+
+    fn divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.current().divide_types(left, right)
+    }
+
+    fn modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.current().modulo_types(left, right)
+    }
+
+    fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
+        self.current().aggregate_types(kind, arg)
     }
 }
 
@@ -479,6 +560,237 @@ mod tests {
         ] {
             assert_eq!(ids(query(&generic, sql).await?), expected_generic, "{sql}");
             assert_eq!(ids(query(&custom, sql).await?), expected_custom, "{sql}");
+        }
+
+        Ok(())
+    }
+
+    /// Types arithmetic and aggregates as MySQL does: exact values are computed as `DECIMAL`, a
+    /// quotient rounded to a scale of 4, and an `AVG` with 4 more digits of scale than its value.
+    #[derive(Debug)]
+    struct MySqlTypesDialect;
+
+    /// The scale of an exact value, or `None` for another.
+    fn exact_scale(ty: &LogicalType) -> Option<u8> {
+        match ty {
+            ty if ty.is_signed_numeric() || ty.is_unsigned_numeric() => Some(0),
+            LogicalType::Decimal(_, scale) => Some(scale.unwrap_or(0)),
+            _ => None,
+        }
+    }
+
+    /// Exact `left` and `right` are computed as `DECIMAL`, and the result rounded to `scale`.
+    fn exact_arithmetic(
+        left: &LogicalType,
+        right: &LogicalType,
+        scale: Option<u8>,
+    ) -> ComputeTypes {
+        if exact_scale(left).is_none() || exact_scale(right).is_none() {
+            return ComputeTypes::default();
+        }
+        ComputeTypes {
+            compute: Some(LogicalType::Decimal(None, None)),
+            result: scale.map(|scale| LogicalType::Decimal(None, Some(scale))),
+        }
+    }
+
+    impl SqlDialect for MySqlTypesDialect {
+        fn name(&self) -> &str {
+            "test_mysql_types"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+            exact_arithmetic(left, right, None)
+        }
+
+        fn minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+            exact_arithmetic(left, right, None)
+        }
+
+        fn multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+            exact_arithmetic(left, right, None)
+        }
+
+        fn divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+            exact_arithmetic(left, right, Some(4))
+        }
+
+        fn modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+            exact_arithmetic(left, right, None)
+        }
+
+        fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
+            let Some(scale) = exact_scale(arg) else {
+                return ComputeTypes::default();
+            };
+            let compute = Some(LogicalType::Decimal(None, Some(scale)));
+            match kind {
+                AggKind::Sum => ComputeTypes {
+                    compute,
+                    result: None,
+                },
+                AggKind::Avg => ComputeTypes {
+                    compute,
+                    result: Some(LogicalType::Decimal(None, Some(scale + 4))),
+                },
+                _ => ComputeTypes::default(),
+            }
+        }
+    }
+
+    #[cfg(feature = "decimal")]
+    #[test]
+    async fn compute_types_follow_mysql() -> Result<(), DatabaseError> {
+        use rust_decimal::Decimal;
+
+        let decimal = |value: &str| DataValue::Decimal(value.parse::<Decimal>().unwrap());
+        let storage = crate::storage::new_test_storage().await;
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(MySqlTypesDialect)
+            .build_with_storage(storage.clone())?;
+        db.ddl("create table t (id int primary key, n int, d decimal(10, 2))")
+            .await?;
+        db.run("insert into t values (1, 1, 1.25), (2, 2, 2.50), (3, 2147483647, null)")
+            .await?
+            .done()
+            .await?;
+
+        // `1.5` is a DOUBLE, so `1.5 + 1` keeps the built-in type.
+        assert_eq!(
+            query(&db, "select 7 / 2, 1 / 3, 10 % 3, 2147483647 + 1, 1.5 + 1").await?,
+            vec![vec![
+                decimal("3.5"),
+                decimal("0.3333"),
+                decimal("1"),
+                decimal("2147483648"),
+                DataValue::Float64(2.5.into()),
+            ]]
+        );
+        // The INT sum is a DECIMAL, so it does not overflow.
+        let sql = "select sum(n), avg(n), sum(d), avg(d) from t";
+        assert_eq!(
+            query(&db, sql).await?,
+            vec![vec![
+                decimal("2147483650"),
+                decimal("715827883.3333"),
+                decimal("3.75"),
+                decimal("1.875"),
+            ]]
+        );
+
+        // The types are fixed when the view is bound, so another dialect reads the same ones.
+        db.ddl("create view v as select avg(n) as a, 7 / 2 as q from t")
+            .await?;
+        let mut reader = DataBaseBuilder::path(".").build_with_storage(storage)?;
+        reader
+            .load(crate::db::CatalogKind::Table("t".into()))
+            .await?;
+        reader
+            .load(crate::db::CatalogKind::View("v".into()))
+            .await?;
+        assert_eq!(
+            query(&reader, "select a, q from v").await?,
+            vec![vec![decimal("715827883.3333"), decimal("3.5")]]
+        );
+
+        Ok(())
+    }
+
+    /// Casts that are not numeric: adds as `BIGINT`, returns a difference, a `COUNT` and the
+    /// values `MIN` compares as text, and returns a quotient and an `AVG` as a type a number
+    /// cannot be cast to.
+    #[derive(Debug)]
+    struct CastTypesDialect;
+
+    impl SqlDialect for CastTypesDialect {
+        fn name(&self) -> &str {
+            "test_cast_types"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn plus_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+            ComputeTypes {
+                compute: Some(LogicalType::Bigint),
+                result: None,
+            }
+        }
+
+        fn minus_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+            ComputeTypes {
+                compute: None,
+                result: Some(text()),
+            }
+        }
+
+        fn divide_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
+            ComputeTypes {
+                compute: None,
+                result: Some(LogicalType::Tuple(vec![LogicalType::Integer])),
+            }
+        }
+
+        fn aggregate_types(&self, kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
+            match kind {
+                AggKind::Min => ComputeTypes {
+                    compute: Some(text()),
+                    result: None,
+                },
+                AggKind::Count => ComputeTypes {
+                    compute: None,
+                    result: Some(text()),
+                },
+                AggKind::Avg => ComputeTypes {
+                    compute: None,
+                    result: Some(LogicalType::Tuple(vec![LogicalType::Integer])),
+                },
+                _ => ComputeTypes::default(),
+            }
+        }
+    }
+
+    fn text() -> LogicalType {
+        LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters)
+    }
+
+    #[test]
+    async fn compute_types_take_any_supported_cast() -> Result<(), DatabaseError> {
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(CastTypesDialect)
+            .build_in_memory()
+            .await?;
+        db.ddl("create table t (id int primary key, n int)").await?;
+        db.run("insert into t values (1, 9), (2, 10)")
+            .await?
+            .done()
+            .await?;
+
+        // An INTEGER sum would overflow; `*` and `MAX` keep the built-in types.
+        assert_eq!(
+            query(&db, "select 2147483647 + 1, 5 - 2, 3 * 4").await?,
+            vec![vec![
+                DataValue::Int64(2147483648),
+                DataValue::from("3".to_string()),
+                DataValue::Int32(12),
+            ]]
+        );
+        // As text, '10' sorts before '9'.
+        assert_eq!(
+            query(&db, "select min(n), max(n), count(n) from t").await?,
+            vec![vec![
+                DataValue::from("10".to_string()),
+                DataValue::Int32(10),
+                DataValue::from("2".to_string()),
+            ]]
+        );
+        for sql in ["select 6 / 3", "select avg(n) from t"] {
+            assert!(query(&db, sql).await.is_err(), "{sql}");
         }
 
         Ok(())

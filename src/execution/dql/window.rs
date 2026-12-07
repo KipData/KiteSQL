@@ -279,17 +279,20 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Window<'a> {
 #[maybe_async]
 mod tests {
     use super::*;
-    use crate::catalog::ColumnRef;
+    use crate::catalog::{ColumnCatalog, ColumnDesc};
     use crate::expression::agg::AggKind;
     use crate::expression::ScalarExpression;
     use crate::planner::ExprRef;
     use crate::types::LogicalType;
 
+    /// An `INTEGER` column read from `position` of the input.
     fn column(arena: &mut crate::planner::PlanArena, position: usize) -> ExprRef {
-        arena.alloc_expression(ScalarExpression::column_expr(
-            ColumnRef::new(position + 1),
-            position,
-        ))
+        let column = arena.alloc_column(ColumnCatalog::new(
+            format!("c{position}"),
+            true,
+            ColumnDesc::new(LogicalType::Integer, None, false, None).unwrap(),
+        ));
+        arena.alloc_expression(ScalarExpression::column_expr(column, position))
     }
 
     fn window<'a>(

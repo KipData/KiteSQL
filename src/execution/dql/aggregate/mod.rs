@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod avg;
+mod cast;
 mod count;
 mod group_concat;
 pub mod hash_agg;
@@ -26,6 +27,7 @@ mod total;
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::avg::AvgAccumulator;
+use crate::execution::dql::aggregate::cast::CastAccumulator;
 use crate::execution::dql::aggregate::count::{CountAccumulator, DistinctCountAccumulator};
 use crate::execution::dql::aggregate::group_concat::GroupConcatAccumulator;
 use crate::execution::dql::aggregate::min_max::MinMaxAccumulator;
@@ -34,9 +36,11 @@ use crate::execution::dql::aggregate::sum::{DistinctSumAccumulator, SumAccumulat
 use crate::execution::dql::aggregate::total::TotalAccumulator;
 use crate::expression::agg::{AggKind, AggOrder};
 use crate::expression::ScalarExpression;
+use crate::expression::TypeCast;
 use crate::maybe_async::MaybeSend;
 use crate::planner::ExprRef;
 use crate::planner::MetaArena;
+use crate::types::evaluator::cast::cast_create;
 use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::value::DataValue;
 use std::borrow::Cow;
@@ -107,11 +111,13 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
     arena: &A,
 ) -> Result<Box<dyn Accumulator>, DatabaseError> {
     let args = &args[..args.len() - order_by.len()];
+    // The type the aggregate computes, which differs from `ty` when a dialect casts its result.
+    let computed = kind.return_type(&args[0].return_type(arena));
     let accumulator: Box<dyn Accumulator> = match (kind, distinct) {
         (AggKind::Count, false) => Box::new(CountAccumulator::new()),
         (AggKind::Count, true) => Box::new(DistinctCountAccumulator::new()),
-        (AggKind::Sum, false) => Box::new(SumAccumulator::new(Cow::Borrowed(ty))?),
-        (AggKind::Sum, true) => Box::new(DistinctSumAccumulator::new(ty)?),
+        (AggKind::Sum, false) => Box::new(SumAccumulator::new(Cow::Borrowed(&computed))?),
+        (AggKind::Sum, true) => Box::new(DistinctSumAccumulator::new(&computed)?),
         (AggKind::Min, _) => Box::new(MinMaxAccumulator::new(false)),
         (AggKind::Max, _) => Box::new(MinMaxAccumulator::new(true)),
         (AggKind::Avg, distinct) => Box::new(AvgAccumulator::new(distinct)),
@@ -130,6 +136,14 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
             };
             Box::new(GroupConcatAccumulator::new(distinct, separator))
         }
+    };
+    let accumulator = if computed == *ty {
+        accumulator
+    } else {
+        Box::new(CastAccumulator::new(
+            accumulator,
+            cast_create(&computed, ty)?,
+        ))
     };
     Ok(if order_by.is_empty() {
         accumulator
