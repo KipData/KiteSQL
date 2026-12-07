@@ -600,7 +600,7 @@ where
         args: Vec<ExprRef>,
     ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
         self.binder()
-            .bind_aggregate_function(kind, args, false, self.arena())
+            .bind_aggregate_function(kind, args, false, &[], self.arena())
             .map(|expr| self.alloc(expr))
     }
 

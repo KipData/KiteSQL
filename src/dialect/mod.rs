@@ -422,6 +422,20 @@ mod tests {
         ),
         ("select concat_ws('-', id, v, n) from t order by id", ""),
         (
+            "select group_concat(v, ';'), group_concat(n, null), group_concat(distinct n) from t",
+            "select group_concat(v separator ';'), group_concat(n separator null), \
+             group_concat(distinct n) from t",
+        ),
+        (
+            "select id, group_concat(v, '-') over (order by id) from t order by id",
+            "select id, group_concat(v separator '-') over (order by id) from t order by id",
+        ),
+        (
+            "select group_concat(v order by n desc), group_concat(v, ';' order by id desc) from t",
+            "select group_concat(v order by n desc), group_concat(v order by id desc separator ';') \
+             from t",
+        ),
+        (
             "select substr(v, 1, 1), trim(v, 'a'), ltrim('  x') from t order by id",
             "select substring(v from 1 for 1), trim('a' from v), trim(leading ' ' from '  x') \
              from t order by id",
@@ -488,6 +502,11 @@ mod tests {
             "create table typeless (x)",
             "select 1 collate nocase",
             "pragma foo",
+            // As in SQLite, DISTINCT allows no separator.
+            "select group_concat(distinct v, ';') from t",
+            "select group_concat(v, ';', 'x') from t",
+            "select abs(n order by id) from t",
+            "select group_concat(v order by id) over () from t",
         ] {
             assert!(sqlite.run(sql).await.is_err(), "{sql}");
         }

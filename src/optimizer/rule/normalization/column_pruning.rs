@@ -390,6 +390,7 @@ impl ColumnPruning {
                                 distinct: false,
                                 kind: AggKind::Count,
                                 args: vec![arg],
+                                order_by: Vec::new(),
                                 ty: LogicalType::Integer,
                             }));
                         changed = true;

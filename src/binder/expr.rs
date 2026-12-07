@@ -12,9 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::ast::OrderByExpr;
 use crate::errors::DatabaseError;
 use crate::expression;
-use crate::expression::agg::AggKind;
+use crate::expression::agg::{AggKind, AggOrder};
 
 use super::{Binder, BinderContext, BoundScalarQuery, QueryBindStep, SubQueryType};
 use crate::expression::function::scala::{ArcScalarFunctionImpl, ScalarFunction};
@@ -576,8 +577,9 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     pub(crate) fn bind_aggregate_function(
         &mut self,
         kind: AggKind,
-        args: Vec<ExprRef>,
+        mut args: Vec<ExprRef>,
         is_distinct: bool,
+        order_by: &[OrderByExpr],
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
         let ty = match kind {
@@ -624,19 +626,44 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
                 LogicalType::Double
             }
             AggKind::GroupConcat => {
-                if args.len() != 1 {
-                    return Err(DatabaseError::MisMatch(
-                        "number of group_concat() parameters",
-                        "1",
-                    ));
+                match args.as_slice() {
+                    [_] => (),
+                    [_, separator] => {
+                        if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
+                            return Err(DatabaseError::UnsupportedStmt(
+                                "the group_concat() separator must be a constant".to_string(),
+                            ));
+                        }
+                    }
+                    _ => {
+                        return Err(DatabaseError::MisMatch(
+                            "number of group_concat() parameters",
+                            "1 or 2",
+                        ))
+                    }
                 }
                 LogicalType::Varchar(None, CharLengthUnits::Characters)
             }
         };
+        // Only group_concat()'s result depends on the order it reads its input in, so only its
+        // order keys are kept, after its other arguments. The others' order keys are bound to
+        // check them.
+        let mut orders = Vec::new();
+        for order_by in order_by {
+            let expr = self.bind_expr(&order_by.expr, arena)?;
+            if kind == AggKind::GroupConcat {
+                args.push(arena.alloc_expression(expr));
+                orders.push(AggOrder {
+                    asc: order_by.asc.unwrap_or(true),
+                    nulls_first: order_by.nulls_first.unwrap_or(false),
+                });
+            }
+        }
         Ok(ScalarExpression::AggCall {
             distinct: is_distinct,
             kind,
             args,
+            order_by: orders,
             ty,
         })
     }

@@ -139,8 +139,82 @@ select group_concat(v), group_concat(distinct id % 2) from ss;
 ----
 10,x 1,0
 
+# MySQL's SEPARATOR clause sets the separator; a NULL one joins with nothing.
+query TTTT
+select group_concat(v separator ';'), group_concat(distinct id % 2 separator ''),
+       group_concat(v separator 'ab'), group_concat(v separator null) from ss;
+----
+10;x 10 10abx 10x
+
+query T
+select group_concat(v separator ';') from ss where id > 2;
+----
+NULL
+
+# SQLite's second argument is the separator too.
+query TT
+select group_concat(v, ';'), group_concat(v, null) from ss;
+----
+10;x 10x
+
+# As in SQLite, DISTINCT allows no second argument; SEPARATOR still works with it.
+statement error
+select group_concat(distinct v, ';') from ss;
+
+statement error
+select group_concat(v, ';' separator ',') from ss;
+
+statement error
+select sum(id separator ';') from ss;
+
+statement error
+select group_concat(v limit 1) from ss;
+
 statement ok
 drop table ss;
+
+# ORDER BY in group_concat() orders the values within each group.
+statement ok
+create table gc_order(id int primary key, g int, x varchar, k int);
+
+statement ok
+create index gc_order_g on gc_order (g);
+
+statement ok
+insert into gc_order values (1, 1, 'a', 3), (2, 1, 'b', 1), (3, 2, 'c', 2), (4, 2, 'b', 0), (5, 2, null, 4);
+
+# DISTINCT keeps the first of equal values in that order, as in SQLite.
+query TTTT
+select group_concat(x order by k), group_concat(distinct x order by k desc),
+       group_concat(x order by k separator '-'), group_concat(x, '|' order by k desc) from gc_order;
+----
+b,b,c,a a,c,b b-b-c-a a|c|b|b
+
+query TT
+select group_concat(id order by x desc, id), group_concat(id order by x nulls first, id desc) from gc_order;
+----
+3,2,4,1,5 5,1,4,2,3
+
+query IT
+select g, group_concat(x order by k desc) from gc_order group by g order by g;
+----
+1 a,b
+2 c,b
+
+# The other aggregates take ORDER BY, which cannot change their results.
+query II
+select count(x order by k), sum(id order by k desc) from gc_order;
+----
+4 15
+
+statement error
+select abs(id order by k) from gc_order;
+
+statement error
+select group_concat(x order by k) over () from gc_order;
+
+statement ok
+drop table gc_order;
 
 # Aggregates, including SELECT aliases containing aggregates, cannot run in WHERE.
 statement error agg miss: aggregate functions are not allowed in WHERE

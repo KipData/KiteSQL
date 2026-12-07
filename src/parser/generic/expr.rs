@@ -20,8 +20,8 @@ use crate::expression::{
 };
 use sqlparser::ast::{
     BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, Ident, ObjectName, ObjectNamePart, OrderByExpr, Spanned, TrimWhereField,
-    UnaryOperator, Value, ValueWithSpan, WindowType,
+    FunctionArgumentClause, FunctionArguments, Ident, ObjectName, ObjectNamePart, OrderByExpr,
+    Spanned, TrimWhereField, UnaryOperator, Value, ValueWithSpan, WindowType,
 };
 
 impl Lower<'_> {
@@ -265,11 +265,35 @@ impl Lower<'_> {
             within_group,
             ..
         } = function;
+        let mut separator = None;
+        let mut order_by = Vec::new();
         let (args, distinct) = match args {
-            FunctionArguments::List(list) => (
-                list.args,
-                matches!(list.duplicate_treatment, Some(DuplicateTreatment::Distinct)),
-            ),
+            FunctionArguments::List(list) => {
+                for clause in list.clauses {
+                    match clause {
+                        FunctionArgumentClause::OrderBy(exprs) => {
+                            order_by = exprs
+                                .into_iter()
+                                .map(|expr| self.order_by(expr))
+                                .collect::<Result<_, _>>()?;
+                        }
+                        FunctionArgumentClause::Separator(value) => {
+                            separator = Some(Box::new(ast::Expr::Value(
+                                self.value(value.with_empty_span())?,
+                            )));
+                        }
+                        clause => {
+                            return Err(unsupported(format!(
+                                "`{clause}` in function arguments is not supported"
+                            )))
+                        }
+                    }
+                }
+                (
+                    list.args,
+                    matches!(list.duplicate_treatment, Some(DuplicateTreatment::Distinct)),
+                )
+            }
             FunctionArguments::None => (Vec::new(), false),
             FunctionArguments::Subquery(_) => {
                 return Err(unsupported("subquery function args are not supported"))
@@ -300,6 +324,8 @@ impl Lower<'_> {
             name: self.object_name(name)?,
             args,
             distinct,
+            separator,
+            order_by,
             over,
             span: function_span,
         })

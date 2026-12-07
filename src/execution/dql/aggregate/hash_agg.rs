@@ -234,6 +234,7 @@ mod test {
             distinct: false,
             kind: AggKind::Sum,
             args: vec![agg_arg],
+            order_by: Vec::new(),
             ty: LogicalType::Integer,
         });
         let plan = LogicalPlan::new(

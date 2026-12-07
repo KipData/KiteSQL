@@ -14,7 +14,7 @@
 
 use crate::catalog::ColumnRef;
 use crate::errors::DatabaseError;
-use crate::expression::agg::AggKind;
+use crate::expression::agg::{AggKind, AggOrder};
 use crate::expression::function::scala::ScalarFunction;
 use crate::expression::function::table::TableFunction;
 use crate::expression::window::WindowCall;
@@ -190,6 +190,7 @@ pub trait ExprVisitorMut<A: MetaArena + ?Sized>: Sized {
         _distinct: bool,
         _kind: &mut AggKind,
         args: &mut [ExprRef],
+        _order_by: &mut [AggOrder],
         _ty: &mut LogicalType,
         arena: &mut A,
     ) -> Result<(), DatabaseError> {
@@ -438,8 +439,9 @@ pub fn walk_mut_expr<V: ExprVisitorMut<A>, A: MetaArena + ?Sized>(
             distinct,
             kind,
             args,
+            order_by,
             ty,
-        } => visitor.visit_agg(*distinct, kind, args, ty, arena),
+        } => visitor.visit_agg(*distinct, kind, args, order_by, ty, arena),
         ScalarExpression::In {
             negated,
             expr,

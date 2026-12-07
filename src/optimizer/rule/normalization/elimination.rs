@@ -14,6 +14,7 @@
 
 use crate::catalog::ColumnRef;
 use crate::errors::DatabaseError;
+use crate::expression::agg::AggOrder;
 use crate::expression::visitor::ExprVisitor;
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::expression::{AliasType, ScalarExpression};
@@ -692,6 +693,112 @@ impl NormalizationRule for ForceSpillAggregate {
     }
 }
 
+pub struct PushAggregateOrder;
+
+impl NormalizationRule for PushAggregateOrder {
+    fn apply(
+        &self,
+        plan: &mut LogicalPlan,
+        arena: &mut PlanArena,
+        _loader: Option<&StatisticMetaLoader<'_>>,
+    ) -> Result<bool, DatabaseError> {
+        let Operator::Aggregate(op) = &plan.operator else {
+            return Ok(false);
+        };
+        if !matches!(
+            &plan.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::HashAggregate
+                    | PlanImpl::StreamAggregate
+                    | PlanImpl::SimpleAggregate,
+                ..
+            })
+        ) {
+            return Ok(false);
+        }
+
+        let mut shared: Option<(&[ExprRef], &[AggOrder])> = None;
+        for agg_call in &op.agg_calls {
+            let ScalarExpression::AggCall { args, order_by, .. } = arena.expression(*agg_call)
+            else {
+                return Ok(false);
+            };
+            if order_by.is_empty() {
+                continue;
+            }
+            let order_keys = &args[args.len() - order_by.len()..];
+            match shared {
+                None => shared = Some((order_keys, order_by)),
+                Some((shared_order_keys, shared_order)) => {
+                    if shared_order != order_by.as_slice()
+                        || !shared_order_keys
+                            .iter()
+                            .zip(order_keys)
+                            .all(|(lhs, rhs)| lhs.eq_ignore_colref_pos(*rhs, arena))
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        let Some((order_keys, order_by)) = shared else {
+            return Ok(false);
+        };
+        let mut sort_fields = groupby_sort_fields(&op.groupby_exprs);
+        sort_fields.extend(
+            order_keys
+                .iter()
+                .zip(order_by)
+                .map(|(order_key, order)| SortField::new(*order_key, order.asc, order.nulls_first)),
+        );
+        let grouped = !op.groupby_exprs.is_empty();
+        let agg_calls = op.agg_calls.clone();
+
+        let Some(child) = only_child_mut(plan) else {
+            return Ok(false);
+        };
+        if !ensure_order(child, &sort_fields, true, arena) {
+            let sort_option = Some(PhysicalOption::new(
+                PlanImpl::Sort,
+                SortOption::OrderBy {
+                    fields: sort_fields.clone(),
+                    ignore_prefix_len: 0,
+                },
+                RowCountOption::Follow,
+            ));
+            if let Operator::Sort(sort) = &mut child.operator {
+                // This order replaces the one a Sort below gives, so that Sort takes it instead.
+                sort.sort_fields = sort_fields;
+                child.physical_option = sort_option;
+            } else {
+                if !wrap_child_with(plan, 0, Operator::Sort(SortOperator { sort_fields })) {
+                    return Ok(false);
+                }
+                only_child_mut(plan)
+                    .expect("aggregate child was wrapped with sort")
+                    .physical_option = sort_option;
+            }
+        }
+        // Sorted by the group keys first, each group's rows are contiguous.
+        if grouped {
+            plan.physical_option = Some(PhysicalOption::new(
+                PlanImpl::StreamAggregate,
+                SortOption::Follow,
+                RowCountOption::Unknown,
+            ));
+        }
+        for agg_call in agg_calls {
+            if let ScalarExpression::AggCall { args, order_by, .. } =
+                &mut *arena.expression_mut(agg_call)
+            {
+                args.truncate(args.len() - order_by.len());
+                order_by.clear();
+            }
+        }
+        Ok(true)
+    }
+}
+
 pub(crate) fn apply_annotated_post_rules(
     plan: &mut LogicalPlan,
     arena: &mut crate::planner::PlanArena,
@@ -702,6 +809,9 @@ pub(crate) fn apply_annotated_post_rules(
         changed = true;
     }
     if UseStreamAggregate.apply(plan, arena, None)? {
+        changed = true;
+    }
+    if PushAggregateOrder.apply(plan, arena, None)? {
         changed = true;
     }
     // Run last so an existing ordered child is reused before a forced spill adds a Sort.
@@ -842,12 +952,13 @@ pub(crate) fn covers<T>(
 mod tests {
     use super::{
         EliminateIndexFilter, EliminateProject, EliminateRedundantSort, ForceSpillAggregate,
-        UseStreamAggregate,
+        PushAggregateOrder, UseStreamAggregate,
     };
     use crate::binder::test::build_t1_table;
     use crate::catalog::ColumnCatalog;
+    use crate::catalog::ColumnRef;
     use crate::errors::DatabaseError;
-    use crate::expression::agg::AggKind;
+    use crate::expression::agg::{AggKind, AggOrder};
     use crate::expression::range_detacher::Range;
     use crate::expression::{BinaryOperator, ScalarExpression};
     use crate::optimizer::core::rule::NormalizationRule;
@@ -1008,6 +1119,7 @@ mod tests {
             distinct: false,
             kind: AggKind::Sum,
             args: vec![arg],
+            order_by: Vec::new(),
             ty: LogicalType::Integer,
         });
         let aggregate = LogicalPlan::new(
@@ -2123,6 +2235,315 @@ mod tests {
                 ..
             })
         ));
+        Ok(())
+    }
+
+    const ASC: AggOrder = AggOrder {
+        asc: true,
+        nulls_first: false,
+    };
+    const DESC: AggOrder = AggOrder {
+        asc: false,
+        nulls_first: false,
+    };
+
+    fn dummy_column(arena: &mut PlanArena, name: &str) -> ColumnRef {
+        arena.alloc_column(ColumnCatalog::new_dummy(name.to_string()))
+    }
+
+    fn column_of(arena: &mut PlanArena, column: ColumnRef, position: usize) -> ExprRef {
+        arena.alloc_expression(ScalarExpression::column_expr(column, position))
+    }
+
+    /// `group_concat(value ORDER BY order_keys)`, or `count(value)` without order keys.
+    fn agg_call(
+        arena: &mut PlanArena,
+        value: ExprRef,
+        order_keys: &[(ExprRef, AggOrder)],
+    ) -> ExprRef {
+        let (kind, ty) = if order_keys.is_empty() {
+            (AggKind::Count, LogicalType::Integer)
+        } else {
+            (
+                AggKind::GroupConcat,
+                LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters),
+            )
+        };
+        arena.alloc_expression(ScalarExpression::AggCall {
+            distinct: false,
+            kind,
+            args: std::iter::once(value)
+                .chain(order_keys.iter().map(|(order_key, _)| *order_key))
+                .collect(),
+            order_by: order_keys.iter().map(|(_, order)| *order).collect(),
+            ty,
+        })
+    }
+
+    fn aggregate_plan(
+        agg_calls: Vec<ExprRef>,
+        groupby_exprs: Vec<ExprRef>,
+        implementation: PlanImpl,
+    ) -> LogicalPlan {
+        let input = LogicalPlan::new(Operator::Dummy, Childrens::None);
+        aggregate_over(input, agg_calls, groupby_exprs, implementation)
+    }
+
+    fn aggregate_over(
+        input: LogicalPlan,
+        agg_calls: Vec<ExprRef>,
+        groupby_exprs: Vec<ExprRef>,
+        implementation: PlanImpl,
+    ) -> LogicalPlan {
+        let mut plan = LogicalPlan::new(
+            Operator::Aggregate(AggregateOperator {
+                groupby_exprs,
+                agg_calls,
+                is_distinct: false,
+                force_spill: false,
+            }),
+            Childrens::Only(Box::new(input)),
+        );
+        plan.physical_option = Some(PhysicalOption::new(
+            implementation,
+            SortOption::None,
+            RowCountOption::Unknown,
+        ));
+        plan
+    }
+
+    fn agg_order<'a>(
+        arena: &'a PlanArena<'_>,
+        agg_call: ExprRef,
+    ) -> (&'a [ExprRef], &'a [AggOrder]) {
+        let ScalarExpression::AggCall { args, order_by, .. } = arena.expression(agg_call) else {
+            unreachable!()
+        };
+        (args, order_by)
+    }
+
+    fn sort_child(plan: &LogicalPlan) -> Option<&SortOperator> {
+        match plan.childrens.as_ref() {
+            Childrens::Only(child) => match &child.operator {
+                Operator::Sort(sort) => Some(sort),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn push_aggregate_order_sorts_by_groups_then_order_keys() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let g = column_expr(&mut arena, "g", 0);
+        let x = column_expr(&mut arena, "x", 1);
+        let k = dummy_column(&mut arena, "k");
+        let (k_1, k_2) = (column_of(&mut arena, k, 2), column_of(&mut arena, k, 2));
+        // Separately bound order keys over the same column are the same order.
+        let ordered_1 = agg_call(&mut arena, x, &[(k_1, DESC)]);
+        let ordered_2 = agg_call(&mut arena, g, &[(k_2, DESC)]);
+        let unordered = agg_call(&mut arena, x, &[]);
+        let mut plan = aggregate_plan(
+            vec![ordered_1, unordered, ordered_2],
+            vec![g],
+            PlanImpl::HashAggregate,
+        );
+
+        assert!(PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        assert!(matches!(
+            plan.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::StreamAggregate,
+                ..
+            })
+        ));
+        let sort = sort_child(&plan).expect("aggregate input is sorted");
+        assert_eq!(
+            sort.sort_fields,
+            vec![
+                SortField::new(g, true, false),
+                SortField::new(k_1, false, false)
+            ]
+        );
+        let Childrens::Only(sort_plan) = plan.childrens.as_ref() else {
+            unreachable!()
+        };
+        assert!(matches!(
+            sort_plan.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::Sort,
+                ..
+            })
+        ));
+        // The aggregates read their input in order, so they drop their order keys.
+        assert_eq!(agg_order(&arena, ordered_1), (&[x][..], &[][..]));
+        assert_eq!(agg_order(&arena, ordered_2), (&[g][..], &[][..]));
+        assert_eq!(agg_order(&arena, unordered), (&[x][..], &[][..]));
+
+        assert!(!PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn push_aggregate_order_keeps_simple_aggregate() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let x = column_expr(&mut arena, "x", 0);
+        let k = column_expr(&mut arena, "k", 1);
+        let ordered = agg_call(&mut arena, x, &[(k, ASC)]);
+        let mut plan = aggregate_plan(vec![ordered], vec![], PlanImpl::SimpleAggregate);
+
+        assert!(PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        assert!(matches!(
+            plan.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::SimpleAggregate,
+                ..
+            })
+        ));
+        assert_eq!(
+            sort_child(&plan).map(|sort| &sort.sort_fields),
+            Some(&vec![SortField::new(k, true, false)])
+        );
+        assert_eq!(agg_order(&arena, ordered), (&[x][..], &[][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn push_aggregate_order_skips_different_orders() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let g = column_expr(&mut arena, "g", 0);
+        let x = column_expr(&mut arena, "x", 1);
+        let k = column_expr(&mut arena, "k", 2);
+        let j = column_expr(&mut arena, "j", 3);
+        let asc = agg_call(&mut arena, x, &[(k, ASC)]);
+        let desc = agg_call(&mut arena, x, &[(k, DESC)]);
+        let other_key = agg_call(&mut arena, x, &[(j, ASC)]);
+        let longer = agg_call(&mut arena, x, &[(k, ASC), (j, ASC)]);
+
+        for agg_calls in [vec![asc, desc], vec![asc, other_key], vec![asc, longer]] {
+            let mut plan = aggregate_plan(agg_calls, vec![g], PlanImpl::HashAggregate);
+            assert!(!PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+            assert!(sort_child(&plan).is_none());
+            assert!(matches!(
+                plan.physical_option,
+                Some(PhysicalOption {
+                    plan: PlanImpl::HashAggregate,
+                    ..
+                })
+            ));
+        }
+        // Each keeps its own order keys, to sort in its accumulator.
+        assert_eq!(agg_order(&arena, asc), (&[x, k][..], &[ASC][..]));
+        assert_eq!(agg_order(&arena, longer), (&[x, k, j][..], &[ASC, ASC][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn push_aggregate_order_reuses_ordered_input() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let g = column_expr(&mut arena, "g", 0);
+        let x = column_expr(&mut arena, "x", 1);
+        let k = column_expr(&mut arena, "k", 2);
+        let ordered = agg_call(&mut arena, x, &[(k, DESC)]);
+        let mut input = LogicalPlan::new(Operator::Dummy, Childrens::None);
+        input.physical_option = Some(PhysicalOption::new(
+            PlanImpl::Dummy,
+            SortOption::OrderBy {
+                fields: vec![
+                    SortField::new(g, true, false),
+                    SortField::new(k, false, false),
+                ],
+                ignore_prefix_len: 0,
+            },
+            RowCountOption::Unknown,
+        ));
+        let mut plan = aggregate_over(input, vec![ordered], vec![g], PlanImpl::HashAggregate);
+
+        assert!(PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        // The input already comes in that order, so no Sort is added.
+        assert!(matches!(
+            plan.childrens.as_ref(),
+            Childrens::Only(child) if matches!(child.operator, Operator::Dummy)
+        ));
+        assert!(matches!(
+            plan.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::StreamAggregate,
+                ..
+            })
+        ));
+        assert_eq!(agg_order(&arena, ordered), (&[x][..], &[][..]));
+        Ok(())
+    }
+
+    #[test]
+    fn push_aggregate_order_merges_into_sort_below() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let g = column_expr(&mut arena, "g", 0);
+        let x = column_expr(&mut arena, "x", 1);
+        let k = column_expr(&mut arena, "k", 2);
+        let ordered = agg_call(&mut arena, x, &[(k, DESC)]);
+        let below = vec![SortField::new(x, true, false)];
+        let mut input = LogicalPlan::new(
+            Operator::Sort(SortOperator {
+                sort_fields: below.clone(),
+            }),
+            Childrens::Only(Box::new(LogicalPlan::new(Operator::Dummy, Childrens::None))),
+        );
+        input.physical_option = Some(PhysicalOption::new(
+            PlanImpl::Sort,
+            SortOption::OrderBy {
+                fields: below,
+                ignore_prefix_len: 0,
+            },
+            RowCountOption::Follow,
+        ));
+        let mut plan = aggregate_over(input, vec![ordered], vec![g], PlanImpl::HashAggregate);
+
+        assert!(PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        let expected = vec![
+            SortField::new(g, true, false),
+            SortField::new(k, false, false),
+        ];
+        assert_eq!(
+            sort_child(&plan).map(|sort| &sort.sort_fields),
+            Some(&expected)
+        );
+        let Childrens::Only(sort) = plan.childrens.as_ref() else {
+            unreachable!()
+        };
+        // The Sort below takes the order instead of a second Sort going on top of it.
+        assert!(matches!(
+            sort.childrens.as_ref(),
+            Childrens::Only(child) if matches!(child.operator, Operator::Dummy)
+        ));
+        assert!(matches!(
+            &sort.physical_option,
+            Some(PhysicalOption {
+                plan: PlanImpl::Sort,
+                sort_option: SortOption::OrderBy { fields, .. },
+                ..
+            }) if fields == &expected
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn push_aggregate_order_needs_an_ordered_aggregate() -> Result<(), DatabaseError> {
+        let table_arena = crate::planner::TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        let g = column_expr(&mut arena, "g", 0);
+        let x = column_expr(&mut arena, "x", 1);
+        let unordered = agg_call(&mut arena, x, &[]);
+        let mut plan = aggregate_plan(vec![unordered], vec![g], PlanImpl::HashAggregate);
+
+        assert!(!PushAggregateOrder.apply(&mut plan, &mut arena, None)?);
+        assert!(sort_child(&plan).is_none());
         Ok(())
     }
 }
