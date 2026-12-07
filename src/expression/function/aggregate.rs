@@ -368,6 +368,7 @@ mod tests {
     }
 
     /// `kept(x)`: hands a clone of each `x` to a sink that outlives the query.
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
     #[derive(Debug)]
     struct Kept(
         FunctionSummary,
@@ -375,8 +376,10 @@ mod tests {
         Arc<std::sync::Mutex<Vec<DataValue>>>,
     );
 
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
     struct KeptState(Arc<std::sync::Mutex<Vec<DataValue>>>);
 
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
     impl AggFunctionImpl for Kept {
         fn summary(&self) -> &FunctionSummary {
             &self.0
@@ -391,6 +394,7 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
     impl AggregateState for KeptState {
         fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError> {
             let value = args.get(0)?;
