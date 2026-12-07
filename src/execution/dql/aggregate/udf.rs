@@ -14,7 +14,7 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::{Accumulator, AggArgs};
-use crate::expression::function::aggregate::AggregateState;
+use crate::expression::function::aggregate::{AggregateArgs, AggregateState};
 use crate::types::value::DataValue;
 use std::mem;
 
@@ -23,7 +23,6 @@ pub struct UdfAccumulator {
     state: Box<dyn AggregateState>,
     /// How many leading arguments it reads from each row; the state took the rest when created.
     row_args: usize,
-    args: Vec<DataValue>,
     result: DataValue,
 }
 
@@ -32,7 +31,6 @@ impl UdfAccumulator {
         Self {
             state,
             row_args,
-            args: Vec::new(),
             result: DataValue::Null,
         }
     }
@@ -40,14 +38,9 @@ impl UdfAccumulator {
 
 impl Accumulator for UdfAccumulator {
     fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
-        self.args.clear();
-        for index in 0..self.row_args {
-            let mut arg = args.get(index)?.into_owned();
-            // The state may keep the value past this row, and past the transaction.
-            arg.materialize();
-            self.args.push(arg);
-        }
-        self.state.update(&self.args)
+        // The state reads the arguments without copying them, and only through a reference, so
+        // it keeps one only by cloning it, which copies it.
+        self.state.update(AggregateArgs::new(args, self.row_args))
     }
 
     fn evaluate(&mut self) -> Result<(), DatabaseError> {

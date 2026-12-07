@@ -13,9 +13,11 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
+use crate::execution::dql::aggregate::AggArgs;
 use crate::expression::function::FunctionSummary;
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
+use std::borrow::Cow;
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
@@ -47,8 +49,8 @@ use std::sync::Arc;
 /// }
 ///
 /// impl AggregateState for ProductState {
-///     fn update(&mut self, args: &[DataValue]) -> Result<(), DatabaseError> {
-///         if let Some(value) = args[0].i64() {
+///     fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError> {
+///         if let Some(value) = args.get(0)?.i64() {
 ///             self.0 = Some(self.0.unwrap_or(1) * value);
 ///         }
 ///         Ok(())
@@ -98,9 +100,9 @@ pub trait AggFunctionImpl: Debug + Send + Sync {
 
 /// The state a user-defined aggregate keeps for one group.
 pub trait AggregateState: Send {
-    /// Adds a row's arguments, cast to the declared parameter types. The values are owned, so the
-    /// state may keep them.
-    fn update(&mut self, args: &[DataValue]) -> Result<(), DatabaseError>;
+    /// Adds a row's arguments, cast to the declared parameter types. They are lent for this call
+    /// only; clone a value to keep it, which copies it out of the storage it was read from.
+    fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError>;
 
     /// The result for the rows added so far. A window aggregate reads it after each peer group,
     /// so it must not consume the state.
@@ -108,6 +110,55 @@ pub trait AggregateState: Send {
 
     /// Clears the state for the next group.
     fn reset(&mut self);
+}
+
+/// The arguments of one row passed to [`AggregateState::update`]. Each is computed from the row
+/// when it is read, so read it once and keep the [`AggregateArg`].
+#[derive(Clone, Copy)]
+pub struct AggregateArgs<'a> {
+    args: &'a AggArgs<'a>,
+    len: usize,
+}
+
+impl<'a> AggregateArgs<'a> {
+    /// The first `len` arguments of `args`.
+    pub(crate) fn new(args: &'a AggArgs<'a>, len: usize) -> Self {
+        Self { args, len }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, index: usize) -> Result<AggregateArg<'a>, DatabaseError> {
+        if index >= self.len {
+            return Err(DatabaseError::InvalidValue(format!(
+                "aggregate argument {index} is out of range for {} arguments",
+                self.len
+            )));
+        }
+        self.args.get(index).map(AggregateArg)
+    }
+}
+
+pub struct AggregateArg<'a>(Cow<'a, DataValue>);
+
+impl Deref for AggregateArg<'_> {
+    type Target = DataValue;
+
+    fn deref(&self) -> &DataValue {
+        &self.0
+    }
+}
+
+impl Debug for AggregateArg<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(&*self.0, f)
+    }
 }
 
 #[derive(Clone)]
@@ -190,9 +241,9 @@ mod tests {
     }
 
     impl AggregateState for JoinedState {
-        fn update(&mut self, args: &[DataValue]) -> Result<(), DatabaseError> {
+        fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError> {
             assert_eq!(args.len(), 1, "only the row argument reaches `update`");
-            self.values.extend(args[0].utf8().map(str::to_string));
+            self.values.extend(args.get(0)?.utf8().map(str::to_string));
             Ok(())
         }
 
@@ -313,6 +364,84 @@ mod tests {
                 vec![DataValue::Int32(2), text("d/c")],
             ]
         );
+        Ok(())
+    }
+
+    /// `kept(x)`: hands a clone of each `x` to a sink that outlives the query.
+    #[derive(Debug)]
+    struct Kept(
+        FunctionSummary,
+        LogicalType,
+        Arc<std::sync::Mutex<Vec<DataValue>>>,
+    );
+
+    struct KeptState(Arc<std::sync::Mutex<Vec<DataValue>>>);
+
+    impl AggFunctionImpl for Kept {
+        fn summary(&self) -> &FunctionSummary {
+            &self.0
+        }
+
+        fn return_type(&self) -> &LogicalType {
+            &self.1
+        }
+
+        fn accumulator(&self, _constants: &[DataValue]) -> Box<dyn AggregateState> {
+            Box::new(KeptState(self.2.clone()))
+        }
+    }
+
+    impl AggregateState for KeptState {
+        fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError> {
+            let value = args.get(0)?;
+            assert!(
+                args.get(1).is_err(),
+                "only the row argument reaches `update`"
+            );
+            self.0.lock().unwrap().push(DataValue::clone(&value));
+            Ok(())
+        }
+
+        fn evaluate(&self) -> Result<DataValue, DatabaseError> {
+            Ok(DataValue::Int32(self.0.lock().unwrap().len() as i32))
+        }
+
+        fn reset(&mut self) {}
+    }
+
+    /// LMDB lends the strings a scan reads straight from its memory map, so `update` sees them
+    /// without a copy. A clone the state keeps is a copy, still readable once the transaction
+    /// has ended; a debug build asserts that no mapped value is read after that.
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
+    #[test]
+    async fn kept_arguments_outlive_the_transaction() -> Result<(), DatabaseError> {
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        let mut db = DataBaseBuilder::path(dir.path()).build_lmdb()?;
+        let sink = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        db.load(CatalogKind::AggFunction(Arc::new(Kept(
+            FunctionSummary {
+                name: "kept".into(),
+                arg_types: vec![varchar],
+                variadic: false,
+            },
+            LogicalType::Integer,
+            sink.clone(),
+        ))))
+        .await?;
+        db.ddl("create table t (id int primary key, x varchar)")
+            .await?;
+        db.run("insert into t values (1, 'mapped-a'), (2, 'mapped-b')")
+            .await?
+            .done()
+            .await?;
+
+        assert_eq!(
+            query(&db, "select kept(x) from t").await?,
+            vec![vec![DataValue::Int32(2)]]
+        );
+        let kept = sink.lock().unwrap();
+        assert_eq!(*kept, vec![text("mapped-a"), text("mapped-b")]);
         Ok(())
     }
 }
