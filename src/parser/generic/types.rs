@@ -74,7 +74,10 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         DataType::CharVarying(length)
         | DataType::CharacterVarying(length)
         | DataType::Varchar(length) => {
-            let (len, unit) = char_length(length, "VARCHAR")?;
+            let (len, unit) = match length {
+                Some(CharacterLength::Max) => (None, CharLengthUnits::Characters),
+                length => char_length(length, "VARCHAR")?,
+            };
             LogicalType::Varchar(len.map(|len| len as u32), unit)
         }
         DataType::Varbinary(length) => LogicalType::Varbinary(match length {
@@ -190,7 +193,7 @@ fn decimal(_: ExactNumberInfo) -> Result<LogicalType, DatabaseError> {
 mod tests {
     use super::logical_type;
     use crate::errors::DatabaseError;
-    use crate::types::LogicalType;
+    use crate::types::{CharLengthUnits, LogicalType};
     #[cfg(feature = "decimal")]
     use sqlparser::ast::ExactNumberInfo;
     #[cfg(feature = "time")]
@@ -207,15 +210,14 @@ mod tests {
         ] {
             assert_eq!(logical_type(sql)?, expected);
         }
-        for sql in [
-            DataType::Char(Some(CharacterLength::Max)),
-            DataType::Varchar(Some(CharacterLength::Max)),
-        ] {
-            assert!(matches!(
-                logical_type(sql),
-                Err(DatabaseError::UnsupportedStmt(_))
-            ));
-        }
+        assert_eq!(
+            logical_type(DataType::Varchar(Some(CharacterLength::Max)))?,
+            LogicalType::Varchar(None, CharLengthUnits::Characters)
+        );
+        assert!(matches!(
+            logical_type(DataType::Char(Some(CharacterLength::Max))),
+            Err(DatabaseError::UnsupportedStmt(_))
+        ));
         #[cfg(feature = "time")]
         {
             assert_eq!(
