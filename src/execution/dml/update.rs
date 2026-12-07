@@ -102,16 +102,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
             }
             // A joined update reads joined columns after the target row; only the row is written.
             if tuple.len() > table.columns.len() {
-                tuple = match tuple {
-                    TupleImpl::Tuple(mut row) => {
-                        row.values.truncate(table.columns.len());
-                        TupleImpl::Tuple(row)
-                    }
-                    tuple => TupleImpl::Tuple(Tuple::new(
-                        tuple.pk().cloned(),
-                        tuple.iter().take(table.columns.len()).cloned().collect(),
-                    )),
+                let TupleImpl::Tuple(row) = &mut tuple else {
+                    unreachable!("joined UPDATE input is flattened by its projection");
                 };
+                row.values.truncate(table.columns.len());
             }
 
             for (index_meta, exprs) in table.index_exprs.iter() {

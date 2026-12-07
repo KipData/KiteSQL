@@ -351,8 +351,6 @@ struct BindStatementComplete {
     plan: LogicalPlan,
 }
 
-/// Rewrites the column positions of a joined UPDATE's SET expressions for the row the update
-/// reads: the target table's columns first, then each other joined column the expressions use.
 struct UpdateExprTargetRemapper<'a> {
     target_schema: &'a [ColumnRef],
     /// The joined (non-target) columns read so far, with their positions in the join output.
@@ -1128,8 +1126,7 @@ where
                     .map(|(column, position)| {
                         self.arena
                             .alloc_expression(ScalarExpression::column_expr(column, position))
-                    })
-                    .collect::<Vec<_>>();
+                    });
                 plan = LogicalPlan::new(
                     Operator::Project(ProjectOperator::new(exprs)),
                     Childrens::Only(Box::new(plan)),

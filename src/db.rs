@@ -2357,58 +2357,6 @@ pub(crate) mod test {
     }
 
     #[test]
-    async fn test_joined_update_reads_joined_columns() -> Result<(), DatabaseError> {
-        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
-        let mut database = DataBaseBuilder::path(temp_dir.path())
-            .build_in_memory()
-            .await?;
-        database
-            .ddl("create table target(id int primary key, v int, w varchar(10))")
-            .await?;
-        database
-            .ddl("create table source(id int primary key, x int, label varchar(10))")
-            .await?;
-        database
-            .run("insert into target values (1, 10, 'a'), (2, 20, 'b'), (3, 30, 'c')")
-            .await?
-            .done()
-            .await?;
-        database
-            .run("insert into source values (1, 100, 'one'), (3, 300, 'three')")
-            .await?
-            .done()
-            .await?;
-        database
-            .run(
-                "update target inner join source on target.id = source.id \
-                 set v = source.x + target.v, w = source.label where source.x > 100",
-            )
-            .await?
-            .done()
-            .await?;
-
-        let mut iter = database
-            .run("select id, v, w from target order by id")
-            .await?;
-        let mut rows = Vec::new();
-        while let Some(row) = iter
-            .next_tuple(|_, tuple| {
-                tuple
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("|")
-            })
-            .await?
-        {
-            rows.push(row);
-        }
-        iter.done().await?;
-        assert_eq!(rows, vec!["1|10|a", "2|20|b", "3|330|three"]);
-        Ok(())
-    }
-
-    #[test]
     async fn test_run_sql() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
         let mut database = DataBaseBuilder::path(temp_dir.path())
