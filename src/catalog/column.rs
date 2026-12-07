@@ -23,6 +23,7 @@ use kite_sql_serde_macros::ReferenceSerialization;
 use std::borrow::Cow;
 use std::fmt;
 use std::hash::Hash;
+use std::io::Read;
 
 #[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
 pub struct ColumnRef {
@@ -215,6 +216,11 @@ impl ColumnCatalog {
         &self.desc.column_datatype
     }
 
+    /// Whether values for this column are generated from the table's identity counter.
+    pub fn is_identity(&self) -> bool {
+        self.desc.extensions.identity
+    }
+
     pub(crate) fn default_value(
         &self,
         arena: &(dyn MetaArena + '_),
@@ -286,6 +292,65 @@ pub struct ColumnDesc {
     primary: Option<usize>,
     is_unique: bool,
     pub(crate) default: Option<ExprRef>,
+    /// Kept only in the table's own column record; see [`ColumnExtensions`].
+    pub(crate) extensions: ColumnExtensions,
+}
+
+/// Column metadata stored only in the table's column record, as tagged records after the
+/// column's own encoding (see [`TableCodec::decode_column`](crate::storage::table_codec::TableCodec::decode_column)).
+///
+/// Records written before this existed are simply absent, so catalogs written by earlier
+/// versions decode with every extension unset, and earlier versions ignore the records.
+/// Every other encoding of a column, such as the ones plans and views carry, leaves the
+/// extensions out entirely.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ColumnExtensions {
+    /// Whether the column is an identity column: an omitted or NULL value is generated from
+    /// the table's identity counter.
+    pub(crate) identity: bool,
+}
+
+impl ColumnExtensions {
+    // Tag 1 is left for the declared type text proposed for item 13 of #419.
+    const IDENTITY: u8 = 2;
+
+    /// Appends one `{tag: u8}{len: u32 LE}{payload}` record per extension that is set.
+    pub(crate) fn write_records(&self, out: &mut Vec<u8>) -> Result<(), DatabaseError> {
+        if self.identity {
+            Self::write_record(out, Self::IDENTITY, &[])?;
+        }
+        Ok(())
+    }
+
+    fn write_record(out: &mut Vec<u8>, tag: u8, payload: &[u8]) -> Result<(), DatabaseError> {
+        let len = u32::try_from(payload.len())
+            .map_err(|_| DatabaseError::InvalidValue("column extension too long".into()))?;
+        out.push(tag);
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(payload);
+        Ok(())
+    }
+
+    /// Reads the records that follow a column's encoding; unknown tags are skipped, so a
+    /// later version can add records that this one ignores.
+    pub(crate) fn read_records(reader: &mut impl Read) -> Result<Self, DatabaseError> {
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes)?;
+        let mut extensions = ColumnExtensions::default();
+        let mut rest = bytes.as_slice();
+        while let Some((&tag, after_tag)) = rest.split_first() {
+            let invalid = || DatabaseError::InvalidValue("malformed column extension".into());
+            let len_bytes: [u8; 4] = after_tag.get(..4).ok_or_else(invalid)?.try_into().unwrap();
+            let len = u32::from_le_bytes(len_bytes) as usize;
+            // Every known record checks that its payload is all there.
+            after_tag.get(4..4 + len).ok_or_else(invalid)?;
+            if tag == Self::IDENTITY {
+                extensions.identity = true;
+            }
+            rest = &after_tag[4 + len..];
+        }
+        Ok(extensions)
+    }
 }
 
 impl ColumnDesc {
@@ -300,6 +365,7 @@ impl ColumnDesc {
             primary,
             is_unique,
             default,
+            extensions: ColumnExtensions::default(),
         })
     }
 

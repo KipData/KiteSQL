@@ -75,6 +75,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
             Operator::Insert(InsertOperator {
                 table,
                 is_overwrite,
+                identity_zero_generates: self.context.dialect.identity_zero_generates(),
             }),
             Childrens::Only(Box::new(values_plan)),
         ))
@@ -106,6 +107,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
             Operator::Insert(InsertOperator {
                 table,
                 is_overwrite,
+                identity_zero_generates: self.context.dialect.identity_zero_generates(),
             }),
             Childrens::Only(Box::new(input_plan)),
         ))

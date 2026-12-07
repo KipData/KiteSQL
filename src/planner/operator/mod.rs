@@ -1773,6 +1773,7 @@ mod tests {
                 Operator::Insert(InsertOperator {
                     table: crate::catalog::table::DmlTable::default(),
                     is_overwrite: true,
+                    identity_zero_generates: false,
                 }),
                 "Insert users, Is Overwrite: true",
             ),

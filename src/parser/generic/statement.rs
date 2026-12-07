@@ -18,11 +18,14 @@ use crate::errors::DatabaseError;
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, ColumnDef,
     ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex, CreateTable,
-    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, Ident,
-    IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart, ObjectType,
-    OnInsert, Set, Spanned, SqliteOnConflict, Statement, TableConstraint, TableFactor, TableObject,
-    TableWithJoins, Value,
+    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs,
+    Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart,
+    ObjectType, OnInsert, Set, Spanned, SqliteOnConflict, Statement, TableConstraint, TableFactor,
+    TableObject, TableWithJoins, Value,
 };
+
+use sqlparser::keywords::Keyword;
+use sqlparser::tokenizer::Token;
 
 impl Lower<'_> {
     pub(super) fn statement(&self, statement: Statement) -> Result<ast::Statement, DatabaseError> {
@@ -311,6 +314,22 @@ impl Lower<'_> {
                         ast::ColumnOption::Unique
                     }
                     ColumnOption::Default(expr) => ast::ColumnOption::Default(self.expr(expr)?),
+                    ColumnOption::DialectSpecific(tokens)
+                        if matches!(
+                            tokens.as_slice(),
+                            [Token::Word(word)] if word.keyword == Keyword::AUTO_INCREMENT
+                        ) =>
+                    {
+                        ast::ColumnOption::Identity
+                    }
+                    ColumnOption::Generated {
+                        generated_as: GeneratedAs::ByDefault,
+                        sequence_options,
+                        generation_expr: None,
+                        ..
+                    } if sequence_options.as_ref().is_none_or(Vec::is_empty) => {
+                        ast::ColumnOption::Identity
+                    }
                     option => {
                         return Err(unsupported(format!(
                             "`Column` does not currently support this option: {option:?}"
