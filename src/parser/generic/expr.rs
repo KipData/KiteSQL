@@ -266,10 +266,17 @@ impl Lower<'_> {
             ..
         } = function;
         let mut separator = None;
+        let mut order_by = Vec::new();
         let (args, distinct) = match args {
             FunctionArguments::List(list) => {
                 for clause in list.clauses {
                     match clause {
+                        FunctionArgumentClause::OrderBy(exprs) => {
+                            order_by = exprs
+                                .into_iter()
+                                .map(|expr| self.order_by(expr))
+                                .collect::<Result<_, _>>()?;
+                        }
                         FunctionArgumentClause::Separator(value) => {
                             separator = Some(Box::new(ast::Expr::Value(
                                 self.value(value.with_empty_span())?,
@@ -318,6 +325,7 @@ impl Lower<'_> {
             args,
             distinct,
             separator,
+            order_by,
             over,
             span: function_span,
         })

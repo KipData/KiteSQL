@@ -451,6 +451,7 @@ mod tests {
             distinct: false,
             kind: AggKind::Count,
             args: vec![expr],
+            order_by: Vec::new(),
             ty: LogicalType::Bigint,
         })
     }

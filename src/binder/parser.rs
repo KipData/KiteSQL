@@ -2073,6 +2073,16 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 func_span,
             ));
         }
+        let agg_kind = AggKind::from_name(&function_name);
+        if !func.order_by.is_empty() && (agg_kind.is_none() || func.over.is_some()) {
+            // As in SQLite, only a plain aggregate call reads its input in an order.
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(format!(
+                    "ORDER BY may not be used with non-aggregate {function_name}()"
+                )),
+                func_span,
+            ));
+        }
         if let Some(over) = &func.over {
             let Some(kind) = WindowFunctionKind::from_name(&function_name) else {
                 return Err(attach_span_if_absent(
@@ -2087,8 +2097,8 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 .map_err(|err| attach_span_if_absent(err, func_span));
         }
 
-        let result = if let Some(kind) = AggKind::from_name(&function_name) {
-            self.bind_aggregate_function(kind, args, func.distinct, arena)
+        let result = if let Some(kind) = agg_kind {
+            self.bind_aggregate_function(kind, args, func.distinct, &func.order_by, arena)
         } else {
             self.table_function_source = table_function_source;
             self.bind_function_call(function_name, args, arena)

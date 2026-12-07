@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
-use crate::execution::dql::aggregate::{create_accumulator, Accumulator};
+use crate::execution::dql::aggregate::{create_accumulator, Accumulator, AggArgs};
 use crate::expression::agg::AggKind;
 use crate::expression::window::WindowFunctionKind;
 use crate::maybe_async::MaybeSend;
@@ -110,12 +110,20 @@ impl WindowFunction for Aggregate {
         let accumulator = match &mut self.accumulator {
             Some(accumulator) => accumulator,
             accumulator => accumulator.insert(create_accumulator(
-                self.kind, &self.ty, false, &self.args, arena,
+                self.kind,
+                &self.ty,
+                false,
+                &self.args,
+                &[],
+                arena,
             )?),
         };
-        let arg = arena.expression(self.args[0]);
         for (_, row) in &rows[peer.clone()] {
-            accumulator.update_value(arg.eval(arena, Some(row))?.as_ref())?;
+            accumulator.update_value(&AggArgs::Row {
+                exprs: &self.args,
+                row,
+                arena,
+            })?;
         }
         accumulator.evaluate()?;
         let result = accumulator.result();

@@ -14,7 +14,7 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::sum::{text_as_number, SumAccumulator};
-use crate::execution::dql::aggregate::Accumulator;
+use crate::execution::dql::aggregate::{Accumulator, AggArgs};
 use crate::execution::hash::FxHashSet;
 use crate::expression::BinaryOperator;
 use crate::types::evaluator::binary_create;
@@ -42,7 +42,9 @@ impl AvgAccumulator {
 }
 
 impl Accumulator for AvgAccumulator {
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError> {
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
+        let value = args.value()?;
+        let value = value.as_ref();
         if !value.is_null() {
             if let Some(values) = &mut self.distinct_values {
                 // SAFETY: an executor resets its accumulators before it runs again.
@@ -57,7 +59,7 @@ impl Accumulator for AvgAccumulator {
                 self.inner
                     .get_or_insert(SumAccumulator::new(Cow::Owned(value.logical_type()))?)
             };
-            acc.update_value(&value)?;
+            acc.update_value(&AggArgs::from_value(&value))?;
             self.count += 1;
             self.result = DataValue::Null;
         }
@@ -110,11 +112,11 @@ mod tests {
     #[test]
     fn invalidate_cached_result_after_update() -> Result<(), DatabaseError> {
         let mut accumulator = AvgAccumulator::new(false);
-        accumulator.update_value(&DataValue::Int32(2))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(2)))?;
         accumulator.evaluate()?;
         let first = accumulator.result().clone();
 
-        accumulator.update_value(&DataValue::Int32(4))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(4)))?;
         accumulator.evaluate()?;
         let second = accumulator.result().clone();
 
@@ -128,22 +130,22 @@ mod tests {
     #[test]
     fn distinct_values_ignore_nulls_and_update_cached_result() -> Result<(), DatabaseError> {
         let mut accumulator = AvgAccumulator::new(true);
-        accumulator.update_value(&DataValue::Null)?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Null))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.result(), &DataValue::Null);
 
         for value in [1, 0, 2, 2] {
-            accumulator.update_value(&DataValue::Int32(value))?;
+            accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(value)))?;
         }
         accumulator.evaluate()?;
         assert_eq!(accumulator.result(), &DataValue::Float64(1.0.into()));
 
-        accumulator.update_value(&DataValue::Int32(2))?;
-        accumulator.update_value(&DataValue::Null)?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(2)))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Null))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.result(), &DataValue::Float64(1.0.into()));
 
-        accumulator.update_value(&DataValue::Int32(3))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::Int32(3)))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.take_result(), DataValue::Float64(1.5.into()));
         Ok(())
@@ -157,8 +159,8 @@ mod tests {
         assert_eq!(empty.take_result(), DataValue::Null);
 
         let mut accumulator = AvgAccumulator::new(false);
-        accumulator.update_value(&DataValue::UInt32(2))?;
-        accumulator.update_value(&DataValue::UInt32(4))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::UInt32(2)))?;
+        accumulator.update_value(&AggArgs::from_value(&DataValue::UInt32(4)))?;
         accumulator.evaluate()?;
         assert_eq!(accumulator.take_result(), DataValue::Float64(3.0.into()));
         Ok(())

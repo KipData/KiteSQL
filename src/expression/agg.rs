@@ -65,3 +65,9 @@ impl AggKind {
         }
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]
+pub struct AggOrder {
+    pub asc: bool,
+    pub nulls_first: bool,
+}

@@ -14,7 +14,7 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::sum::text_as_number;
-use crate::execution::dql::aggregate::Accumulator;
+use crate::execution::dql::aggregate::{Accumulator, AggArgs};
 use crate::execution::hash::FxHashSet;
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
@@ -36,7 +36,9 @@ impl TotalAccumulator {
 }
 
 impl Accumulator for TotalAccumulator {
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError> {
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
+        let value = args.value()?;
+        let value = value.as_ref();
         if value.is_null() {
             return Ok(());
         }

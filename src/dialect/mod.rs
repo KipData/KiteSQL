@@ -431,6 +431,11 @@ mod tests {
             "select id, group_concat(v separator '-') over (order by id) from t order by id",
         ),
         (
+            "select group_concat(v order by n desc), group_concat(v, ';' order by id desc) from t",
+            "select group_concat(v order by n desc), group_concat(v order by id desc separator ';') \
+             from t",
+        ),
+        (
             "select substr(v, 1, 1), trim(v, 'a'), ltrim('  x') from t order by id",
             "select substring(v from 1 for 1), trim('a' from v), trim(leading ' ' from '  x') \
              from t order by id",
@@ -500,6 +505,8 @@ mod tests {
             // As in SQLite, DISTINCT allows no separator.
             "select group_concat(distinct v, ';') from t",
             "select group_concat(v, ';', 'x') from t",
+            "select abs(n order by id) from t",
+            "select group_concat(v order by id) over () from t",
         ] {
             assert!(sqlite.run(sql).await.is_err(), "{sql}");
         }

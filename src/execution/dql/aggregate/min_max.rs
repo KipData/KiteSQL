@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
-use crate::execution::dql::aggregate::Accumulator;
+use crate::execution::dql::aggregate::{Accumulator, AggArgs};
 use crate::expression::BinaryOperator;
 use crate::types::evaluator::binary_create;
 use crate::types::value::DataValue;
@@ -41,7 +41,9 @@ impl MinMaxAccumulator {
 }
 
 impl Accumulator for MinMaxAccumulator {
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError> {
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
+        let value = args.value()?;
+        let value = value.as_ref();
         if !value.is_null() {
             if !self.result.is_null() {
                 let evaluator = binary_create(Cow::Owned(value.logical_type()), self.op)?;
@@ -86,7 +88,7 @@ mod tests {
         for (is_max, expected) in [(false, 1), (true, 3)] {
             let mut accumulator = MinMaxAccumulator::new(is_max);
             for value in [DataValue::Null, 3.into(), 1.into(), 2.into()] {
-                accumulator.update_value(&value)?;
+                accumulator.update_value(&AggArgs::from_value(&value))?;
             }
             assert_eq!(accumulator.result(), &DataValue::Int32(expected));
             assert_eq!(accumulator.take_result(), DataValue::Int32(expected));
