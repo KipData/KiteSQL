@@ -353,6 +353,8 @@ struct BindStatementComplete {
 
 struct UpdateExprTargetRemapper<'a> {
     target_schema: &'a [ColumnRef],
+    /// The joined (non-target) columns read so far, with their positions in the join output.
+    joined_columns: &'a mut Vec<(ColumnRef, usize)>,
 }
 
 impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for UpdateExprTargetRemapper<'_> {
@@ -362,17 +364,27 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for UpdateExprTargetRemapper<'_> {
         position: &mut usize,
         arena: &mut A,
     ) -> Result<(), DatabaseError> {
-        let Some(target_position) = self
+        if let Some(target_position) = self
             .target_schema
             .iter()
             .copied()
             .position(|target_column| arena.same_column(target_column, *column))
-        else {
-            return Err(DatabaseError::UnsupportedStmt(
-                "joined UPDATE SET expressions can only reference target table columns".to_string(),
-            ));
+        {
+            *position = target_position;
+            return Ok(());
+        }
+        let index = match self
+            .joined_columns
+            .iter()
+            .position(|(joined, _)| arena.same_column(*joined, *column))
+        {
+            Some(index) => index,
+            None => {
+                self.joined_columns.push((*column, *position));
+                self.joined_columns.len() - 1
+            }
         };
-        *position = target_position;
+        *position = self.target_schema.len() + index;
         Ok(())
     }
 }
@@ -1020,6 +1032,7 @@ where
                 plan = self.binder.bind_where(plan, predicate, self.arena)?;
             }
             let mut value_exprs = Vec::with_capacity(update.assignments.len());
+            let mut joined_columns = Vec::new();
 
             if update.assignments.is_empty() {
                 return Err(DatabaseError::ColumnsEmpty);
@@ -1065,6 +1078,7 @@ where
                     if is_joined_update {
                         UpdateExprTargetRemapper {
                             target_schema: &target_schema,
+                            joined_columns: &mut joined_columns,
                         }
                         .visit(&mut expr, arena)?;
                     }
@@ -1107,11 +1121,11 @@ where
                     .iter()
                     .copied()
                     .enumerate()
-                    .map(|(index, column)| {
-                        self.arena.alloc_expression(ScalarExpression::column_expr(
-                            column,
-                            target_offset + index,
-                        ))
+                    .map(|(index, column)| (column, target_offset + index))
+                    .chain(joined_columns)
+                    .map(|(column, position)| {
+                        self.arena
+                            .alloc_expression(ScalarExpression::column_expr(column, position))
                     });
                 plan = LogicalPlan::new(
                     Operator::Project(ProjectOperator::new(exprs)),

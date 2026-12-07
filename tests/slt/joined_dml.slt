@@ -179,15 +179,59 @@ select * from joined_dml_target;
 5 506
 7 909
 
-statement error joined UPDATE SET expressions can only reference target table columns
+# Joined assignments can read the joined table's columns; only the target rows are written.
+statement ok
 update joined_dml_target inner join joined_dml_source on joined_dml_target.id=joined_dml_source.id
 set v=joined_dml_source.v;
 
 query II rowsort
 select * from joined_dml_target;
 ----
-5 506
+5 500
 7 909
+
+statement ok
+update joined_dml_target inner join joined_dml_source on joined_dml_target.id = joined_dml_source.id
+set v = joined_dml_source.v + joined_dml_target.v + joined_dml_source.id;
+
+query II rowsort
+select * from joined_dml_target;
+----
+5 1005
+7 909
+
+statement ok
+update joined_dml_target left join joined_dml_source on joined_dml_target.id = joined_dml_source.id
+set v = coalesce(joined_dml_source.v, -1) where joined_dml_target.id = 7;
+
+query II rowsort
+select * from joined_dml_target;
+----
+5 1005
+7 -1
+
+query II rowsort
+select * from joined_dml_source where id in (5, 7);
+----
+5 500
+
+# The target's indexes are kept in step when the new value comes from the joined table.
+statement ok
+create index joined_dml_target_v on joined_dml_target (v)
+
+statement ok
+update joined_dml_target inner join joined_dml_source on joined_dml_target.id = joined_dml_source.id
+set v = joined_dml_source.v + 1;
+
+query II
+select id, v from joined_dml_target where v = 501
+----
+5 501
+
+query I
+select count(*) from joined_dml_target where v = 1005
+----
+0
 
 statement ok
 drop table joined_dml_target
