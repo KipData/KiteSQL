@@ -558,6 +558,14 @@ where
             )?;
         }
 
+        let output_exprs = self
+            .select_list
+            .iter()
+            .chain(having_orderby.0.iter())
+            .chain(having_orderby.1.iter().flatten().map(|field| &field.expr));
+        self.binder
+            .append_key_dependent_group_by_exprs(output_exprs, self.arena)?;
+
         if !self.binder.context.agg_calls.is_empty()
             || !self.binder.context.group_by_exprs.is_empty()
         {

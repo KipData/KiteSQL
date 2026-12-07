@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Binder, QueryBindStep};
+use super::{Binder, QueryBindStep, Source};
+use crate::catalog::{ColumnRef, ColumnRelation, TableId};
 use crate::errors::DatabaseError;
 use crate::expression::visitor::{walk_expr, ExprVisitor};
 use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut};
@@ -48,6 +49,50 @@ impl ExprVisitor<dyn MetaArena + '_> for AggregateCallCollector<'_> {
     }
 }
 
+fn is_key_dependent(
+    mut keyed_tables: impl Iterator<Item = TableId>,
+    column: ColumnRef,
+    arena: &(impl MetaArena + ?Sized),
+) -> bool {
+    match arena.column(column).summary().relation {
+        ColumnRelation::Table { table_id, .. } => keyed_tables.any(|keyed| keyed == table_id),
+        _ => false,
+    }
+}
+
+struct KeyDependentColumnCollector<'a, K> {
+    keyed_tables: K,
+    group_by_exprs: &'a [ExprRef],
+    columns: Vec<ExprRef>,
+}
+
+impl<K: Iterator<Item = TableId> + Clone> ExprVisitor<dyn MetaArena + '_>
+    for KeyDependentColumnCollector<'_, K>
+{
+    fn visit(&mut self, expr: ExprRef, arena: &(dyn MetaArena + '_)) -> Result<(), DatabaseError> {
+        match arena.expression(expr) {
+            ScalarExpression::AggCall { .. } => Ok(()),
+            ScalarExpression::ColumnRef { column, .. } => {
+                let grouped =
+                    self.group_by_exprs
+                        .iter()
+                        .chain(self.columns.iter())
+                        .any(|grouped| {
+                            grouped
+                                .unpack_alias(arena)
+                                .eq_ignore_colref_pos(expr, arena)
+                        });
+                if !grouped && is_key_dependent(self.keyed_tables.clone(), *column, arena) {
+                    self.columns.push(expr);
+                }
+                Ok(())
+            }
+            ScalarExpression::Empty | ScalarExpression::TableFunction(_) => unreachable!(),
+            _ => walk_expr(self, expr, arena),
+        }
+    }
+}
+
 impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
     pub fn bind_aggregate(
         &mut self,
@@ -79,13 +124,64 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
     pub fn extract_group_by_aggregate_exprs(
         &mut self,
         select_list: &mut [ExprRef],
-        mut group_by_exprs: Vec<ExprRef>,
+        group_by_exprs: Vec<ExprRef>,
         arena: &mut PlanArena<'_>,
     ) -> Result<(), DatabaseError> {
-        self.validate_groupby_illegal_column(select_list, &group_by_exprs, arena)?;
-
-        for expr in group_by_exprs.iter_mut() {
+        for expr in group_by_exprs.iter() {
             self.visit_group_by_expr(select_list, *expr, arena)?;
+        }
+        let keyed_tables = self.grouped_key_tables(arena);
+        self.validate_groupby_illegal_column(select_list, &group_by_exprs, keyed_tables, arena)
+    }
+
+    fn grouped_key_tables<'s>(
+        &'s self,
+        arena: &'s PlanArena<'_>,
+    ) -> impl Iterator<Item = TableId> + Clone + 's {
+        let group_by_exprs = &self.context.group_by_exprs;
+        let is_grouped = move |key: ColumnRef| {
+            group_by_exprs.iter().any(|expr| {
+                matches!(
+                    arena.expression(expr.unpack_alias(arena)),
+                    ScalarExpression::ColumnRef { column, .. } if arena.same_column(*column, key)
+                )
+            })
+        };
+        self.context.bind_table[self.context.source_scope_start..]
+            .iter()
+            .filter_map(move |bound| match bound.source {
+                Source::Table(table)
+                    if !table.primary_keys().is_empty()
+                        && table.primary_keys().iter().all(|(_, key)| is_grouped(*key)) =>
+                {
+                    Some(table.id())
+                }
+                _ => None,
+            })
+    }
+
+    pub(crate) fn append_key_dependent_group_by_exprs<'c>(
+        &mut self,
+        exprs: impl IntoIterator<Item = &'c ExprRef>,
+        arena: &mut PlanArena<'_>,
+    ) -> Result<(), DatabaseError> {
+        if self.context.group_by_exprs.is_empty() {
+            return Ok(());
+        }
+        let columns = {
+            let mut collector = KeyDependentColumnCollector {
+                keyed_tables: self.grouped_key_tables(arena),
+                group_by_exprs: &self.context.group_by_exprs,
+                columns: Vec::new(),
+            };
+            exprs
+                .into_iter()
+                .try_for_each(|expr| collector.visit(*expr, arena))?;
+            collector.columns
+        };
+        for column in columns {
+            let column = column.clone_expression(arena)?;
+            self.context.group_by_exprs.push(column);
         }
         Ok(())
     }
@@ -164,9 +260,10 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
     ///      SELECT a,b FROM t GROUP BY a.        it's error.
     ///      SELECT a,count(b) FROM t GROUP BY b. it's error.
     fn validate_groupby_illegal_column(
-        &mut self,
+        &self,
         select_items: &[ExprRef],
         groupby: &[ExprRef],
+        keyed_tables: impl Iterator<Item = TableId> + Clone,
         arena: &PlanArena<'_>,
     ) -> Result<(), DatabaseError> {
         let mut unmatched_group_exprs = Vec::with_capacity(groupby.len());
@@ -213,6 +310,11 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, 
                 .iter()
                 .position(|group_expr| expr.eq_ignore_colref_pos(*group_expr, arena))
             else {
+                if expr.all_referenced_columns(arena, |arena, column, _| {
+                    is_key_dependent(keyed_tables.clone(), *column, arena)
+                })? {
+                    continue;
+                }
                 return Err(DatabaseError::AggMiss(format!(
                     "`{}` must appear in the GROUP BY clause or be used in an aggregate function",
                     expr.output_name(arena)

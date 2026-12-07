@@ -65,3 +65,89 @@ select id + 1, max(v1 + 2) from t where v1 > 3 group by id + 1 order by id + 1;
 
 statement ok
 drop table t
+
+# When GROUP BY holds a table's whole primary key, the other columns of that table may be read
+# without an aggregate (SQL:2003 T301).
+statement ok
+create table fd_t (id int primary key, a int, b varchar(10))
+
+statement ok
+create table fd_s (sid int primary key, t_id int, x int)
+
+statement ok
+insert into fd_t values (1, 10, 'one'), (2, 20, 'two'), (3, 30, 'three')
+
+statement ok
+insert into fd_s values (1, 1, 5), (2, 1, 6), (3, 2, 7)
+
+query IIT rowsort
+select id, a, b from fd_t group by id
+----
+1 10 one
+2 20 two
+3 30 three
+
+query III rowsort
+select id, a + 1 as next_a, a + count(*) from fd_t group by id
+----
+1 11 11
+2 21 21
+3 31 31
+
+query ITII rowsort
+select fd_t.id, fd_t.b, count(fd_s.sid), sum(fd_s.x) from fd_t inner join fd_s on fd_t.id = fd_s.t_id group by fd_t.id
+----
+1 one 2 11
+2 two 1 7
+
+query II rowsort
+select fd_t.id, count(fd_s.sid) from fd_t left join fd_s on fd_t.id = fd_s.t_id group by fd_t.id having fd_t.a < 30 or fd_t.b = 'three'
+----
+1 2
+2 1
+3 0
+
+query II
+select id, count(*) from fd_t group by id having a > 10 order by b
+----
+3 1
+2 1
+
+# fd_t's key does not determine the columns of fd_s.
+statement error must appear in the GROUP BY clause or be used in an aggregate function
+select fd_t.id, fd_s.x from fd_t inner join fd_s on fd_t.id = fd_s.t_id group by fd_t.id
+
+statement error must appear in the GROUP BY clause or be used in an aggregate function
+select fd_t.id, count(*) from fd_t inner join fd_s on fd_t.id = fd_s.t_id group by fd_t.id order by fd_s.x
+
+# A non-key column determines nothing.
+statement error must appear in the GROUP BY clause or be used in an aggregate function
+select a, b from fd_t group by a
+
+# Only a table bound under its own name counts; an aliased copy keeps the plain rule.
+statement error must appear in the GROUP BY clause or be used in an aggregate function
+select fd_t.id, r.a from fd_t inner join fd_t as r on fd_t.id = r.id group by fd_t.id
+
+statement ok
+create table fd_c (k1 int, k2 int, v int, primary key (k1, k2))
+
+statement ok
+insert into fd_c values (1, 1, 100), (1, 2, 200)
+
+query III rowsort
+select k1, k2, v from fd_c group by k1, k2
+----
+1 1 100
+1 2 200
+
+statement error must appear in the GROUP BY clause or be used in an aggregate function
+select k1, v from fd_c group by k1
+
+statement ok
+drop table fd_c
+
+statement ok
+drop table fd_s
+
+statement ok
+drop table fd_t
