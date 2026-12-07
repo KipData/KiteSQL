@@ -22,3 +22,24 @@ select id, v1 from t_decimal_cast;
 
 statement ok
 drop table t_decimal_cast;
+
+# A DECIMAL cast to DECIMAL(p, s) rounds to scale s; one without a scale keeps every digit.
+query T
+select cast(cast('1.235' as decimal) as decimal(10, 2)), cast(cast('-1.235' as decimal) as decimal(10, 2)), cast(cast('2.5' as decimal) as decimal(10, 0)), cast(cast('1.235' as decimal) as decimal);
+----
+1.24 -1.24 3 1.235
+
+statement ok
+create table t_decimal_scale(id int primary key, v decimal(10, 3));
+
+statement ok
+insert into t_decimal_scale values (1, 1.235), (2, null);
+
+query IT rowsort
+select id, cast(v as decimal(10, 2)) from t_decimal_scale;
+----
+1 1.24
+2 NULL
+
+statement ok
+drop table t_decimal_scale;
