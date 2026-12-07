@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use self::agg::AggKind;
+use self::agg::{AggKind, AggOrder};
 use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef};
 use crate::errors::DatabaseError;
 use crate::expression::function::scala::ScalarFunction;
@@ -113,6 +113,9 @@ pub enum ScalarExpression {
         distinct: bool,
         kind: AggKind,
         args: Vec<ExprRef>,
+        /// The directions of the order keys at the end of `args`; empty when the order
+        /// cannot change the result.
+        order_by: Vec<AggOrder>,
         ty: LogicalType,
     },
     In {
@@ -322,15 +325,7 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
     ) -> Result<(), DatabaseError> {
         self.visit(expr, arena)?;
 
-        let ty = expr.return_type(arena);
-        if ty.is_unsigned_numeric() {
-            let target_ty = match ty.as_ref() {
-                LogicalType::UTinyint => LogicalType::Tinyint,
-                LogicalType::USmallint => LogicalType::Smallint,
-                LogicalType::UInteger => LogicalType::Integer,
-                LogicalType::UBigint => LogicalType::Bigint,
-                _ => unreachable!(),
-            };
+        if let Some(target_ty) = expr.return_type(arena).unsigned_negation_type() {
             *expr = (*expr).type_cast(Cow::Owned(target_ty), arena)?;
         }
         *evaluator = Some(unary_create(expr.return_type(arena), *op)?);
@@ -423,6 +418,7 @@ impl ExprVisitor<dyn MetaArena + '_> for HasCountStar {
         _distinct: bool,
         _kind: &AggKind,
         args: &[ExprRef],
+        _order_by: &[AggOrder],
         _ty: &LogicalType,
         arena: &(dyn MetaArena + '_),
     ) -> Result<(), DatabaseError> {
@@ -606,13 +602,20 @@ impl Explain for ExprRef {
                 args,
                 kind,
                 distinct,
+                order_by,
                 ..
             } => {
                 write!(f, "{kind:?}(")?;
                 if kind.allow_distinct() && *distinct {
                     f.write_str("distinct ")?;
                 }
+                let (args, order_keys) = args.split_at(args.len() - order_by.len());
                 write_exprs(args, arena, f)?;
+                for (index, (order_key, order)) in order_keys.iter().zip(order_by).enumerate() {
+                    f.write_str(if index > 0 { ", " } else { " order by " })?;
+                    let field = SortField::new(*order_key, order.asc, order.nulls_first);
+                    write!(f, "{}", field.explain(arena))?;
+                }
                 f.write_str(")")
             }
             ScalarExpression::WindowCall(window) => {
@@ -937,6 +940,7 @@ impl ExprRef {
                 _distinct: bool,
                 _kind: &AggKind,
                 args: &[ExprRef],
+                _order_by: &[AggOrder],
                 _ty: &LogicalType,
                 arena: &(dyn MetaArena + '_),
             ) -> Result<(), DatabaseError> {
@@ -1313,6 +1317,7 @@ mod test {
                 distinct: true,
                 kind: AggKind::Avg,
                 args: vec![empty],
+                order_by: Vec::new(),
                 ty: LogicalType::Double,
             },
             Some(&mut context),

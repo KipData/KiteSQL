@@ -328,6 +328,7 @@ pub fn binary_create(
             }
             _ => Err(DatabaseError::UnsupportedBinaryOperator(ty.clone(), op)),
         },
+        LogicalType::Any => Err(DatabaseError::UnsupportedBinaryOperator(ty.clone(), op)),
     }
 }
 

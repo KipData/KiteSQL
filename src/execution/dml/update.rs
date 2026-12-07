@@ -23,7 +23,7 @@ use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::index::Index;
-use crate::types::tuple::Tuple;
+use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
 use std::mem;
 
@@ -99,6 +99,13 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                     return Err(DatabaseError::not_null_column(column.name().to_string()));
                 }
                 values.push(value.into_owned());
+            }
+            // A joined update reads joined columns after the target row; only the row is written.
+            if tuple.len() > table.columns.len() {
+                let TupleImpl::Tuple(row) = &mut tuple else {
+                    unreachable!("joined UPDATE input is flattened by its projection");
+                };
+                row.values.truncate(table.columns.len());
             }
 
             for (index_meta, exprs) in table.index_exprs.iter() {

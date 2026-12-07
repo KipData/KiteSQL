@@ -58,6 +58,23 @@ SELECT NOT(1::boolean)
 false
 
 query B
+SELECT NOT NULL
+----
+NULL
+
+statement error
+SELECT NOT 42
+
+statement error
+SELECT NOT 'test'
+
+statement error
+SELECT NOT 1.5
+
+statement error
+SELECT NOT (1 + 1)
+
+query B
 SELECT TRUE
 ----
 true

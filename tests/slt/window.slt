@@ -25,6 +25,17 @@ order by id
 4 1 1 1 5 5
 5 2 2 2 5 5
 
+query IT
+select id, group_concat(v separator '-') over (partition by k order by id)
+from window_test
+order by id
+----
+1 10
+2 10-10
+3 10-10-20
+4 5
+5 5
+
 query III
 select id,
        row_number() over (partition by k order by v, id),

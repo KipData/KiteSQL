@@ -18,8 +18,8 @@ use crate::ast;
 use crate::errors::DatabaseError;
 use crate::expression::{BinaryOperator as BinaryOp, TrimWhereField, UnaryOperator as UnaryOp};
 use sqlite3_parser::ast::{
-    Distinctness, Expr, FunctionTail, LikeOperator, Literal, NullsOrder, Operator, Over, SortOrder,
-    SortedColumn, UnaryOperator,
+    Distinctness, Expr, FunctionCallOrder, FunctionTail, LikeOperator, Literal, NullsOrder,
+    Operator, Over, SortOrder, SortedColumn, UnaryOperator,
 };
 
 fn boxed(expr: &Expr<'_>) -> Result<Box<ast::Expr>, DatabaseError> {
@@ -141,15 +141,18 @@ pub(super) fn expr(expr: &Expr<'_>) -> Result<ast::Expr, DatabaseError> {
             order_by,
             filter_over,
         } => {
-            if order_by.is_some() {
-                return Err(unsupported(
-                    "ORDER BY in function arguments is not supported",
-                ));
-            }
+            let order_by = match order_by {
+                None => Vec::new(),
+                Some(FunctionCallOrder::SortList(columns)) => columns
+                    .iter()
+                    .map(self::order_by)
+                    .collect::<Result<_, _>>()?,
+            };
             function(
                 name.0,
                 args.unwrap_or_default(),
                 matches!(distinctness, Some(Distinctness::Distinct)),
+                order_by,
                 filter_over.as_ref(),
             )?
         }
@@ -157,6 +160,8 @@ pub(super) fn expr(expr: &Expr<'_>) -> Result<ast::Expr, DatabaseError> {
             name: ast::ObjectName(vec![ident(name.0)]),
             args: vec![ast::FunctionArg::Wildcard],
             distinct: false,
+            separator: None,
+            order_by: Vec::new(),
             over: over(filter_over.as_ref())?,
             span: ast::Span::empty(),
         }),
@@ -179,6 +184,8 @@ fn literal(literal: &Literal<'_>) -> Result<ast::Expr, DatabaseError> {
             name: ast::ObjectName(vec![ident(function)]),
             args: Vec::new(),
             distinct: false,
+            separator: None,
+            order_by: Vec::new(),
             over: None,
             span: ast::Span::empty(),
         })
@@ -264,9 +271,10 @@ pub(super) fn function(
     function_name: &str,
     args: &[Expr<'_>],
     distinct: bool,
+    order_by: Vec<ast::OrderByExpr>,
     tail: Option<&FunctionTail<'_>>,
 ) -> Result<ast::Expr, DatabaseError> {
-    let plain = !distinct && tail.is_none();
+    let plain = !distinct && order_by.is_empty() && tail.is_none();
     let trim_where = match function_name.to_ascii_lowercase().as_str() {
         "substr" | "substring" if plain && matches!(args.len(), 2 | 3) => {
             return Ok(ast::Expr::Substring {
@@ -295,6 +303,8 @@ pub(super) fn function(
             .map(|arg| expr(arg).map(ast::FunctionArg::Expr))
             .collect::<Result<_, _>>()?,
         distinct,
+        separator: None,
+        order_by,
         over: over(tail)?,
         span: ast::Span::empty(),
     }))

@@ -27,6 +27,7 @@ use crate::expression::function::table::{
 use crate::expression::function::FunctionRegistry;
 use crate::function::abs::Abs;
 use crate::function::char_length::CharLength;
+use crate::function::concat_ws::ConcatWs;
 #[cfg(feature = "time")]
 use crate::function::current_date::CurrentDate;
 #[cfg(feature = "time")]
@@ -486,6 +487,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
         }
         state.load_scalar_function(CharLength::new("char_length".to_lowercase()))?;
         state.load_scalar_function(CharLength::new("character_length".to_lowercase()))?;
+        state.load_scalar_function(ConcatWs::new())?;
         #[cfg(feature = "time")]
         state.load_scalar_function(CurrentDate::new())?;
         #[cfg(feature = "time")]

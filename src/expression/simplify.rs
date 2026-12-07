@@ -449,8 +449,9 @@ impl Simplify {
                     expr = *inner;
                     peeled = true;
                 }
-                // `-x op v` <=> `x flip(op) -v`. Negation is exact, but the
-                // binder casts unsigned operands to signed first, so skip them.
+                // `-x op v` <=> `x flip(op) -v`. Negation is exact. `bind_unary_op_expr`
+                // casts unsigned operands to a wider signed type, so bound SQL meets a
+                // TypeCast here and stops below; this check guards hand-built expressions.
                 ScalarExpression::Unary {
                     op: UnaryOperator::Minus,
                     expr: inner,

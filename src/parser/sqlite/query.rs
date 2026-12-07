@@ -214,7 +214,13 @@ fn table(table: &SelectTable<'_>) -> Result<ast::TableFactor, DatabaseError> {
             }),
         },
         SelectTable::TableCall(name, args, alias) => ast::TableFactor::TableFunction {
-            expr: function(name.name.0, args.unwrap_or_default(), false, None)?,
+            expr: function(
+                name.name.0,
+                args.unwrap_or_default(),
+                false,
+                Vec::new(),
+                None,
+            )?,
             alias: table_alias(alias.as_ref()),
         },
         SelectTable::Select(subquery, alias) => ast::TableFactor::Derived {

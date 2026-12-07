@@ -133,6 +133,8 @@ pub struct Function {
     pub name: ObjectName,
     pub args: Vec<FunctionArg>,
     pub distinct: bool,
+    pub separator: Option<Box<Expr>>,
+    pub order_by: Vec<OrderByExpr>,
     pub over: Option<WindowSpec>,
     pub span: Span,
 }

@@ -236,6 +236,38 @@ XY xy
 statement ok
 drop table t_resolve;
 
+# `concat_ws(sep, value, ...)` joins the non-NULL values of any type.
+statement ok
+create table t_concat_ws (id int primary key, s varchar(10), n int, d double, b boolean);
+
+statement ok
+insert into t_concat_ws values (1, 'kite', 3, 2.5, true), (2, null, null, null, null);
+
+query TTT
+select concat_ws('-', s, n, d, b), concat_ws(', ', s), concat_ws('', 'a', 'b', 'c') from t_concat_ws where id = 1;
+----
+kite-3-2.5-true kite abc
+
+# Every value NULL gives an empty string.
+query II
+select char_length(concat_ws('-', s, n, d, b)), char_length(concat_ws(', ', s)) from t_concat_ws where id = 2;
+----
+0 0
+
+query TT
+select concat_ws(null, 'a'), concat_ws(',', null, 'x', null, 'y') from t_concat_ws where id = 1;
+----
+NULL x,y
+
+statement error
+select concat_ws(',');
+
+statement error
+select concat_ws();
+
+statement ok
+drop table t_concat_ws;
+
 # A table function can only be the outermost expression of a FROM source. Anywhere else, e.g. as
 # an argument of another call or an operand, it has no scalar type and must be rejected.
 
@@ -271,3 +303,71 @@ query I
 select count(*) from table(numbers(5))
 ----
 5
+
+# Negating an unsigned value yields the signed type of the same width.
+statement ok
+create table unsigned_negation(id int primary key, u int unsigned)
+
+statement ok
+insert into unsigned_negation values (1, 7), (2, null)
+
+query IIII
+select -u, -(-u), cast(-u as bigint), -u + 1 from unsigned_negation order by id
+----
+-7 7 -7 -6
+NULL NULL NULL NULL
+
+query T
+select -u || 'a' from unsigned_negation where id = 1
+----
+-7a
+
+query I
+select id from unsigned_negation where -u = -7
+----
+1
+
+query I
+select -cast(7 as int unsigned)
+----
+-7
+
+statement ok
+drop table unsigned_negation
+
+# Negating an unsigned value widens it, so values above the same-width signed max still fit.
+statement ok
+create table unsigned_negation_widths(id int primary key, uti tinyint unsigned, us smallint unsigned, u int unsigned, ub bigint unsigned)
+
+statement ok
+insert into unsigned_negation_widths values (1, 7, 7, 7, 7), (2, 255, 65535, 4294967295, 9223372036854775807), (3, null, null, null, null)
+
+query IIII
+select -uti, -us, -u, -ub from unsigned_negation_widths order by id
+----
+-7 -7 -7 -7
+-255 -65535 -4294967295 -9223372036854775807
+NULL NULL NULL NULL
+
+query IIII
+select -(-uti), -(-us), -(-u), -(-ub) from unsigned_negation_widths where id = 2
+----
+255 65535 4294967295 9223372036854775807
+
+query I
+select id from unsigned_negation_widths where -u < 0 order by id
+----
+1
+2
+
+query I
+select -cast(2147483648 as int unsigned)
+----
+-2147483648
+
+# BIGINT is the widest signed integer, so UBIGINT values above its max cannot be negated.
+statement error
+select -cast(9223372036854775808 as bigint unsigned)
+
+statement ok
+drop table unsigned_negation_widths

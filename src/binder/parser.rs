@@ -353,6 +353,8 @@ struct BindStatementComplete {
 
 struct UpdateExprTargetRemapper<'a> {
     target_schema: &'a [ColumnRef],
+    /// The joined (non-target) columns read so far, with their positions in the join output.
+    joined_columns: &'a mut Vec<(ColumnRef, usize)>,
 }
 
 impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for UpdateExprTargetRemapper<'_> {
@@ -362,17 +364,27 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for UpdateExprTargetRemapper<'_> {
         position: &mut usize,
         arena: &mut A,
     ) -> Result<(), DatabaseError> {
-        let Some(target_position) = self
+        if let Some(target_position) = self
             .target_schema
             .iter()
             .copied()
             .position(|target_column| arena.same_column(target_column, *column))
-        else {
-            return Err(DatabaseError::UnsupportedStmt(
-                "joined UPDATE SET expressions can only reference target table columns".to_string(),
-            ));
+        {
+            *position = target_position;
+            return Ok(());
+        }
+        let index = match self
+            .joined_columns
+            .iter()
+            .position(|(joined, _)| arena.same_column(*joined, *column))
+        {
+            Some(index) => index,
+            None => {
+                self.joined_columns.push((*column, *position));
+                self.joined_columns.len() - 1
+            }
         };
-        *position = target_position;
+        *position = self.target_schema.len() + index;
         Ok(())
     }
 }
@@ -1020,6 +1032,7 @@ where
                 plan = self.binder.bind_where(plan, predicate, self.arena)?;
             }
             let mut value_exprs = Vec::with_capacity(update.assignments.len());
+            let mut joined_columns = Vec::new();
 
             if update.assignments.is_empty() {
                 return Err(DatabaseError::ColumnsEmpty);
@@ -1065,6 +1078,7 @@ where
                     if is_joined_update {
                         UpdateExprTargetRemapper {
                             target_schema: &target_schema,
+                            joined_columns: &mut joined_columns,
                         }
                         .visit(&mut expr, arena)?;
                     }
@@ -1107,11 +1121,11 @@ where
                     .iter()
                     .copied()
                     .enumerate()
-                    .map(|(index, column)| {
-                        self.arena.alloc_expression(ScalarExpression::column_expr(
-                            column,
-                            target_offset + index,
-                        ))
+                    .map(|(index, column)| (column, target_offset + index))
+                    .chain(joined_columns)
+                    .map(|(column, position)| {
+                        self.arena
+                            .alloc_expression(ScalarExpression::column_expr(column, position))
                     });
                 plan = LogicalPlan::new(
                     Operator::Project(ProjectOperator::new(exprs)),
@@ -1332,10 +1346,11 @@ where
                             arena.alloc_expression(expr)
                         }
                     };
+                    let asc = asc.is_none_or(|asc| asc);
                     SortField::new(
                         expr,
-                        asc.is_none_or(|asc| asc),
-                        nulls_first.unwrap_or(false),
+                        asc,
+                        nulls_first.unwrap_or_else(|| binder.context.dialect.nulls_first(asc)),
                     )
                 })
             },
@@ -2042,7 +2057,47 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             }
         }
         let function_name = func.name.to_string().to_lowercase();
-
+        let is_group_concat = function_name == AggKind::GroupConcat.name();
+        if let Some(separator) = &func.separator {
+            if !is_group_concat {
+                return Err(attach_span_if_absent(
+                    DatabaseError::UnsupportedStmt(format!(
+                        "`{function_name}` does not take a separator"
+                    )),
+                    func_span,
+                ));
+            }
+            // `SEPARATOR` stands for the second argument, so it cannot come with one.
+            if func.args.len() != 1 {
+                return Err(attach_span_if_absent(
+                    DatabaseError::MisMatch(
+                        "number of group_concat() parameters with SEPARATOR",
+                        "1",
+                    ),
+                    func_span,
+                ));
+            }
+            let separator = self.bind_expr(separator, arena)?;
+            args.push(arena.alloc_expression(separator));
+        } else if is_group_concat && func.distinct && func.args.len() > 1 {
+            // As in SQLite; only the `SEPARATOR` clause can set a DISTINCT call's separator.
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(
+                    "DISTINCT aggregates must have exactly one argument".to_string(),
+                ),
+                func_span,
+            ));
+        }
+        let agg_kind = AggKind::from_name(&function_name);
+        if !func.order_by.is_empty() && (agg_kind.is_none() || func.over.is_some()) {
+            // As in SQLite, only a plain aggregate call reads its input in an order.
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(format!(
+                    "ORDER BY may not be used with non-aggregate {function_name}()"
+                )),
+                func_span,
+            ));
+        }
         if let Some(over) = &func.over {
             let Some(kind) = WindowFunctionKind::from_name(&function_name) else {
                 return Err(attach_span_if_absent(
@@ -2057,8 +2112,8 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 .map_err(|err| attach_span_if_absent(err, func_span));
         }
 
-        let result = if let Some(kind) = AggKind::from_name(&function_name) {
-            self.bind_aggregate_function(kind, args, func.distinct, arena)
+        let result = if let Some(kind) = agg_kind {
+            self.bind_aggregate_function(kind, args, func.distinct, &func.order_by, arena)
         } else {
             self.table_function_source = table_function_source;
             self.bind_function_call(function_name, args, arena)
@@ -2101,10 +2156,13 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             .iter()
             .map(|order_by| {
                 let expr = self.bind_expr(&order_by.expr, arena)?;
+                let asc = order_by.asc.unwrap_or(true);
                 Ok(SortField::new(
                     arena.alloc_expression(expr),
-                    order_by.asc.unwrap_or(true),
-                    order_by.nulls_first.unwrap_or(false),
+                    asc,
+                    order_by
+                        .nulls_first
+                        .unwrap_or_else(|| self.context.dialect.nulls_first(asc)),
                 ))
             })
             .collect::<Result<Vec<_>, DatabaseError>>()?;
@@ -2286,10 +2344,13 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 Some(orderbys),
                 |binder, orderby, arena| {
                     let expr = binder.bind_expr(&orderby.expr, arena)?;
+                    let asc = orderby.asc.is_none_or(|asc| asc);
                     Ok(SortField::new(
                         arena.alloc_expression(expr),
-                        orderby.asc.is_none_or(|asc| asc),
-                        orderby.nulls_first.unwrap_or(false),
+                        asc,
+                        orderby
+                            .nulls_first
+                            .unwrap_or_else(|| binder.context.dialect.nulls_first(asc)),
                     ))
                 },
                 arena,

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
-use crate::execution::dql::aggregate::Accumulator;
+use crate::execution::dql::aggregate::{Accumulator, AggArgs};
 use crate::execution::hash::FxHashSet;
 use crate::expression::BinaryOperator;
 use crate::types::evaluator::{binary_create, BinaryEvaluatorRef};
@@ -80,7 +80,9 @@ impl SumAccumulator {
 }
 
 impl Accumulator for SumAccumulator {
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError> {
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
+        let value = args.value()?;
+        let value = value.as_ref();
         if !value.is_null() {
             let value = text_as_number(value);
             if self.result.is_null() {
@@ -123,11 +125,13 @@ impl DistinctSumAccumulator {
 }
 
 impl Accumulator for DistinctSumAccumulator {
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError> {
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
+        let value = args.value()?;
+        let value = value.as_ref();
         if !self.distinct_values.contains(value) {
             // SAFETY: an executor resets its accumulators before it runs again.
             self.distinct_values.insert(unsafe { value.clone_in_txn() });
-            self.inner.update_value(value)?;
+            self.inner.update_value(&AggArgs::from_value(value))?;
         }
 
         Ok(())
@@ -173,7 +177,7 @@ mod tests {
     fn sum_results() -> Result<(), DatabaseError> {
         let mut accumulator = SumAccumulator::new(Cow::Borrowed(&LogicalType::Integer))?;
         for value in [DataValue::Null, 2.into(), 3.into()] {
-            accumulator.update_value(&value)?;
+            accumulator.update_value(&AggArgs::from_value(&value))?;
         }
         assert_eq!(accumulator.result(), &DataValue::Int32(5));
         assert_eq!(accumulator.take_result(), DataValue::Int32(5));
@@ -184,7 +188,7 @@ mod tests {
     fn distinct_sum_results() -> Result<(), DatabaseError> {
         let mut accumulator = DistinctSumAccumulator::new(&LogicalType::Integer)?;
         for value in [DataValue::Null, 2.into(), 2.into(), 3.into()] {
-            accumulator.update_value(&value)?;
+            accumulator.update_value(&AggArgs::from_value(&value))?;
         }
         assert_eq!(accumulator.result(), &DataValue::Int32(5));
         assert_eq!(accumulator.take_result(), DataValue::Int32(5));

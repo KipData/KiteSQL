@@ -74,6 +74,9 @@ pub enum LogicalType {
     Decimal(Option<u8>, Option<u8>),
     Tuple(Vec<LogicalType>),
     Varbinary(Option<u32>),
+    /// Only valid as a function parameter type: accepts an argument of any type,
+    /// which is passed to the function without a cast.
+    Any,
 }
 
 impl LogicalType {
@@ -170,7 +173,7 @@ impl LogicalType {
             LogicalType::DateTime => Some(8),
             LogicalType::Time(_) => Some(4),
             LogicalType::TimeStamp(_, _) => Some(8),
-            LogicalType::Tuple(_) => unreachable!(),
+            LogicalType::Tuple(_) | LogicalType::Any => unreachable!(),
         }
     }
 
@@ -245,6 +248,16 @@ impl LogicalType {
                 | LogicalType::UInteger
                 | LogicalType::UBigint
         )
+    }
+
+    /// Widens an unsigned type to a signed type for negation.
+    pub fn unsigned_negation_type(&self) -> Option<LogicalType> {
+        match self {
+            LogicalType::UTinyint => Some(LogicalType::Smallint),
+            LogicalType::USmallint => Some(LogicalType::Integer),
+            LogicalType::UInteger | LogicalType::UBigint => Some(LogicalType::Bigint),
+            _ => None,
+        }
     }
 
     pub fn is_floating_point_numeric(&self) -> bool {
@@ -406,7 +419,8 @@ impl LogicalType {
             | LogicalType::Varbinary(None)
             | LogicalType::Time(None)
             | LogicalType::TimeStamp(None, _)
-            | LogicalType::Decimal(None, None) => Some(Cow::Borrowed(self)),
+            | LogicalType::Decimal(None, None)
+            | LogicalType::Any => Some(Cow::Borrowed(self)),
             LogicalType::Char(..) => None,
             LogicalType::Varchar(..) => {
                 owned(LogicalType::Varchar(None, CharLengthUnits::Characters))
@@ -510,7 +524,7 @@ impl LogicalType {
             LogicalType::Time(..) => {
                 matches!(to, LogicalType::Varchar(..) | LogicalType::Char(..))
             }
-            LogicalType::Decimal(_, _) | LogicalType::Tuple(_) => false,
+            LogicalType::Decimal(_, _) | LogicalType::Tuple(_) | LogicalType::Any => false,
         }
     }
 }
@@ -554,6 +568,7 @@ impl std::fmt::Display for LogicalType {
                 }
                 write!(f, ")")?
             }
+            LogicalType::Any => write!(f, "Any")?,
         }
 
         Ok(())

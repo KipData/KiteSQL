@@ -17,6 +17,7 @@ mod count;
 mod group_concat;
 pub mod hash_agg;
 mod min_max;
+mod ordered;
 pub mod simple_agg;
 pub mod stream_agg;
 pub mod stream_distinct;
@@ -28,23 +29,62 @@ use crate::execution::dql::aggregate::avg::AvgAccumulator;
 use crate::execution::dql::aggregate::count::{CountAccumulator, DistinctCountAccumulator};
 use crate::execution::dql::aggregate::group_concat::GroupConcatAccumulator;
 use crate::execution::dql::aggregate::min_max::MinMaxAccumulator;
+use crate::execution::dql::aggregate::ordered::OrderedAccumulator;
 use crate::execution::dql::aggregate::sum::{DistinctSumAccumulator, SumAccumulator};
 use crate::execution::dql::aggregate::total::TotalAccumulator;
-use crate::expression::agg::AggKind;
+use crate::expression::agg::{AggKind, AggOrder};
 use crate::expression::ScalarExpression;
 use crate::maybe_async::MaybeSend;
 use crate::planner::ExprRef;
 use crate::planner::MetaArena;
-use crate::types::tuple::{Tuple, TupleLike};
+use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::value::DataValue;
 use std::borrow::Cow;
+use std::slice;
+
+pub enum AggArgs<'a> {
+    /// The aggregate's argument expressions over the input row.
+    Row {
+        exprs: &'a [ExprRef],
+        row: &'a TupleImpl,
+        arena: &'a (dyn MetaArena + 'a),
+    },
+    Values(&'a [DataValue]),
+}
+
+impl<'a> AggArgs<'a> {
+    pub fn from_value(value: &'a DataValue) -> Self {
+        Self::Values(slice::from_ref(value))
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            AggArgs::Row { exprs, .. } => exprs.len(),
+            AggArgs::Values(values) => values.len(),
+        }
+    }
+
+    pub fn get(&self, index: usize) -> Result<Cow<'a, DataValue>, DatabaseError> {
+        match self {
+            AggArgs::Row { exprs, row, arena } => {
+                arena.expression(exprs[index]).eval(*arena, Some(*row))
+            }
+            AggArgs::Values(values) => Ok(Cow::Borrowed(&values[index])),
+        }
+    }
+
+    /// The value the aggregate folds, its first argument.
+    pub fn value(&self) -> Result<Cow<'a, DataValue>, DatabaseError> {
+        self.get(0)
+    }
+}
 
 /// Tips: Idea for sqlrs
 /// An accumulator represents a stateful object that lives throughout the evaluation of multiple
 /// rows and generically accumulates values.
 pub trait Accumulator: MaybeSend {
-    /// updates the accumulator's state from a vector of arrays.
-    fn update_value(&mut self, value: &DataValue) -> Result<(), DatabaseError>;
+    /// updates the accumulator's state from the arguments of one input row.
+    fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError>;
 
     /// evaluates its result based on its current state.
     fn evaluate(&mut self) -> Result<(), DatabaseError> {
@@ -58,12 +98,16 @@ pub trait Accumulator: MaybeSend {
     fn reset(&mut self);
 }
 
-pub(crate) fn create_accumulator(
+pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
     kind: AggKind,
     ty: &crate::types::LogicalType,
     distinct: bool,
+    args: &[ExprRef],
+    order_by: &[AggOrder],
+    arena: &A,
 ) -> Result<Box<dyn Accumulator>, DatabaseError> {
-    Ok(match (kind, distinct) {
+    let args = &args[..args.len() - order_by.len()];
+    let accumulator: Box<dyn Accumulator> = match (kind, distinct) {
         (AggKind::Count, false) => Box::new(CountAccumulator::new()),
         (AggKind::Count, true) => Box::new(DistinctCountAccumulator::new()),
         (AggKind::Sum, false) => Box::new(SumAccumulator::new(Cow::Borrowed(ty))?),
@@ -72,7 +116,25 @@ pub(crate) fn create_accumulator(
         (AggKind::Max, _) => Box::new(MinMaxAccumulator::new(true)),
         (AggKind::Avg, distinct) => Box::new(AvgAccumulator::new(distinct, ty)),
         (AggKind::Total, distinct) => Box::new(TotalAccumulator::new(distinct)),
-        (AggKind::GroupConcat, distinct) => Box::new(GroupConcatAccumulator::new(distinct)),
+        (AggKind::GroupConcat, distinct) => {
+            let separator = match args.get(1).map(|arg| arena.expression(*arg)) {
+                None => ",".to_string(),
+                // A NULL separator joins the values with nothing between them, as in SQLite.
+                Some(ScalarExpression::Constant(DataValue::Null)) => String::new(),
+                Some(ScalarExpression::Constant(separator)) => separator.to_string(),
+                Some(_) => {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "the group_concat() separator must be a constant".to_string(),
+                    ))
+                }
+            };
+            Box::new(GroupConcatAccumulator::new(distinct, separator))
+        }
+    };
+    Ok(if order_by.is_empty() {
+        accumulator
+    } else {
+        Box::new(OrderedAccumulator::new(accumulator, order_by.to_vec()))
     })
 }
 
@@ -84,12 +146,18 @@ pub(crate) fn push_accumulators(
 ) -> Result<(), DatabaseError> {
     for expr in exprs {
         let ScalarExpression::AggCall {
-            kind, ty, distinct, ..
+            kind,
+            ty,
+            distinct,
+            args,
+            order_by,
         } = arena.expression(*expr)
         else {
             unreachable!("push_accumulators called with non-aggregate expression {expr}")
         };
-        accs.push(create_accumulator(*kind, ty, *distinct)?);
+        accs.push(create_accumulator(
+            *kind, ty, *distinct, args, order_by, arena,
+        )?);
     }
     Ok(())
 }
@@ -108,33 +176,30 @@ pub(crate) fn prepare_accumulators(
     Ok(())
 }
 
-pub(crate) fn update_accumulators<T: TupleLike + ?Sized>(
+pub(crate) fn update_accumulators(
     accs: &mut [Box<dyn Accumulator>],
     agg_calls: &[ExprRef],
-    tuple: &T,
+    row: &TupleImpl,
     arena: &(dyn MetaArena + '_),
 ) -> Result<(), DatabaseError> {
     for (acc, expr) in accs.iter_mut().zip(agg_calls.iter()) {
-        let value = aggregate_arg(*expr, tuple, arena)?;
-        acc.update_value(&value)?;
+        acc.update_value(&AggArgs::Row {
+            exprs: aggregate_args(*expr, arena),
+            row,
+            arena,
+        })?;
     }
     Ok(())
 }
 
-pub(crate) fn aggregate_arg<'a, T: TupleLike + ?Sized>(
+pub(crate) fn aggregate_args<'a>(
     agg_call: ExprRef,
-    tuple: &'a T,
     arena: &'a (dyn MetaArena + '_),
-) -> Result<Cow<'a, DataValue>, DatabaseError> {
+) -> &'a [ExprRef] {
     let ScalarExpression::AggCall { args, .. } = arena.expression(agg_call) else {
         unreachable!()
     };
-    if args.len() > 1 {
-        return Err(DatabaseError::UnsupportedStmt(
-            "currently aggregate functions only support a single Column as a parameter".to_string(),
-        ));
-    }
-    arena.expression(args[0]).eval(arena, Some(tuple))
+    args
 }
 
 pub(crate) fn write_aggregate_output(

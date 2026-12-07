@@ -71,6 +71,18 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
         false
     }
 
+    /// Whether NULLs sort first for an `ORDER BY` key written without `NULLS FIRST` or
+    /// `NULLS LAST`; `asc` is the key's direction.
+    ///
+    /// Called by the binder for query, set operation and window `ORDER BY` keys. MySQL and
+    /// SQLite sort NULLs first ascending and last descending (`asc`); PostgreSQL does the
+    /// reverse (`!asc`).
+    ///
+    /// The default implementation returns `false`, so NULLs sort last in both directions.
+    fn nulls_first(&self, _asc: bool) -> bool {
+        false
+    }
+
     /// Returns the result type of the arithmetic `left op right` (`+`, `-`, `*`, `/` or `%`).
     ///
     /// Called by the binder with the operand types. Return `None` to keep the built-in type.
@@ -247,6 +259,10 @@ impl SqlDialect for DynDialect {
 
     fn begin_commits_active_transaction(&self) -> bool {
         self.current().begin_commits_active_transaction()
+    }
+
+    fn nulls_first(&self, asc: bool) -> bool {
+        self.current().nulls_first(asc)
     }
 
     fn arithmetic_return_type(
@@ -438,6 +454,79 @@ mod tests {
     }
 
     #[derive(Debug)]
+    struct NullOrderDialect;
+
+    impl SqlDialect for NullOrderDialect {
+        fn name(&self) -> &str {
+            "test_null_order"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn nulls_first(&self, asc: bool) -> bool {
+            asc
+        }
+    }
+
+    #[test]
+    async fn nulls_first_sets_the_default_null_order() -> Result<(), DatabaseError> {
+        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        let mut custom = DataBaseBuilder::path(".")
+            .dialect(NullOrderDialect)
+            .build_in_memory()
+            .await?;
+        let ddl = "create table t (id int primary key, n int)";
+        generic.ddl(ddl).await?;
+        custom.ddl(ddl).await?;
+        let sql = "insert into t values (1, 2), (2, null), (3, 1)";
+        generic.run(sql).await?.done().await?;
+        custom.run(sql).await?.done().await?;
+        let ids = |rows: Vec<Vec<DataValue>>| -> Vec<String> {
+            rows.iter().map(|row| row[0].to_string()).collect()
+        };
+        for (sql, expected_generic, expected_custom) in [
+            (
+                "select id from t order by n",
+                ["3", "1", "2"],
+                ["2", "3", "1"],
+            ),
+            (
+                "select id from t order by n desc",
+                ["1", "3", "2"],
+                ["1", "3", "2"],
+            ),
+            // An explicit NULLS FIRST or LAST is kept.
+            (
+                "select id from t order by n nulls last",
+                ["3", "1", "2"],
+                ["3", "1", "2"],
+            ),
+            (
+                "select id from t order by n desc nulls first",
+                ["2", "1", "3"],
+                ["2", "1", "3"],
+            ),
+            (
+                "select n from t union all select null as n order by n limit 3",
+                ["1", "2", "NULL"],
+                ["NULL", "NULL", "1"],
+            ),
+            (
+                "select id, row_number() over (order by n) from t order by 2",
+                ["3", "1", "2"],
+                ["2", "3", "1"],
+            ),
+        ] {
+            assert_eq!(ids(query(&generic, sql).await?), expected_generic, "{sql}");
+            assert_eq!(ids(query(&custom, sql).await?), expected_custom, "{sql}");
+        }
+
+        Ok(())
+    }
+
+    #[derive(Debug)]
     struct ExactArithmeticDialect;
 
     impl SqlDialect for ExactArithmeticDialect {
@@ -547,6 +636,21 @@ mod tests {
             "select v, count(*) from t group by v having count(*) > 0 order by 1",
             "",
         ),
+        ("select concat_ws('-', id, v, n) from t order by id", ""),
+        (
+            "select group_concat(v, ';'), group_concat(n, null), group_concat(distinct n) from t",
+            "select group_concat(v separator ';'), group_concat(n separator null), \
+             group_concat(distinct n) from t",
+        ),
+        (
+            "select id, group_concat(v, '-') over (order by id) from t order by id",
+            "select id, group_concat(v separator '-') over (order by id) from t order by id",
+        ),
+        (
+            "select group_concat(v order by n desc), group_concat(v, ';' order by id desc) from t",
+            "select group_concat(v order by n desc), group_concat(v order by id desc separator ';') \
+             from t",
+        ),
         (
             "select substr(v, 1, 1), trim(v, 'a'), ltrim('  x') from t order by id",
             "select substring(v from 1 for 1), trim('a' from v), trim(leading ' ' from '  x') \
@@ -614,6 +718,11 @@ mod tests {
             "create table typeless (x)",
             "select 1 collate nocase",
             "pragma foo",
+            // As in SQLite, DISTINCT allows no separator.
+            "select group_concat(distinct v, ';') from t",
+            "select group_concat(v, ';', 'x') from t",
+            "select abs(n order by id) from t",
+            "select group_concat(v order by id) over () from t",
         ] {
             assert!(sqlite.run(sql).await.is_err(), "{sql}");
         }

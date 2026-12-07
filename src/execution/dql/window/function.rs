@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::errors::DatabaseError;
-use crate::execution::dql::aggregate::{create_accumulator, Accumulator};
+use crate::execution::dql::aggregate::{create_accumulator, Accumulator, AggArgs};
 use crate::expression::agg::AggKind;
 use crate::expression::window::WindowFunctionKind;
 use crate::maybe_async::MaybeSend;
@@ -88,13 +88,13 @@ impl WindowFunction for Rank {
 struct Aggregate {
     kind: AggKind,
     ty: LogicalType,
-    arg: ExprRef,
+    args: Vec<ExprRef>,
     accumulator: Option<Box<dyn Accumulator>>,
 }
 
 impl WindowFunction for Aggregate {
     fn reset(&mut self) -> Result<(), DatabaseError> {
-        self.accumulator = Some(create_accumulator(self.kind, &self.ty, false)?);
+        self.accumulator = None;
         Ok(())
     }
 
@@ -107,12 +107,23 @@ impl WindowFunction for Aggregate {
         output_position: usize,
         arena: &(dyn MetaArena + '_),
     ) -> Result<(), DatabaseError> {
-        let Some(accumulator) = self.accumulator.as_mut() else {
-            unreachable!()
+        let accumulator = match &mut self.accumulator {
+            Some(accumulator) => accumulator,
+            accumulator => accumulator.insert(create_accumulator(
+                self.kind,
+                &self.ty,
+                false,
+                &self.args,
+                &[],
+                arena,
+            )?),
         };
         for (_, row) in &rows[peer.clone()] {
-            accumulator
-                .update_value(arena.expression(self.arg).eval(arena, Some(row))?.as_ref())?;
+            accumulator.update_value(&AggArgs::Row {
+                exprs: &self.args,
+                row,
+                arena,
+            })?;
         }
         accumulator.evaluate()?;
         let result = accumulator.result();
@@ -134,13 +145,14 @@ pub(super) fn new(
         WindowFunctionKind::Rank => Box::new(Rank { dense: false }),
         WindowFunctionKind::DenseRank => Box::new(Rank { dense: true }),
         WindowFunctionKind::Aggregate(kind) => {
-            let Some(arg) = args.into_iter().next() else {
-                unreachable!()
-            };
+            assert!(
+                !args.is_empty(),
+                "a window aggregate takes its value as an argument"
+            );
             Box::new(Aggregate {
                 kind,
                 ty,
-                arg,
+                args,
                 accumulator: None,
             })
         }

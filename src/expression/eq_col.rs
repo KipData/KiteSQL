@@ -18,7 +18,7 @@ use crate::planner::PlanArena;
 
 use crate::catalog::ColumnRef;
 use crate::errors::DatabaseError;
-use crate::expression::agg::AggKind;
+use crate::expression::agg::{AggKind, AggOrder};
 use crate::expression::function::scala::ScalarFunction;
 use crate::expression::function::table::TableFunction;
 use crate::expression::visitor::{walk_expr, ExprVisitor};
@@ -231,6 +231,7 @@ impl<A: MetaArena + ?Sized> ExprVisitor<A> for EqIgnoreColRefPosVisitor<'_, A> {
         lhs_distinct: bool,
         lhs_kind: &AggKind,
         lhs_args: &[ExprRef],
+        lhs_order_by: &[AggOrder],
         lhs_ty: &LogicalType,
         _arena: &A,
     ) -> Result<(), DatabaseError> {
@@ -239,12 +240,14 @@ impl<A: MetaArena + ?Sized> ExprVisitor<A> for EqIgnoreColRefPosVisitor<'_, A> {
                 distinct: rhs_distinct,
                 kind: rhs_kind,
                 args: rhs_args,
+                order_by: rhs_order_by,
                 ty: rhs_ty,
             } => {
                 lhs_distinct == *rhs_distinct
                     && lhs_kind == rhs_kind
                     && lhs_ty == rhs_ty
                     && self.refs_equal(lhs_args, rhs_args)
+                    && lhs_order_by == rhs_order_by.as_slice()
             }
             _ => false,
         };
@@ -877,18 +880,21 @@ mod tests {
                 distinct: true,
                 kind: AggKind::Sum,
                 args: vec![lhs_child],
+                order_by: Vec::new(),
                 ty: LogicalType::Integer,
             },
             ScalarExpression::AggCall {
                 distinct: true,
                 kind: AggKind::Sum,
                 args: vec![rhs_child],
+                order_by: Vec::new(),
                 ty: LogicalType::Integer,
             },
             ScalarExpression::AggCall {
                 distinct: false,
                 kind: AggKind::Sum,
                 args: vec![rhs_child],
+                order_by: Vec::new(),
                 ty: LogicalType::Integer,
             },
         );

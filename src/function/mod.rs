@@ -14,6 +14,7 @@
 
 pub(crate) mod abs;
 pub(crate) mod char_length;
+pub(crate) mod concat_ws;
 #[cfg(feature = "time")]
 pub(crate) mod current_date;
 #[cfg(feature = "time")]

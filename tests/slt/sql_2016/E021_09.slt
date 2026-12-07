@@ -44,3 +44,23 @@ query T
 SELECT TRIM ( TRAILING 'foo' )
 ----
 foo
+
+query T
+SELECT TRIM ( NULL FROM 'foo' )
+----
+NULL
+
+query T
+SELECT TRIM ( BOTH NULL FROM 'foo' )
+----
+NULL
+
+query T
+SELECT TRIM ( LEADING NULL FROM 'foo' )
+----
+NULL
+
+query T
+SELECT TRIM ( 'x' FROM NULL )
+----
+NULL

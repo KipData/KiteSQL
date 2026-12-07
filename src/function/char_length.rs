@@ -36,6 +36,7 @@ impl CharLength {
             summary: FunctionSummary {
                 name: function_name.into(),
                 arg_types,
+                variadic: false,
             },
         })
     }
