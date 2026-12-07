@@ -322,15 +322,7 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
     ) -> Result<(), DatabaseError> {
         self.visit(expr, arena)?;
 
-        let ty = expr.return_type(arena);
-        if ty.is_unsigned_numeric() {
-            let target_ty = match ty.as_ref() {
-                LogicalType::UTinyint => LogicalType::Tinyint,
-                LogicalType::USmallint => LogicalType::Smallint,
-                LogicalType::UInteger => LogicalType::Integer,
-                LogicalType::UBigint => LogicalType::Bigint,
-                _ => unreachable!(),
-            };
+        if let Some(target_ty) = expr.return_type(arena).unsigned_negation_type() {
             *expr = (*expr).type_cast(Cow::Owned(target_ty), arena)?;
         }
         *evaluator = Some(unary_create(expr.return_type(arena), *op)?);

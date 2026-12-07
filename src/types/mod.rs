@@ -250,6 +250,16 @@ impl LogicalType {
         )
     }
 
+    /// Widens an unsigned type to a signed type for negation.
+    pub fn unsigned_negation_type(&self) -> Option<LogicalType> {
+        match self {
+            LogicalType::UTinyint => Some(LogicalType::Smallint),
+            LogicalType::USmallint => Some(LogicalType::Integer),
+            LogicalType::UInteger | LogicalType::UBigint => Some(LogicalType::Bigint),
+            _ => None,
+        }
+    }
+
     pub fn is_floating_point_numeric(&self) -> bool {
         matches!(self, LogicalType::Float | LogicalType::Double)
     }

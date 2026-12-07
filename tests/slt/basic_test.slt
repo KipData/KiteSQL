@@ -334,3 +334,40 @@ select -cast(7 as int unsigned)
 
 statement ok
 drop table unsigned_negation
+
+# Negating an unsigned value widens it, so values above the same-width signed max still fit.
+statement ok
+create table unsigned_negation_widths(id int primary key, uti tinyint unsigned, us smallint unsigned, u int unsigned, ub bigint unsigned)
+
+statement ok
+insert into unsigned_negation_widths values (1, 7, 7, 7, 7), (2, 255, 65535, 4294967295, 9223372036854775807), (3, null, null, null, null)
+
+query IIII
+select -uti, -us, -u, -ub from unsigned_negation_widths order by id
+----
+-7 -7 -7 -7
+-255 -65535 -4294967295 -9223372036854775807
+NULL NULL NULL NULL
+
+query IIII
+select -(-uti), -(-us), -(-u), -(-ub) from unsigned_negation_widths where id = 2
+----
+255 65535 4294967295 9223372036854775807
+
+query I
+select id from unsigned_negation_widths where -u < 0 order by id
+----
+1
+2
+
+query I
+select -cast(2147483648 as int unsigned)
+----
+-2147483648
+
+# BIGINT is the widest signed integer, so UBIGINT values above its max cannot be negated.
+statement error
+select -cast(9223372036854775808 as bigint unsigned)
+
+statement ok
+drop table unsigned_negation_widths

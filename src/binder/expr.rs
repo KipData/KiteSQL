@@ -569,16 +569,9 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
             LogicalType::Boolean
         } else {
             let ty = expr.return_type(arena).into_owned();
-            // Negate unsigned operands in the signed type of the same width, and declare that
-            // type, so parents (casts, comparisons) see the type the value actually has.
-            let signed_ty = match ty {
-                LogicalType::UTinyint => Some(LogicalType::Tinyint),
-                LogicalType::USmallint => Some(LogicalType::Smallint),
-                LogicalType::UInteger => Some(LogicalType::Integer),
-                LogicalType::UBigint => Some(LogicalType::Bigint),
-                _ => None,
-            };
-            match signed_ty {
+            // Negate unsigned operands in a wider signed type, and declare that type, so
+            // parents (casts, comparisons) see the type the value actually has.
+            match ty.unsigned_negation_type() {
                 Some(signed_ty) if op == expression::UnaryOperator::Minus => {
                     expr = expr.type_cast(Cow::Borrowed(&signed_ty), arena)?;
                     signed_ty
