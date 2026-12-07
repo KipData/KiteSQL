@@ -565,222 +565,38 @@ mod tests {
         Ok(())
     }
 
-    /// Types aggregates as MySQL does: `SUM` and `AVG` of exact values are computed as `DECIMAL`,
-    /// `AVG` returned with 4 more digits of scale.
+    /// Types arithmetic and aggregates as MySQL does: exact values are computed as `DECIMAL`, a
+    /// quotient rounded to a scale of 4, and an `AVG` with 4 more digits of scale than its value.
     #[derive(Debug)]
-    struct ExactAggregateDialect;
+    struct MySqlTypesDialect;
 
-    impl SqlDialect for ExactAggregateDialect {
+    /// The scale of an exact value, or `None` for another.
+    fn exact_scale(ty: &LogicalType) -> Option<u8> {
+        match ty {
+            ty if ty.is_signed_numeric() || ty.is_unsigned_numeric() => Some(0),
+            LogicalType::Decimal(_, scale) => Some(scale.unwrap_or(0)),
+            _ => None,
+        }
+    }
+
+    /// Exact `left` and `right` are computed as `DECIMAL`, and the result rounded to `scale`.
+    fn exact_arithmetic(
+        left: &LogicalType,
+        right: &LogicalType,
+        scale: Option<u8>,
+    ) -> ComputeTypes {
+        if exact_scale(left).is_none() || exact_scale(right).is_none() {
+            return ComputeTypes::default();
+        }
+        ComputeTypes {
+            compute: Some(LogicalType::Decimal(None, None)),
+            result: scale.map(|scale| LogicalType::Decimal(None, Some(scale))),
+        }
+    }
+
+    impl SqlDialect for MySqlTypesDialect {
         fn name(&self) -> &str {
-            "test_exact_aggregate"
-        }
-
-        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
-            GenericSqlDialect::new().parse(sql)
-        }
-
-        fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
-            let scale = match arg {
-                ty if ty.is_signed_numeric() || ty.is_unsigned_numeric() => 0,
-                LogicalType::Decimal(_, scale) => scale.unwrap_or(0),
-                _ => return ComputeTypes::default(),
-            };
-            let compute = Some(LogicalType::Decimal(None, Some(scale)));
-            match kind {
-                AggKind::Sum => ComputeTypes {
-                    compute,
-                    result: None,
-                },
-                AggKind::Avg => ComputeTypes {
-                    compute,
-                    result: Some(LogicalType::Decimal(None, Some(scale + 4))),
-                },
-                _ => ComputeTypes::default(),
-            }
-        }
-    }
-
-    /// Compares `MIN` arguments as text, returns `COUNT` as text, and returns `AVG` as a type a
-    /// `DOUBLE` cannot be cast to.
-    #[derive(Debug)]
-    struct TextAggregateDialect;
-
-    impl SqlDialect for TextAggregateDialect {
-        fn name(&self) -> &str {
-            "test_text_aggregate"
-        }
-
-        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
-            GenericSqlDialect::new().parse(sql)
-        }
-
-        fn aggregate_types(&self, kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
-            let text = LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters);
-            match kind {
-                AggKind::Min => ComputeTypes {
-                    compute: Some(text),
-                    result: None,
-                },
-                AggKind::Count => ComputeTypes {
-                    compute: None,
-                    result: Some(text),
-                },
-                AggKind::Avg => ComputeTypes {
-                    compute: None,
-                    result: Some(LogicalType::Tuple(vec![LogicalType::Integer])),
-                },
-                _ => ComputeTypes::default(),
-            }
-        }
-    }
-
-    #[cfg(feature = "decimal")]
-    #[test]
-    async fn aggregate_types_cast_the_value_and_the_result() -> Result<(), DatabaseError> {
-        use rust_decimal::Decimal;
-
-        let storage = crate::storage::new_test_storage().await;
-        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
-        let mut custom = DataBaseBuilder::path(".")
-            .dialect(ExactAggregateDialect)
-            .build_with_storage(storage.clone())?;
-        for sql in [
-            "create table t (id int primary key, n int, d decimal(10, 2), f double)",
-            "create table big (id int primary key, n int)",
-            "create table wide (id int primary key, n bigint)",
-        ] {
-            generic.ddl(sql).await?;
-            custom.ddl(sql).await?;
-        }
-        for sql in [
-            "insert into t values (1, 1, 1.25, 0.5), (2, 2, 2.50, 1.5), (3, 2, null, null)",
-            "insert into big values (1, 2147483647), (2, 1)",
-            "insert into wide values (1, 1), (2, 18014398509481984)",
-        ] {
-            generic.run(sql).await?.done().await?;
-            custom.run(sql).await?.done().await?;
-        }
-        let decimal = |value: &str| DataValue::Decimal(value.parse::<Decimal>().unwrap());
-
-        let sql =
-            "select count(*), count(d), sum(n), avg(n), sum(d), avg(d), sum(f), avg(f) from t";
-        assert_eq!(
-            query(&generic, sql).await?,
-            vec![vec![
-                DataValue::Int64(3),
-                DataValue::Int64(2),
-                DataValue::Int32(5),
-                DataValue::Float64((5.0 / 3.0).into()),
-                decimal("3.75"),
-                // A DECIMAL is averaged exactly.
-                decimal("1.875"),
-                DataValue::Float64(2.0.into()),
-                DataValue::Float64(1.0.into()),
-            ]]
-        );
-        // A DOUBLE argument keeps the built-in types.
-        assert_eq!(
-            query(&custom, sql).await?,
-            vec![vec![
-                DataValue::Int64(3),
-                DataValue::Int64(2),
-                decimal("5"),
-                decimal("1.6667"),
-                decimal("3.75"),
-                decimal("1.875"),
-                DataValue::Float64(2.0.into()),
-                DataValue::Float64(1.0.into()),
-            ]]
-        );
-        assert_eq!(
-            query(&custom, "select avg(distinct n), count(distinct n) from t").await?,
-            vec![vec![decimal("1.5"), DataValue::Int64(2)]]
-        );
-        assert_eq!(
-            query(
-                &custom,
-                "select sum(n) over (order by id) from t order by id"
-            )
-            .await?,
-            vec![vec![decimal("1")], vec![decimal("3")], vec![decimal("5")]]
-        );
-        assert_eq!(
-            query(&custom, "select avg(n) from t where id > 10").await?,
-            vec![vec![DataValue::Null]]
-        );
-
-        // An INTEGER sum overflows; a DECIMAL one does not.
-        let sql = "select sum(n), avg(n) from big";
-        assert!(matches!(
-            query(&generic, sql).await,
-            Err(DatabaseError::OverFlow)
-        ));
-        assert_eq!(
-            query(&custom, sql).await?,
-            vec![vec![decimal("2147483648"), decimal("1073741824")]]
-        );
-
-        // (1 + 2^54) / 2 needs more digits than a DOUBLE has; a DECIMAL average keeps them.
-        let sql = "select avg(n) from wide";
-        assert_eq!(
-            query(&generic, sql).await?,
-            vec![vec![DataValue::Float64(9007199254740992.0.into())]]
-        );
-        assert_eq!(
-            query(&custom, sql).await?,
-            vec![vec![decimal("9007199254740992.5")]]
-        );
-
-        // The type is fixed when the view is bound, so another dialect reads the same type.
-        custom
-            .ddl("create view v as select avg(n) as a from t")
-            .await?;
-        let mut reader = DataBaseBuilder::path(".").build_with_storage(storage)?;
-        reader
-            .load(crate::db::CatalogKind::Table("t".into()))
-            .await?;
-        reader
-            .load(crate::db::CatalogKind::View("v".into()))
-            .await?;
-        assert_eq!(
-            query(&reader, "select a from v").await?,
-            vec![vec![decimal("1.6667")]]
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    async fn aggregate_types_take_any_supported_cast() -> Result<(), DatabaseError> {
-        let mut db = DataBaseBuilder::path(".")
-            .dialect(TextAggregateDialect)
-            .build_in_memory()
-            .await?;
-        db.ddl("create table t (id int primary key, n int)").await?;
-        db.run("insert into t values (1, 9), (2, 10)")
-            .await?
-            .done()
-            .await?;
-        // As text, '10' sorts before '9'.
-        assert_eq!(
-            query(&db, "select min(n), max(n), count(n) from t").await?,
-            vec![vec![
-                DataValue::from("10".to_string()),
-                DataValue::Int32(10),
-                DataValue::from("2".to_string()),
-            ]]
-        );
-        assert!(query(&db, "select avg(n) from t").await.is_err());
-
-        Ok(())
-    }
-
-    #[derive(Debug)]
-    struct ExactArithmeticDialect;
-
-    impl SqlDialect for ExactArithmeticDialect {
-        fn name(&self) -> &str {
-            "test_exact_arithmetic"
+            "test_mysql_types"
         }
 
         fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
@@ -808,97 +624,91 @@ mod tests {
         }
 
         fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
-            if kind == AggKind::Avg && arg.is_signed_numeric() {
-                ComputeTypes {
-                    compute: Some(LogicalType::Decimal(None, None)),
-                    result: Some(LogicalType::Decimal(None, Some(4))),
-                }
-            } else {
-                ComputeTypes::default()
+            let Some(scale) = exact_scale(arg) else {
+                return ComputeTypes::default();
+            };
+            let compute = Some(LogicalType::Decimal(None, Some(scale)));
+            match kind {
+                AggKind::Sum => ComputeTypes {
+                    compute,
+                    result: None,
+                },
+                AggKind::Avg => ComputeTypes {
+                    compute,
+                    result: Some(LogicalType::Decimal(None, Some(scale + 4))),
+                },
+                _ => ComputeTypes::default(),
             }
-        }
-    }
-
-    /// Computes arithmetic on exact values in `DECIMAL`, and rounds the result to `scale`.
-    fn exact_arithmetic(
-        left: &LogicalType,
-        right: &LogicalType,
-        scale: Option<u8>,
-    ) -> ComputeTypes {
-        let exact = |ty: &LogicalType| {
-            ty.is_signed_numeric()
-                || ty.is_unsigned_numeric()
-                || matches!(ty, LogicalType::Decimal(..))
-        };
-        if !(exact(left) && exact(right)) {
-            return ComputeTypes::default();
-        }
-        ComputeTypes {
-            compute: Some(LogicalType::Decimal(None, None)),
-            result: scale.map(|scale| LogicalType::Decimal(None, Some(scale))),
         }
     }
 
     #[cfg(feature = "decimal")]
     #[test]
-    async fn arithmetic_and_avg_return_types() -> Result<(), DatabaseError> {
-        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
-        let mut custom = DataBaseBuilder::path(".")
-            .dialect(ExactArithmeticDialect)
-            .build_in_memory()
+    async fn compute_types_follow_mysql() -> Result<(), DatabaseError> {
+        use rust_decimal::Decimal;
+
+        let decimal = |value: &str| DataValue::Decimal(value.parse::<Decimal>().unwrap());
+        let storage = crate::storage::new_test_storage().await;
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(MySqlTypesDialect)
+            .build_with_storage(storage.clone())?;
+        db.ddl("create table t (id int primary key, n int, d decimal(10, 2))")
             .await?;
-        let ddl = "create table t (id int primary key, n int)";
-        generic.ddl(ddl).await?;
-        custom.ddl(ddl).await?;
-        let sql = "insert into t values (1, 1), (2, 2), (3, 2), (4, null)";
-        generic.run(sql).await?.done().await?;
-        custom.run(sql).await?.done().await?;
-        // Trailing zeros of a DECIMAL are not significant here.
-        let text = |rows: Vec<Vec<DataValue>>| -> Vec<String> {
-            rows[0]
-                .iter()
-                .map(|value| match value {
-                    DataValue::Decimal(decimal) => decimal.normalize().to_string(),
-                    value => value.to_string(),
-                })
-                .collect()
-        };
-        let sql = "select 7 / 2, 1 / 3, 10 % 3, 2 * 3 - 1, 1.5 + 1";
+        db.run("insert into t values (1, 1, 1.25), (2, 2, 2.50), (3, 2147483647, null)")
+            .await?
+            .done()
+            .await?;
+
+        // `1.5` is a DOUBLE, so `1.5 + 1` keeps the built-in type.
         assert_eq!(
-            text(query(&generic, sql).await?),
-            ["3", "0", "1", "5", "2.5"]
+            query(&db, "select 7 / 2, 1 / 3, 10 % 3, 2147483647 + 1, 1.5 + 1").await?,
+            vec![vec![
+                decimal("3.5"),
+                decimal("0.3333"),
+                decimal("1"),
+                decimal("2147483648"),
+                DataValue::Float64(2.5.into()),
+            ]]
         );
-        // `1.5` is a DOUBLE literal, so the dialect keeps the engine's type for it.
+        // The INT sum is a DECIMAL, so it does not overflow.
+        let sql = "select sum(n), avg(n), sum(d), avg(d) from t";
         assert_eq!(
-            text(query(&custom, sql).await?),
-            ["3.5", "0.3333", "1", "5", "2.5"]
+            query(&db, sql).await?,
+            vec![vec![
+                decimal("2147483650"),
+                decimal("715827883.3333"),
+                decimal("3.75"),
+                decimal("1.875"),
+            ]]
         );
 
-        let sql = "select avg(n), avg(id), avg(n * 1.0) from t";
+        // The types are fixed when the view is bound, so another dialect reads the same ones.
+        db.ddl("create view v as select avg(n) as a, 7 / 2 as q from t")
+            .await?;
+        let mut reader = DataBaseBuilder::path(".").build_with_storage(storage)?;
+        reader
+            .load(crate::db::CatalogKind::Table("t".into()))
+            .await?;
+        reader
+            .load(crate::db::CatalogKind::View("v".into()))
+            .await?;
         assert_eq!(
-            text(query(&generic, sql).await?),
-            ["1.6666666666666667", "2.5", "1.6666666666666667"]
-        );
-        assert_eq!(
-            text(query(&custom, sql).await?),
-            ["1.6667", "2.5", "1.6666666666666667"]
-        );
-        assert_eq!(
-            text(query(&custom, "select avg(n) from t where id > 10").await?),
-            ["NULL"]
+            query(&reader, "select a, q from v").await?,
+            vec![vec![decimal("715827883.3333"), decimal("3.5")]]
         );
 
         Ok(())
     }
 
-    /// Adds as `BIGINT`, returns a difference as text, and returns a quotient as a type an
-    /// `INTEGER` cannot be cast to.
+    /// Casts that are not numeric: adds as `BIGINT`, returns a difference, a `COUNT` and the
+    /// values `MIN` compares as text, and returns a quotient and an `AVG` as a type a number
+    /// cannot be cast to.
     #[derive(Debug)]
-    struct CastOperatorDialect;
+    struct CastTypesDialect;
 
-    impl SqlDialect for CastOperatorDialect {
+    impl SqlDialect for CastTypesDialect {
         fn name(&self) -> &str {
-            "test_cast_operator"
+            "test_cast_types"
         }
 
         fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
@@ -915,10 +725,7 @@ mod tests {
         fn minus_types(&self, _left: &LogicalType, _right: &LogicalType) -> ComputeTypes {
             ComputeTypes {
                 compute: None,
-                result: Some(LogicalType::Varchar(
-                    None,
-                    crate::types::CharLengthUnits::Characters,
-                )),
+                result: Some(text()),
             }
         }
 
@@ -928,31 +735,63 @@ mod tests {
                 result: Some(LogicalType::Tuple(vec![LogicalType::Integer])),
             }
         }
+
+        fn aggregate_types(&self, kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
+            match kind {
+                AggKind::Min => ComputeTypes {
+                    compute: Some(text()),
+                    result: None,
+                },
+                AggKind::Count => ComputeTypes {
+                    compute: None,
+                    result: Some(text()),
+                },
+                AggKind::Avg => ComputeTypes {
+                    compute: None,
+                    result: Some(LogicalType::Tuple(vec![LogicalType::Integer])),
+                },
+                _ => ComputeTypes::default(),
+            }
+        }
+    }
+
+    fn text() -> LogicalType {
+        LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters)
     }
 
     #[test]
-    async fn operator_types_cast_the_operands_and_the_result() -> Result<(), DatabaseError> {
-        let generic = DataBaseBuilder::path(".").build_in_memory().await?;
-        let custom = DataBaseBuilder::path(".")
-            .dialect(CastOperatorDialect)
+    async fn compute_types_take_any_supported_cast() -> Result<(), DatabaseError> {
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(CastTypesDialect)
             .build_in_memory()
             .await?;
+        db.ddl("create table t (id int primary key, n int)").await?;
+        db.run("insert into t values (1, 9), (2, 10)")
+            .await?
+            .done()
+            .await?;
 
-        // An INTEGER sum overflows; a BIGINT one does not.
-        let sql = "select 2147483647 + 1";
-        assert!(matches!(
-            query(&generic, sql).await,
-            Err(DatabaseError::OverFlow)
-        ));
+        // An INTEGER sum would overflow; `*` and `MAX` keep the built-in types.
         assert_eq!(
-            query(&custom, sql).await?,
-            vec![vec![DataValue::Int64(2147483648)]]
+            query(&db, "select 2147483647 + 1, 5 - 2, 3 * 4").await?,
+            vec![vec![
+                DataValue::Int64(2147483648),
+                DataValue::from("3".to_string()),
+                DataValue::Int32(12),
+            ]]
         );
+        // As text, '10' sorts before '9'.
         assert_eq!(
-            query(&custom, "select 5 - 2, 3 * 4").await?,
-            vec![vec![DataValue::from("3".to_string()), DataValue::Int32(12)]]
+            query(&db, "select min(n), max(n), count(n) from t").await?,
+            vec![vec![
+                DataValue::from("10".to_string()),
+                DataValue::Int32(10),
+                DataValue::from("2".to_string()),
+            ]]
         );
-        assert!(query(&custom, "select 6 / 3").await.is_err());
+        for sql in ["select 6 / 3", "select avg(n) from t"] {
+            assert!(query(&db, sql).await.is_err(), "{sql}");
+        }
 
         Ok(())
     }

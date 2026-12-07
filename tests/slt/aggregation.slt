@@ -296,3 +296,18 @@ select count(*), count(distinct '*'), count(distinct v) from avg_distinct_test;
 
 statement ok
 drop table avg_distinct_test;
+
+# AVG of DECIMAL values is divided exactly, as a DECIMAL; of integers, as a DOUBLE.
+statement ok
+create table avg_decimal_test (id int primary key, d decimal(10, 2), n int)
+
+statement ok
+insert into avg_decimal_test values (1, 1, 1), (2, 2, 2), (3, 2, 2)
+
+query TR
+select avg(d), avg(n) from avg_decimal_test
+----
+1.6666666666666666666666666667 1.6666666666666667
+
+statement ok
+drop table avg_decimal_test
