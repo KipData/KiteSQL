@@ -328,6 +328,7 @@ impl Source<'_> {
 }
 
 impl<'a, T: StorageTransaction> BinderContext<'a, T> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         names: &'a NameMapping,
         table_cache: &'a TableCache,
