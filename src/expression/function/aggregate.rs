@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(
             query(
                 &db,
-                "select g, joined(x separator '-' order by n desc) from t group by g order by g",
+                "select g, joined(x order by n desc separator '-') from t group by g order by g",
             )
             .await?,
             vec![
@@ -270,7 +270,7 @@ mod tests {
         assert_eq!(
             query(
                 &db,
-                "select joined(x, '|' order by id), joined(x separator '+' order by n) from t",
+                "select joined(x, '|' order by id), joined(x order by n separator '+') from t",
             )
             .await?,
             vec![vec![text("a|b|c|d"), text("b+a+d+c")]]
@@ -298,7 +298,7 @@ mod tests {
         // registered again.
         db.ddl(
             "create view v as \
-             select g, joined(x separator '/' order by id desc) as s from t group by g",
+             select g, joined(x order by id desc separator '/') as s from t group by g",
         )
         .await?;
         let mut db = DataBaseBuilder::path(".").build_with_storage(storage)?;
