@@ -1346,10 +1346,11 @@ where
                             arena.alloc_expression(expr)
                         }
                     };
+                    let asc = asc.is_none_or(|asc| asc);
                     SortField::new(
                         expr,
-                        asc.is_none_or(|asc| asc),
-                        nulls_first.unwrap_or(false),
+                        asc,
+                        nulls_first.unwrap_or_else(|| binder.context.dialect.nulls_first(asc)),
                     )
                 })
             },
@@ -2155,10 +2156,13 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             .iter()
             .map(|order_by| {
                 let expr = self.bind_expr(&order_by.expr, arena)?;
+                let asc = order_by.asc.unwrap_or(true);
                 Ok(SortField::new(
                     arena.alloc_expression(expr),
-                    order_by.asc.unwrap_or(true),
-                    order_by.nulls_first.unwrap_or(false),
+                    asc,
+                    order_by
+                        .nulls_first
+                        .unwrap_or_else(|| self.context.dialect.nulls_first(asc)),
                 ))
             })
             .collect::<Result<Vec<_>, DatabaseError>>()?;
@@ -2340,10 +2344,13 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 Some(orderbys),
                 |binder, orderby, arena| {
                     let expr = binder.bind_expr(&orderby.expr, arena)?;
+                    let asc = orderby.asc.is_none_or(|asc| asc);
                     Ok(SortField::new(
                         arena.alloc_expression(expr),
-                        orderby.asc.is_none_or(|asc| asc),
-                        orderby.nulls_first.unwrap_or(false),
+                        asc,
+                        orderby
+                            .nulls_first
+                            .unwrap_or_else(|| binder.context.dialect.nulls_first(asc)),
                     ))
                 },
                 arena,
