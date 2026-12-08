@@ -26,6 +26,7 @@ use crate::expression::function::table::{
     ArcTableFunctionImpl, TableFunctionCatalog, TableFunctionImpl,
 };
 use crate::expression::function::FunctionRegistry;
+use crate::expression::window::WindowFunctionKind;
 use crate::function::abs::Abs;
 use crate::function::char_length::CharLength;
 use crate::function::concat_ws::ConcatWs;
@@ -783,7 +784,16 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         &mut self,
         function: Arc<dyn ScalarFunctionImpl>,
     ) -> Result<(), DatabaseError> {
-        function.summary().check_arg_types()?;
+        let summary = function.summary();
+        summary.check_name()?;
+        summary.check_arg_types()?;
+        // The binder resolves a call as an aggregate before it does as a scalar function.
+        if self.aggregate_functions.contains_name(&summary.name) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "function `{}` is already an aggregate function",
+                summary.name
+            )));
+        }
         self.scala_functions
             .insert(function.summary().clone(), function);
         Ok(())
@@ -793,7 +803,28 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         &mut self,
         function: Arc<dyn AggFunctionImpl>,
     ) -> Result<(), DatabaseError> {
-        function.summary().check_arg_types()?;
+        let summary = function.summary();
+        summary.check_name()?;
+        summary.check_arg_types()?;
+        // A built-in aggregate or window function would be bound instead, and the aggregate
+        // would be bound instead of a scalar function.
+        let name = &summary.name;
+        if WindowFunctionKind::from_name(name).is_some() {
+            return Err(DatabaseError::InvalidValue(format!(
+                "function `{name}` is a built-in aggregate or window function"
+            )));
+        }
+        if self.scala_functions.contains_name(name) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "function `{name}` is already a scalar function"
+            )));
+        }
+        // An operator on the result reads it by the declared type.
+        if *function.return_type() == LogicalType::Any {
+            return Err(DatabaseError::InvalidValue(format!(
+                "aggregate function `{name}` must declare a return type other than ANY"
+            )));
+        }
         self.aggregate_functions
             .insert(function.summary().clone(), function);
         Ok(())
@@ -803,6 +834,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         &mut self,
         function: Arc<dyn TableFunctionImpl>,
     ) -> Result<(), DatabaseError> {
+        function.summary().check_name()?;
         function.summary().check_arg_types()?;
         let summary = function.summary().clone();
         let mut schema = Schema::new();

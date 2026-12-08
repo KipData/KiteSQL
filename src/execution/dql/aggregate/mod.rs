@@ -154,10 +154,8 @@ pub(crate) fn create_accumulator<A: MetaArena + ?Sized>(
                     ))),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            Box::new(UdfAccumulator::new(
-                function.accumulator(&constants),
-                row_args,
-            ))
+            let state = function.accumulator(&constants);
+            Box::new(UdfAccumulator::new(function, state, row_args))
         }
     };
     let accumulator = if computed == *ty {
@@ -204,20 +202,6 @@ pub(crate) fn push_accumulators(
             order_by,
             arena,
         )?);
-    }
-    Ok(())
-}
-
-pub(crate) fn prepare_accumulators(
-    accs: &mut Vec<Box<dyn Accumulator>>,
-    exprs: &[ExprRef],
-    arena: &(dyn MetaArena + '_),
-) -> Result<(), DatabaseError> {
-    if accs.is_empty() {
-        return push_accumulators(accs, exprs, arena);
-    }
-    for acc in accs {
-        acc.reset();
     }
     Ok(())
 }

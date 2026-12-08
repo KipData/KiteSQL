@@ -75,6 +75,7 @@ use std::sync::Arc;
 pub trait AggFunctionImpl: Debug + Send + Sync {
     fn summary(&self) -> &FunctionSummary;
 
+    /// The type of the result, which must not be `ANY`; a result of another type is cast to it.
     fn return_type(&self) -> &LogicalType;
 
     /// The state of one group. `constants` are the call's arguments after its row arguments,
@@ -100,12 +101,14 @@ pub trait AggFunctionImpl: Debug + Send + Sync {
 
 /// The state a user-defined aggregate keeps for one group.
 pub trait AggregateState: Send {
-    /// Adds a row's arguments, cast to the declared parameter types. They are lent for this call
-    /// only; clone a value to keep it, which copies it out of the storage it was read from.
+    /// Adds a row's arguments, cast to the declared parameter types. NULL arguments are passed
+    /// too, so an aggregate that ignores NULLs, as `count(x)` does, must skip them itself. They
+    /// are lent for this call only; clone a value to keep it, which copies it out of the storage
+    /// it was read from.
     fn update(&mut self, args: AggregateArgs<'_>) -> Result<(), DatabaseError>;
 
-    /// The result for the rows added so far. A window aggregate reads it after each peer group,
-    /// so it must not consume the state.
+    /// The result for the rows added so far, cast to the declared return type if it has another
+    /// type. A window aggregate reads it after each peer group, so it must not consume the state.
     fn evaluate(&self) -> Result<DataValue, DatabaseError>;
 
     /// Clears the state for the next group.
@@ -261,14 +264,21 @@ mod tests {
     }
 
     fn joined() -> Arc<Joined> {
+        joined_as(
+            "joined",
+            LogicalType::Varchar(None, CharLengthUnits::Characters),
+        )
+    }
+
+    fn joined_as(name: &str, return_type: LogicalType) -> Arc<Joined> {
         let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
         Arc::new(Joined(
             FunctionSummary {
-                name: "joined".into(),
-                arg_types: vec![varchar.clone(), varchar.clone()],
+                name: name.into(),
+                arg_types: vec![varchar.clone(), varchar],
                 variadic: false,
             },
-            varchar,
+            return_type,
         ))
     }
 
@@ -344,6 +354,44 @@ mod tests {
         ] {
             assert!(query(&db, sql).await.is_err(), "{sql}");
         }
+
+        // A parameter binds the separator of each execution.
+        let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
+        for sql in [
+            "select joined(x, $1 order by id) from t",
+            "select group_concat(x, $1 order by id) from t",
+        ] {
+            let mut program = db.program_sql(sql, &[(1, varchar.clone())])?;
+            for (separator, expected) in [(";", "a;b;c;d"), ("-", "a-b-c-d")] {
+                let mut tx = db.new_transaction(true)?;
+                let mut iter = program
+                    .execute(&mut tx, &[(1, text(separator).into())])
+                    .await?;
+                let row = iter.next_tuple(|_, row| row.take_values()).await?;
+                iter.done().await?;
+                assert_eq!(row, Some(vec![text(expected)]), "{sql} with {separator:?}");
+            }
+        }
+
+        // The binder would not call these, or could not read their result.
+        for (name, return_type) in [
+            ("sum", varchar.clone()),
+            ("upper", varchar.clone()),
+            ("Joined", varchar.clone()),
+            ("joined_any", LogicalType::Any),
+        ] {
+            let function = CatalogKind::AggFunction(joined_as(name, return_type));
+            assert!(db.load(function).await.is_err(), "{name}");
+        }
+        // The result is cast to the return type, so text that is not a number is an error.
+        db.load(CatalogKind::AggFunction(joined_as(
+            "joined_int",
+            LogicalType::Bigint,
+        )))
+        .await?;
+        assert!(query(&db, "select joined_int(x, ',') + 1 from t")
+            .await
+            .is_err());
 
         // A view keeps the aggregate by its signature, so it loads once the aggregate is
         // registered again.

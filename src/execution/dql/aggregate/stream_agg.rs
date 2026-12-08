@@ -14,7 +14,7 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::{
-    aggregate_row_args, prepare_accumulators, update_accumulators, write_aggregate_output,
+    aggregate_row_args, push_accumulators, update_accumulators, write_aggregate_output,
     Accumulator, AggArgs,
 };
 use crate::execution::{
@@ -83,6 +83,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for StreamAggExecutor<'
         self.in_group = false;
         self.carried = false;
         self.carried_args.clear();
+        self.accs.clear();
         self.input.reset(arena, plan_arena).await
     }
 
@@ -155,6 +156,20 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for StreamAggExecutor<'
             }
         }
     }
+}
+
+fn prepare_accumulators(
+    accs: &mut Vec<Box<dyn Accumulator>>,
+    exprs: &[ExprRef],
+    arena: &(dyn MetaArena + '_),
+) -> Result<(), DatabaseError> {
+    if accs.is_empty() {
+        return push_accumulators(accs, exprs, arena);
+    }
+    for acc in accs {
+        acc.reset();
+    }
+    Ok(())
 }
 
 // GRCOV_EXCL_START
