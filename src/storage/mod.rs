@@ -24,7 +24,7 @@ pub(crate) mod table_codec;
 
 use crate::catalog::view::View;
 use crate::catalog::{ColumnCatalog, ColumnRef, TableCatalog, TableId, TableMeta, TableName};
-use crate::db::{ScalaFunctions, TableFunctions};
+use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::expression::range_detacher::{Range, RangeValue};
 use crate::expression::TypeCast;
@@ -913,9 +913,15 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         view_cache: &'a ViewCache,
         scala_functions: &'a ScalaFunctions,
         table_functions: &'a TableFunctions,
+        aggregate_functions: &'a AggFunctions,
         view_name: &str,
     ) -> Result<Option<&'a View>, DatabaseError> {
-        let _ = (table_cache, scala_functions, table_functions);
+        let _ = (
+            table_cache,
+            scala_functions,
+            table_functions,
+            aggregate_functions,
+        );
         Ok(names.view(view_cache, view_name))
     }
 
@@ -925,6 +931,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_arena: &TableArenaCell,
         scala_functions: &ScalaFunctions,
         table_functions: &TableFunctions,
+        aggregate_functions: &AggFunctions,
         view_name: TableName,
     ) -> Result<Option<(TableId, View)>, DatabaseError> {
         let Some(meta) = self
@@ -943,6 +950,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     bytes.as_ref(),
                     scala_functions,
                     table_functions,
+                    aggregate_functions,
                     table_arena.borrow_mut(),
                 )
                 .map(|view| Some((meta.id, view)))
@@ -3786,6 +3794,7 @@ mod test {
         let table_state = build_t1_table().await?;
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
 
         let view_name: TableName = "v1".to_string();
         let mut plan_arena = PlanArena::new(&table_state.table_arena);
@@ -3817,6 +3826,7 @@ mod test {
                     &view_cache,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &view_name,
                 )?
                 .unwrap()
@@ -3830,6 +3840,7 @@ mod test {
                     &view_cache,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &view_name,
                 )?
                 .unwrap()
@@ -3854,6 +3865,7 @@ mod test {
                 &view_cache,
                 &scala_functions,
                 &table_functions,
+                &aggregate_functions,
                 &view_name,
             )?
             .is_none());

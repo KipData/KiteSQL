@@ -605,7 +605,10 @@ impl Explain for ExprRef {
                 order_by,
                 ..
             } => {
-                write!(f, "{kind:?}(")?;
+                match kind {
+                    AggKind::Udf(function) => write!(f, "{}(", function.summary().name)?,
+                    kind => write!(f, "{kind:?}(")?,
+                }
                 if kind.allow_distinct() && *distinct {
                     f.write_str("distinct ")?;
                 }
@@ -1153,6 +1156,7 @@ mod test {
         let current_date = CurrentDate::new();
         scala_functions.insert(current_date.summary().clone(), current_date);
         let mut table_functions = TableFunctions::default();
+        let aggregate_functions = Default::default();
         let numbers = Numbers::new();
         let mut schema = Vec::new();
         numbers.output_schema_into(table_arena.borrow_mut(), &mut schema);
@@ -1178,8 +1182,11 @@ mod test {
             let table = transaction.table(&names, &table_cache, "t1")?.unwrap();
             table.get_column_by_name("c3").unwrap()
         };
-        let mut context =
-            ReferenceDecodeContext::with_functions(&scala_functions, &table_functions);
+        let mut context = ReferenceDecodeContext::with_functions(
+            &scala_functions,
+            &table_functions,
+            &aggregate_functions,
+        );
         let empty = plan_arena.alloc_expression(ScalarExpression::Empty);
 
         fn_assert(

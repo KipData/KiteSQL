@@ -38,7 +38,7 @@ mod trim;
 mod vec;
 
 use crate::catalog::SourceId;
-use crate::db::{ScalaFunctions, TableFunctions};
+use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::planner::MetaArena;
 use crate::storage::StorageTransaction;
@@ -67,6 +67,7 @@ pub struct ReferenceDecodeContext<'a, T: StorageTransaction> {
     _transaction: PhantomData<&'a T>,
     scala_functions: Option<&'a ScalaFunctions>,
     table_functions: Option<&'a TableFunctions>,
+    aggregate_functions: Option<&'a AggFunctions>,
     sources: HashMap<SourceId, SourceId>,
 }
 
@@ -82,6 +83,7 @@ impl<'a, T: StorageTransaction> ReferenceDecodeContext<'a, T> {
             _transaction: PhantomData,
             scala_functions: None,
             table_functions: None,
+            aggregate_functions: None,
             sources: HashMap::new(),
         }
     }
@@ -89,11 +91,13 @@ impl<'a, T: StorageTransaction> ReferenceDecodeContext<'a, T> {
     pub fn with_functions(
         scala_functions: &'a ScalaFunctions,
         table_functions: &'a TableFunctions,
+        aggregate_functions: &'a AggFunctions,
     ) -> Self {
         Self {
             _transaction: PhantomData,
             scala_functions: Some(scala_functions),
             table_functions: Some(table_functions),
+            aggregate_functions: Some(aggregate_functions),
             sources: HashMap::new(),
         }
     }
@@ -104,6 +108,10 @@ impl<'a, T: StorageTransaction> ReferenceDecodeContext<'a, T> {
 
     pub(crate) fn table_functions(&self) -> Option<&'a TableFunctions> {
         self.table_functions
+    }
+
+    pub(crate) fn aggregate_functions(&self) -> Option<&'a AggFunctions> {
+        self.aggregate_functions
     }
 
     pub(crate) fn source_id(

@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::expression::function::aggregate::ArcAggFunctionImpl;
 use crate::types::{CharLengthUnits, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
 pub enum AggKind {
     Avg,
     Max,
@@ -26,6 +27,8 @@ pub enum AggKind {
     Total,
     /// SQLite `group_concat()`: non-NULL values joined with `,`.
     GroupConcat,
+    /// A user-defined aggregate.
+    Udf(ArcAggFunctionImpl),
 }
 
 impl AggKind {
@@ -42,7 +45,7 @@ impl AggKind {
         }
     }
 
-    pub(crate) fn name(self) -> &'static str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             Self::Avg => "avg",
             Self::Max => "max",
@@ -51,10 +54,27 @@ impl AggKind {
             Self::Count => "count",
             Self::Total => "total",
             Self::GroupConcat => "group_concat",
+            Self::Udf(function) => &function.summary().name,
         }
     }
 
-    pub(crate) fn return_type(self, arg: &LogicalType) -> LogicalType {
+    pub(crate) fn row_args(&self, args: usize) -> usize {
+        match self {
+            AggKind::GroupConcat => 1,
+            AggKind::Udf(function) => function.row_args(args).min(args),
+            _ => args,
+        }
+    }
+
+    pub(crate) fn takes_separator(&self) -> bool {
+        match self {
+            AggKind::GroupConcat => true,
+            AggKind::Udf(function) => function.takes_separator(),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn return_type(&self, arg: &LogicalType) -> LogicalType {
         match self {
             Self::Count => LogicalType::Bigint,
             // Text is summed by its numeric prefix, as in SQLite.
@@ -68,6 +88,7 @@ impl AggKind {
             }
             Self::Avg | Self::Total => LogicalType::Double,
             Self::GroupConcat => LogicalType::Varchar(None, CharLengthUnits::Characters),
+            Self::Udf(function) => function.return_type().clone(),
         }
     }
 
@@ -80,6 +101,7 @@ impl AggKind {
             AggKind::Count => true,
             AggKind::Total => true,
             AggKind::GroupConcat => true,
+            AggKind::Udf(_) => false,
         }
     }
 }

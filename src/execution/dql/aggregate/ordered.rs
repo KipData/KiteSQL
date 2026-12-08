@@ -23,16 +23,20 @@ use std::cmp::Ordering;
 /// sorted by their order keys when the group closes.
 pub struct OrderedAccumulator {
     inner: Box<dyn Accumulator>,
+    /// How many leading arguments the inner accumulator reads from each row.
+    row_args: usize,
     order_by: Vec<AggOrder>,
-    /// `group_concat(x, ';' ORDER BY k1, k2)` keeps `[x, k1, k2]` for each row in turn.
+    /// `group_concat(x, ';' ORDER BY k1, k2)` reads only `x`, so it keeps `[x, k1, k2]` for each
+    /// row in turn.
     rows: Vec<DataValue>,
     order: Vec<usize>,
 }
 
 impl OrderedAccumulator {
-    pub fn new(inner: Box<dyn Accumulator>, order_by: Vec<AggOrder>) -> Self {
+    pub fn new(inner: Box<dyn Accumulator>, row_args: usize, order_by: Vec<AggOrder>) -> Self {
         Self {
             inner,
+            row_args,
             order_by,
             rows: Vec::new(),
             order: Vec::new(),
@@ -43,7 +47,7 @@ impl OrderedAccumulator {
 impl Accumulator for OrderedAccumulator {
     fn update_value(&mut self, args: &AggArgs<'_>) -> Result<(), DatabaseError> {
         let order_keys = args.len() - self.order_by.len()..args.len();
-        for index in std::iter::once(0).chain(order_keys) {
+        for index in (0..self.row_args).chain(order_keys) {
             // SAFETY: an executor resets its accumulators, which keep the rows, before it runs
             // again.
             self.rows
@@ -53,15 +57,15 @@ impl Accumulator for OrderedAccumulator {
     }
 
     fn evaluate(&mut self) -> Result<(), DatabaseError> {
-        let width = 1 + self.order_by.len();
+        let width = self.row_args + self.order_by.len();
         let row = |index: usize| &self.rows[index * width..][..width];
         self.order.clear();
         self.order.extend(0..self.rows.len() / width);
         // The sort is stable, so rows with equal order keys keep their input order.
         self.order.sort_by(|lhs, rhs| {
-            row(*lhs)[1..]
+            row(*lhs)[self.row_args..]
                 .iter()
-                .zip(&row(*rhs)[1..])
+                .zip(&row(*rhs)[self.row_args..])
                 .zip(&self.order_by)
                 .map(|((lhs, rhs), order)| {
                     compare_sort_values(lhs, rhs, order.asc, order.nulls_first)
@@ -70,7 +74,8 @@ impl Accumulator for OrderedAccumulator {
                 .unwrap_or(Ordering::Equal)
         });
         for index in &self.order {
-            self.inner.update_value(&AggArgs::Values(row(*index)))?;
+            self.inner
+                .update_value(&AggArgs::Values(&row(*index)[..self.row_args]))?;
         }
         self.rows.clear();
         self.inner.evaluate()

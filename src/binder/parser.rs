@@ -2059,16 +2059,8 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
         let function_name = func.name.to_string().to_lowercase();
         let is_group_concat = function_name == AggKind::GroupConcat.name();
         if let Some(separator) = &func.separator {
-            if !is_group_concat {
-                return Err(attach_span_if_absent(
-                    DatabaseError::UnsupportedStmt(format!(
-                        "`{function_name}` does not take a separator"
-                    )),
-                    func_span,
-                ));
-            }
-            // `SEPARATOR` stands for the second argument, so it cannot come with one.
-            if func.args.len() != 1 {
+            // `SEPARATOR` stands for group_concat()'s second argument, so it cannot come with one.
+            if is_group_concat && func.args.len() != 1 {
                 return Err(attach_span_if_absent(
                     DatabaseError::MisMatch(
                         "number of group_concat() parameters with SEPARATOR",
@@ -2077,6 +2069,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                     func_span,
                 ));
             }
+            // It is the last argument, so a user-defined aggregate is resolved with it.
             let separator = self.bind_expr(separator, arena)?;
             args.push(arena.alloc_expression(separator));
         } else if is_group_concat && func.distinct && func.args.len() > 1 {
@@ -2088,7 +2081,20 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
                 func_span,
             ));
         }
-        let agg_kind = AggKind::from_name(&function_name);
+        let agg_kind = match AggKind::from_name(&function_name) {
+            Some(kind) => Some(kind),
+            None => self
+                .resolve_aggregate_function(&function_name, &mut args, arena)
+                .map_err(|err| attach_span_if_absent(err, func_span))?,
+        };
+        if func.separator.is_some() && !agg_kind.as_ref().is_some_and(AggKind::takes_separator) {
+            return Err(attach_span_if_absent(
+                DatabaseError::UnsupportedStmt(format!(
+                    "`{function_name}` does not take a separator"
+                )),
+                func_span,
+            ));
+        }
         if !func.order_by.is_empty() && (agg_kind.is_none() || func.over.is_some()) {
             // As in SQLite, only a plain aggregate call reads its input in an order.
             return Err(attach_span_if_absent(
@@ -2099,7 +2105,9 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
             ));
         }
         if let Some(over) = &func.over {
-            let Some(kind) = WindowFunctionKind::from_name(&function_name) else {
+            let kind = WindowFunctionKind::from_name(&function_name)
+                .or_else(|| agg_kind.map(WindowFunctionKind::Aggregate));
+            let Some(kind) = kind else {
                 return Err(attach_span_if_absent(
                     DatabaseError::UnsupportedStmt(format!(
                         "window function `{function_name}` is not supported"

@@ -19,9 +19,12 @@ use crate::expression::agg::{AggKind, AggOrder};
 
 use super::{Binder, BinderContext, BoundScalarQuery, QueryBindStep, SubQueryType};
 use crate::dialect::ComputeTypes;
+use crate::expression::function::aggregate::ArcAggFunctionImpl;
 use crate::expression::function::scala::{ArcScalarFunctionImpl, ScalarFunction};
 use crate::expression::function::table::TableFunction;
 use crate::expression::function::FunctionSummary;
+use crate::expression::simplify::ConstantCalculator;
+use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::scalar_subquery::ScalarSubqueryOperator;
@@ -621,52 +624,87 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
         order_by: &[OrderByExpr],
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
-        match (kind, args.as_slice()) {
-            (AggKind::GroupConcat, [_, separator]) => {
-                if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
-                    return Err(DatabaseError::UnsupportedStmt(
-                        "the group_concat() separator must be a constant".to_string(),
-                    ));
+        let ty = match &kind {
+            // `resolve_aggregate_function` checked and cast the arguments, and the aggregate
+            // declares its result type, so the dialect casts neither.
+            AggKind::Udf(function) => {
+                let name = &function.summary().name;
+                if is_distinct {
+                    return Err(DatabaseError::UnsupportedStmt(format!(
+                        "DISTINCT is not supported by the user-defined aggregate {name}()"
+                    )));
+                }
+                // The arguments after the row arguments are read once, when the accumulator is
+                // created. Folding drops the casts to the parameter types.
+                let row_args = kind.row_args(args.len());
+                for (index, arg) in args.iter_mut().enumerate().skip(row_args) {
+                    ConstantCalculator.visit(arg, arena)?;
+                    if !matches!(arena.expression(*arg), ScalarExpression::Constant(_)) {
+                        return Err(DatabaseError::UnsupportedStmt(format!(
+                            "argument {} of {name}() must be a constant",
+                            index + 1
+                        )));
+                    }
+                }
+                function.return_type().clone()
+            }
+            kind => {
+                match (kind, args.as_slice()) {
+                    (AggKind::GroupConcat, [_, separator]) => {
+                        if !matches!(arena.expression(*separator), ScalarExpression::Constant(_)) {
+                            return Err(DatabaseError::UnsupportedStmt(
+                                "the group_concat() separator must be a constant".to_string(),
+                            ));
+                        }
+                    }
+                    (_, [_]) => (),
+                    (kind, _) => {
+                        let (parameters, expected) = match kind {
+                            AggKind::Count => ("number of count() parameters", "1"),
+                            AggKind::Sum => ("number of sum() parameters", "1"),
+                            AggKind::Min => ("number of min() parameters", "1"),
+                            AggKind::Max => ("number of max() parameters", "1"),
+                            AggKind::Avg => ("number of avg() parameters", "1"),
+                            AggKind::Total => ("number of total() parameters", "1"),
+                            AggKind::GroupConcat => {
+                                ("number of group_concat() parameters", "1 or 2")
+                            }
+                            AggKind::Udf(_) => unreachable!("bound above"),
+                        };
+                        return Err(DatabaseError::MisMatch(parameters, expected));
+                    }
+                }
+                // The dialect may cast the value the aggregate reads, its first argument, and
+                // its result.
+                let ComputeTypes { compute, result } = self
+                    .context
+                    .dialect
+                    .aggregate_types(kind.clone(), &args[0].return_type(arena));
+                if let Some(compute) = compute {
+                    args[0] = args[0].type_cast(Cow::Owned(compute), arena)?;
+                }
+                let computed = kind.return_type(&args[0].return_type(arena));
+                match result {
+                    Some(result) => {
+                        // Fails here rather than when the accumulator is built.
+                        cast_create(&computed, &result)?;
+                        result
+                    }
+                    None => computed,
                 }
             }
-            (_, [_]) => (),
-            (kind, _) => {
-                let (parameters, expected) = match kind {
-                    AggKind::Count => ("number of count() parameters", "1"),
-                    AggKind::Sum => ("number of sum() parameters", "1"),
-                    AggKind::Min => ("number of min() parameters", "1"),
-                    AggKind::Max => ("number of max() parameters", "1"),
-                    AggKind::Avg => ("number of avg() parameters", "1"),
-                    AggKind::Total => ("number of total() parameters", "1"),
-                    AggKind::GroupConcat => ("number of group_concat() parameters", "1 or 2"),
-                };
-                return Err(DatabaseError::MisMatch(parameters, expected));
-            }
-        }
-        // The dialect may cast the value the aggregate reads, its first argument, and its result.
-        let ComputeTypes { compute, result } = self
-            .context
-            .dialect
-            .aggregate_types(kind, &args[0].return_type(arena));
-        if let Some(compute) = compute {
-            args[0] = args[0].type_cast(Cow::Owned(compute), arena)?;
-        }
-        let computed = kind.return_type(&args[0].return_type(arena));
-        let ty = match result {
-            Some(result) => {
-                // Fails here rather than when the accumulator is built.
-                cast_create(&computed, &result)?;
-                result
-            }
-            None => computed,
         };
-        // Only group_concat()'s result depends on the order it reads its input in, so only its
-        // order keys are kept, after its other arguments. The others' order keys are bound to
-        // check them.
+        // Only an aggregate whose result depends on the order it reads its input in keeps its
+        // order keys, after its other arguments. The others' order keys are bound to check them.
+        let keeps_order = match &kind {
+            AggKind::GroupConcat => true,
+            AggKind::Udf(function) => function.order_sensitive(),
+            _ => false,
+        };
         let mut orders = Vec::new();
         for order_by in order_by {
             let expr = self.bind_expr(&order_by.expr, arena)?;
-            if kind == AggKind::GroupConcat {
+            if keeps_order {
                 args.push(arena.alloc_expression(expr));
                 orders.push(AggOrder {
                     asc: order_by.asc.unwrap_or(true),
@@ -796,6 +834,27 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
         }
 
         Err(DatabaseError::function_not_found(function_name))
+    }
+
+    /// The user-defined aggregate `function_name` takes `args`, which are cast to its parameter
+    /// types.
+    pub(crate) fn resolve_aggregate_function(
+        &self,
+        function_name: &str,
+        args: &mut [ExprRef],
+        arena: &mut PlanArena,
+    ) -> Result<Option<AggKind>, DatabaseError> {
+        let arg_types = args.iter().map(|arg| arg.return_type(arena));
+        let Some((resolved, function)) = self
+            .context
+            .aggregate_functions
+            .resolve(function_name, &arg_types)?
+        else {
+            return Ok(None);
+        };
+        let function = ArcAggFunctionImpl(function.clone());
+        Self::cast_function_args(args, resolved, arena)?;
+        Ok(Some(AggKind::Udf(function)))
     }
 
     fn cast_function_args(

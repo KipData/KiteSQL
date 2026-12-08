@@ -61,7 +61,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::catalog::view::View;
 use crate::catalog::{ColumnRef, TableCatalog, TableId, TableName};
-use crate::db::{ScalaFunctions, TableFunctions};
+use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::expression::{ScalarExpression, TypeCast};
 use crate::planner::operator::join::JoinType;
@@ -261,6 +261,7 @@ pub(crate) struct BoundScalarQuery {
 pub struct BinderContext<'a, T: StorageTransaction> {
     pub(crate) scala_functions: &'a ScalaFunctions,
     pub(crate) table_functions: &'a TableFunctions,
+    pub(crate) aggregate_functions: &'a AggFunctions,
     pub(crate) names: &'a NameMapping,
     pub(crate) table_cache: &'a TableCache,
     pub(crate) view_cache: &'a ViewCache,
@@ -327,6 +328,7 @@ impl Source<'_> {
 }
 
 impl<'a, T: StorageTransaction> BinderContext<'a, T> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         names: &'a NameMapping,
         table_cache: &'a TableCache,
@@ -334,11 +336,13 @@ impl<'a, T: StorageTransaction> BinderContext<'a, T> {
         transaction: &'a T,
         scala_functions: &'a ScalaFunctions,
         table_functions: &'a TableFunctions,
+        aggregate_functions: &'a AggFunctions,
         dialect: &'a dyn crate::dialect::SqlDialect,
     ) -> Self {
         BinderContext {
             scala_functions,
             table_functions,
+            aggregate_functions,
             names,
             table_cache,
             view_cache,
@@ -371,6 +375,7 @@ impl<'a, T: StorageTransaction> BinderContext<'a, T> {
         BinderContext {
             scala_functions: self.scala_functions,
             table_functions: self.table_functions,
+            aggregate_functions: self.aggregate_functions,
             names: self.names,
             table_cache: self.table_cache,
             view_cache: self.view_cache,
@@ -407,6 +412,7 @@ impl<'a, T: StorageTransaction> BinderContext<'a, T> {
             self.transaction,
             self.scala_functions,
             self.table_functions,
+            self.aggregate_functions,
             self.dialect,
         );
         context.ctes = self.ctes.clone();
@@ -492,6 +498,7 @@ impl<'a, T: StorageTransaction> BinderContext<'a, T> {
             self.view_cache,
             self.scala_functions,
             self.table_functions,
+            self.aggregate_functions,
             view_name,
         )
     }
@@ -853,6 +860,7 @@ pub mod test {
         ) -> Result<LogicalPlan, DatabaseError> {
             let scala_functions = Default::default();
             let table_functions = Default::default();
+            let aggregate_functions = Default::default();
             let transaction = self.storage.transaction()?;
             let arena = self.table_arena.borrow();
             let dialect = crate::dialect::GenericSqlDialect::new();
@@ -864,6 +872,7 @@ pub mod test {
                     &transaction,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &dialect,
                 ),
                 &[],
@@ -972,6 +981,7 @@ pub mod test {
         let transaction = state.storage.transaction()?;
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
         let dialect = crate::dialect::GenericSqlDialect::new();
         let mut context = BinderContext::new(
             &arena.names,
@@ -980,6 +990,7 @@ pub mod test {
             &transaction,
             &scala_functions,
             &table_functions,
+            &aggregate_functions,
             &dialect,
         );
         let c1 = state.table.get_column_by_name("c1").unwrap();

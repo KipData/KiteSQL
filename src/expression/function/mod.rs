@@ -19,6 +19,7 @@ use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
+pub mod aggregate;
 pub mod scala;
 pub mod table;
 
@@ -48,6 +49,16 @@ impl FunctionSummary {
             .iter()
             .chain(self.arg_types.last().into_iter().cycle().take(extra))
             .take(n)
+    }
+
+    pub(crate) fn check_name(&self) -> Result<(), DatabaseError> {
+        if self.name.chars().any(char::is_uppercase) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "function `{}` must have a lowercase name",
+                self.name
+            )));
+        }
+        Ok(())
     }
 
     pub(crate) fn check_arg_types(&self) -> Result<(), DatabaseError> {
@@ -132,6 +143,13 @@ impl<V> FunctionRegistry<V> {
             .binary_search_by(|(s, _)| cmp_summary(s, summary))
             .ok()?;
         Some(&self.0[i].1)
+    }
+
+    pub(crate) fn contains_name(&self, name: &str) -> bool {
+        let start = self.0.partition_point(|(s, _)| s.name.as_ref() < name);
+        self.0
+            .get(start)
+            .is_some_and(|(s, _)| s.name.as_ref() == name)
     }
 
     pub(crate) fn values(&self) -> impl Iterator<Item = &V> {

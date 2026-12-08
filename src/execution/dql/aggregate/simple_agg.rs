@@ -14,7 +14,7 @@
 
 use crate::errors::DatabaseError;
 use crate::execution::dql::aggregate::{
-    prepare_accumulators, update_accumulators, write_aggregate_output, Accumulator,
+    push_accumulators, update_accumulators, write_aggregate_output, Accumulator,
 };
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, ReadExecutor,
@@ -57,6 +57,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for SimpleAggExecutor<'
         plan_arena: &mut ExecMetaArena<A>,
     ) -> Result<(), DatabaseError> {
         self.returned = false;
+        self.accs.clear();
         self.input.reset(arena, plan_arena).await
     }
 
@@ -70,7 +71,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for SimpleAggExecutor<'
             return Ok(());
         }
 
-        prepare_accumulators(&mut self.accs, self.agg_calls, plan_arena)?;
+        debug_assert!(self.accs.is_empty());
+        push_accumulators(&mut self.accs, self.agg_calls, plan_arena)?;
         while self.input.next_tuple(arena, plan_arena).await? {
             let tuple = arena.result_tuple();
             update_accumulators(&mut self.accs, self.agg_calls, tuple, plan_arena)?;

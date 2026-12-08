@@ -14,7 +14,7 @@
 
 use crate::catalog::view::View;
 use crate::catalog::{ColumnCatalog, ColumnRelation, TableId, TableMeta, TableName};
-use crate::db::{ScalaFunctions, TableFunctions};
+use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::optimizer::core::cm_sketch::{CountMinSketchMeta, CountMinSketchPage};
 use crate::optimizer::core::histogram::Bucket;
@@ -1089,12 +1089,16 @@ impl TableCodec {
         bytes: &[u8],
         scala_functions: &ScalaFunctions,
         table_functions: &TableFunctions,
+        aggregate_functions: &AggFunctions,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<View, DatabaseError> {
         let mut cursor = Cursor::new(bytes);
 
-        let mut context =
-            ReferenceDecodeContext::<T>::with_functions(scala_functions, table_functions);
+        let mut context = ReferenceDecodeContext::<T>::with_functions(
+            scala_functions,
+            table_functions,
+            aggregate_functions,
+        );
         View::decode(&mut cursor, Some(&mut context), arena)
     }
 
@@ -1603,6 +1607,7 @@ mod tests {
         let table_state = build_t1_table().await?;
         let scala_functions = Default::default();
         let table_functions = Default::default();
+        let aggregate_functions = Default::default();
         let build_view = |name: &str, sql: &str| -> Result<(View, PlanArena<'_>), DatabaseError> {
             let mut plan_arena = PlanArena::new(&table_state.table_arena);
             let mut plan = table_state.plan_with_arena(sql, &mut plan_arena)?;
@@ -1630,6 +1635,7 @@ mod tests {
                     value,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &mut decode_arena,
                 )
             })?;
@@ -1651,6 +1657,7 @@ mod tests {
                     value,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &mut decode_arena,
                 )
             })?;
@@ -1672,6 +1679,7 @@ mod tests {
                     value,
                     &scala_functions,
                     &table_functions,
+                    &aggregate_functions,
                     &mut decode_arena,
                 )
             })?;
