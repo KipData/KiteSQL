@@ -236,8 +236,10 @@ impl ScalarExpression {
                 let varchar = LogicalType::Varchar(None, CharLengthUnits::Characters);
                 let pattern = cast_cow(arena.expression(*expr).eval(arena, tuple)?, &varchar)?;
                 let string = cast_cow(arena.expression(*in_expr).eval(arena, tuple)?, &varchar)?;
-                let string = string.utf8().unwrap_or("");
-                let position = match string.find(pattern.utf8().unwrap_or("")) {
+                let (Some(pattern), Some(string)) = (pattern.utf8(), string.utf8()) else {
+                    return Ok(Cow::Owned(DataValue::Null));
+                };
+                let position = match string.find(pattern) {
                     Some(byte) => i32::try_from(string[..byte].chars().count() + 1)
                         .map_err(|_| DatabaseError::OverFlow)?,
                     None => 0,
@@ -463,6 +465,27 @@ mod tests {
             };
             assert_eq!(
                 substring.eval::<[DataValue]>(&arena, None)?.utf8(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn position_propagates_null() -> Result<(), DatabaseError> {
+        let table_arena = TableArenaCell::default();
+        let mut arena = PlanArena::new(&table_arena);
+        for (pattern, string, expected) in [
+            (None, Some("abc"), DataValue::Null),
+            (Some("a"), None, DataValue::Null),
+            (None, None, DataValue::Null),
+            (Some(""), Some("abc"), DataValue::Int32(1)),
+        ] {
+            let expr = arena.alloc_expression(pattern.into());
+            let in_expr = arena.alloc_expression(string.into());
+            let position = ScalarExpression::Position { expr, in_expr };
+            assert_eq!(
+                position.eval::<[DataValue]>(&arena, None)?.into_owned(),
                 expected
             );
         }
