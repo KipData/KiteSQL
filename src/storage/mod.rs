@@ -463,12 +463,8 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             if new_column.name() == old_column_name {
                 found = true;
                 new_column.set_name(new_column_name.to_string());
-                if new_column.is_identity()
-                    && !(new_data_type.is_signed_numeric() || new_data_type.is_unsigned_numeric())
-                {
-                    return Err(DatabaseError::UnsupportedStmt(format!(
-                        "identity column `{new_column_name}` must have an integer type"
-                    )));
+                if new_column.is_identity() {
+                    ColumnCatalog::check_identity_type(new_column_name, new_data_type)?;
                 }
                 new_column.desc_mut().column_datatype = new_data_type.clone();
                 match default_change {
@@ -885,12 +881,11 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(true)
     }
 
-    /// The last identity value `table_id` used, `None` before its first one.
     async fn identity_counter(
         &self,
         table_codec: &mut TableCodec,
         table_id: TableId,
-    ) -> Result<Option<i128>, DatabaseError> {
+    ) -> Result<Option<i64>, DatabaseError> {
         table_codec
             .with_identity_counter(table_id, async |key| {
                 self.get_borrowed(key)
@@ -905,14 +900,13 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         &mut self,
         table_codec: &mut TableCodec,
         table_id: TableId,
-        counter: i128,
+        counter: i64,
     ) -> Result<(), DatabaseError> {
         table_codec
             .with_identity_counter(table_id, async |key| self.set(key, &counter.to_le_bytes()))
             .await
     }
 
-    /// Removes the table's rows, indexes and statistics, and resets its identity counter.
     async fn drop_data(
         &mut self,
         table_codec: &mut TableCodec,

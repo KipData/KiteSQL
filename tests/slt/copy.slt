@@ -37,3 +37,22 @@ drop table test_copy
 
 statement ok
 drop table test_copy_query
+
+statement ok
+create table test_copy_identity (id int primary key auto_increment, v varchar)
+
+statement ok
+COPY test_copy_identity FROM 'tests/data/copy_identity.tbl' ( DELIMITER '|' );
+
+statement ok
+insert into test_copy_identity (v) values ('after')
+
+query IT
+SELECT id, v FROM test_copy_identity ORDER BY id
+----
+5 five
+6 generated
+7 after
+
+statement ok
+drop table test_copy_identity

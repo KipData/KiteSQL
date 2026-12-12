@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::catalog::table::DmlTable;
+use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
@@ -96,40 +97,24 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
             return Err(DatabaseError::not_null());
         }
         let mut inserted_count = 0;
-        let identity = table
-            .columns
-            .iter()
-            .position(|column| plan_arena.column(*column).is_identity());
-        // The last identity value used, read on the first row; written back if it moved.
-        let mut counter = None;
-        let mut counter_moved = false;
+        let mut identity = Identity::load(
+            arena,
+            plan_arena,
+            table.table_id,
+            &table.columns,
+            *identity_zero_generates,
+        )
+        .await?;
 
         while input.next_tuple(arena, plan_arena).await? {
             tuple.clear();
             arena.result_mut().drain_values(|value| tuple.push(value));
-            if identity.is_some() && counter.is_none() {
-                let mut state = arena.local_state(plan_arena);
-                let (transaction, table_codec) = state.transaction_codec();
-                counter = Some(
-                    transaction
-                        .identity_counter(table_codec, table.table_id)
-                        .await?
-                        .unwrap_or(0),
-                );
+            if let Some(identity) = identity.as_mut() {
+                identity.fill_row(tuple)?;
             }
             for (i, column) in table.columns.iter().enumerate() {
                 let column = plan_arena.column(*column);
-                let mut value =
-                    mem::replace(&mut tuple[i], DataValue::Null).cast(column.datatype())?;
-                if let (true, Some(counter)) = (identity == Some(i), counter.as_mut()) {
-                    value = identity_value(
-                        value,
-                        column.datatype(),
-                        *identity_zero_generates,
-                        counter,
-                        &mut counter_moved,
-                    )?;
-                }
+                let value = mem::replace(&mut tuple[i], DataValue::Null).cast(column.datatype())?;
                 value.check_len(column.datatype())?;
                 if value.is_null() && !column.nullable() {
                     return Err(DatabaseError::not_null_column(column.name().to_string()));
@@ -164,57 +149,101 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 .await?;
             inserted_count += 1;
         }
-        if let (true, Some(counter)) = (counter_moved, counter) {
-            let mut state = arena.local_state(plan_arena);
-            let (transaction, table_codec) = state.transaction_codec_mut();
-            transaction
-                .set_identity_counter(table_codec, table.table_id, counter)
-                .await?;
-        }
+        Identity::save(identity, arena, plan_arena).await?;
         arena.produce(TupleBuilder::build_result(inserted_count.to_string()).into());
         arena.resume();
         Ok(())
     }
 }
 
-/// The value to store in an identity column: NULL (or 0, when 0 generates) takes the next
-/// counter value; an explicit value larger than the counter moves the counter up to it, so
-/// generated values never collide with it and are never reused.
-fn identity_value(
-    value: DataValue,
-    ty: &LogicalType,
+pub(crate) struct Identity {
+    table_id: TableId,
+    position: usize,
+    ty: LogicalType,
     zero_generates: bool,
-    counter: &mut i128,
-    moved: &mut bool,
-) -> Result<DataValue, DatabaseError> {
-    let explicit = match &value {
-        DataValue::Int8(v) => Some(*v as i128),
-        DataValue::Int16(v) => Some(*v as i128),
-        DataValue::Int32(v) => Some(*v as i128),
-        DataValue::Int64(v) => Some(*v as i128),
-        DataValue::UInt8(v) => Some(*v as i128),
-        DataValue::UInt16(v) => Some(*v as i128),
-        DataValue::UInt32(v) => Some(*v as i128),
-        DataValue::UInt64(v) => Some(*v as i128),
-        _ => None,
-    };
-    let generate = match explicit {
-        Some(explicit) => zero_generates && explicit == 0,
-        None => value.is_null(),
-    };
-    if !generate {
-        if let Some(explicit) = explicit.filter(|explicit| *explicit > *counter) {
-            *counter = explicit;
-            *moved = true;
-        }
-        return Ok(value);
+    last: i64,
+    moved: bool,
+}
+
+#[maybe_async]
+impl Identity {
+    pub(crate) async fn load<'a, T: StorageTransaction + 'a>(
+        arena: &mut ExecContext<'_, 'a, '_, T>,
+        plan_arena: &(dyn MetaArena + 'a),
+        table_id: TableId,
+        columns: &[ColumnRef],
+        zero_generates: bool,
+    ) -> Result<Option<Self>, DatabaseError> {
+        let Some((position, ty)) = columns
+            .iter()
+            .map(|column| plan_arena.column(*column))
+            .enumerate()
+            .find(|(_, column)| column.is_identity())
+            .map(|(position, column)| (position, column.datatype().clone()))
+        else {
+            return Ok(None);
+        };
+        let mut state = arena.local_state(plan_arena);
+        let (transaction, table_codec) = state.transaction_codec();
+        let last = transaction
+            .identity_counter(table_codec, table_id)
+            .await?
+            .unwrap_or(0);
+        Ok(Some(Self {
+            table_id,
+            position,
+            ty,
+            zero_generates,
+            last,
+            moved: false,
+        }))
     }
-    let next = counter.checked_add(1).ok_or(DatabaseError::OverFlow)?;
-    *counter = next;
-    *moved = true;
-    let generated = match i64::try_from(next) {
-        Ok(next) => DataValue::Int64(next),
-        Err(_) => DataValue::UInt64(u64::try_from(next).map_err(|_| DatabaseError::OverFlow)?),
-    };
-    generated.cast(ty)
+
+    pub(crate) async fn save<'a, T: StorageTransaction + 'a>(
+        identity: Option<Self>,
+        arena: &mut ExecContext<'_, 'a, '_, T>,
+        plan_arena: &(dyn MetaArena + 'a),
+    ) -> Result<(), DatabaseError> {
+        let Some(identity) = identity.filter(|identity| identity.moved) else {
+            return Ok(());
+        };
+        let mut state = arena.local_state(plan_arena);
+        let (transaction, table_codec) = state.transaction_codec_mut();
+        transaction
+            .set_identity_counter(table_codec, identity.table_id, identity.last)
+            .await
+    }
+}
+
+impl Identity {
+    pub(crate) fn position(&self) -> usize {
+        self.position
+    }
+
+    pub(crate) fn fill_row(&mut self, row: &mut TupleImpl) -> Result<(), DatabaseError> {
+        let value = mem::replace(&mut row[self.position], DataValue::Null).cast(&self.ty)?;
+        row[self.position] = self.fill(value)?;
+        Ok(())
+    }
+
+    fn fill(&mut self, value: DataValue) -> Result<DataValue, DatabaseError> {
+        let explicit = match value {
+            DataValue::Null => None,
+            DataValue::Int8(v) => Some(i64::from(v)),
+            DataValue::Int16(v) => Some(i64::from(v)),
+            DataValue::Int32(v) => Some(i64::from(v)),
+            DataValue::Int64(v) => Some(v),
+            _ => return Ok(value),
+        };
+        if let Some(explicit) = explicit.filter(|v| !(self.zero_generates && *v == 0)) {
+            if explicit > self.last {
+                self.last = explicit;
+                self.moved = true;
+            }
+            return Ok(value);
+        }
+        self.last = self.last.checked_add(1).ok_or(DatabaseError::OverFlow)?;
+        self.moved = true;
+        DataValue::Int64(self.last).cast(&self.ty)
+    }
 }

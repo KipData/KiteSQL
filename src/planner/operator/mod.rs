@@ -2061,6 +2061,7 @@ mod tests {
                 },
             },
             schema_ref: vec![id, name],
+            identity_zero_generates: false,
         });
 
         assert_eq!(

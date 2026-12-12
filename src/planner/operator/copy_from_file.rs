@@ -25,6 +25,7 @@ pub struct CopyFromFileOperator {
     pub table_id: TableId,
     pub source: ExtSource,
     pub schema_ref: Schema,
+    pub identity_zero_generates: bool,
 }
 
 impl Explain for CopyFromFileOperator {

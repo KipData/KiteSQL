@@ -733,7 +733,7 @@ where
 
         for option in &column_def.options {
             match option {
-                ColumnOption::Identity => column_desc.extensions.identity = true,
+                ColumnOption::Identity => column_desc.identity = true,
                 ColumnOption::Null => nullable = true,
                 ColumnOption::NotNull => nullable = false,
                 ColumnOption::PrimaryKey => {
@@ -759,13 +759,8 @@ where
             }
         }
 
-        if column_desc.extensions.identity {
-            let ty = &column_desc.column_datatype;
-            if !(ty.is_signed_numeric() || ty.is_unsigned_numeric()) {
-                return Err(DatabaseError::UnsupportedStmt(format!(
-                    "identity column `{column_name}` must have an integer type"
-                )));
-            }
+        if column_desc.identity {
+            ColumnCatalog::check_identity_type(&column_name, &column_desc.column_datatype)?;
             if column_desc.default.is_some() {
                 return Err(DatabaseError::UnsupportedStmt(format!(
                     "identity column `{column_name}` cannot have a DEFAULT"
