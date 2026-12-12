@@ -602,7 +602,7 @@ pub fn walk_mut_operator<'a, V: OperatorVisitorMut<'a>>(
         Operator::Values(op) => visitor.visit_values(op),
         Operator::ShowTable => visitor.visit_show_table(),
         Operator::ShowView => visitor.visit_show_view(),
-        Operator::Explain => visitor.visit_explain(children),
+        Operator::Explain(_) => visitor.visit_explain(children),
         Operator::Describe(op) => visitor.visit_describe(op),
         Operator::SetMembership(op) => visitor.visit_set_membership(op, children),
         Operator::Union(op) => visitor.visit_union(op, children),

@@ -19,6 +19,7 @@ use crate::expression::{BinaryOperator, ScalarExpression, TypeCast};
 use crate::planner::MetaArena;
 use crate::planner::{Childrens, Explain, ExprRef, LogicalPlan, PlanArena};
 use crate::types::tuple::Schema;
+use crate::types::visitor::TypeDisplayVisitor;
 use crate::types::LogicalType;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::borrow::Cow;
@@ -91,13 +92,28 @@ impl JoinOperator {
 }
 
 impl Explain for JoinOperator {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} Join{}", self.join_type, self.on.explain(arena))
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        write!(
+            f,
+            "{} Join{}",
+            self.join_type,
+            self.on.explain(arena, type_visitor)
+        )
     }
 }
 
 impl Explain for JoinCondition {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
         match self {
             JoinCondition::On { on, filter } => {
                 if !on.is_empty() {
@@ -106,11 +122,16 @@ impl Explain for JoinCondition {
                         if index > 0 {
                             f.write_str(" AND ")?;
                         }
-                        write!(f, "{} = {}", left.explain(arena), right.explain(arena))?;
+                        write!(
+                            f,
+                            "{} = {}",
+                            left.explain(arena, type_visitor),
+                            right.explain(arena, type_visitor)
+                        )?;
                     }
                 }
                 if let Some(filter) = filter {
-                    write!(f, " Where {}", filter.explain(arena))?;
+                    write!(f, " Where {}", filter.explain(arena, type_visitor))?;
                 }
                 Ok(())
             }

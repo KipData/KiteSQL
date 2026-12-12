@@ -17,6 +17,7 @@ use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
 use crate::planner::{fmt_table, Childrens, Explain, LogicalPlan, MetaArena};
 use crate::types::index::{IndexType, IndexValType};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -71,6 +72,7 @@ impl Explain for CreateIndexOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Create Index On ")?;
@@ -80,7 +82,7 @@ impl Explain for CreateIndexOperator {
             if i > 0 {
                 f.write_str(", ")?;
             }
-            write!(f, "{}", column.explain(arena))?;
+            write!(f, "{}", column.explain(arena, type_visitor))?;
             if let Some(len) = key_ty.prefix_len {
                 write!(f, "({len})")?;
             }

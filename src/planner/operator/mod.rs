@@ -95,6 +95,7 @@ use crate::planner::operator::values::ValuesOperator;
 use crate::planner::operator::visitor::{walk_plan, ChildrenVisit, OperatorVisitor};
 use crate::planner::{fmt_explain_list, Explain, ExprRef, LogicalPlan, MetaArena};
 use crate::types::index::{IndexInfo, IndexMetaRef};
+use crate::types::visitor::{TypeDisplayVisitor, TypeVisitorRef};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::hash::{Hash, Hasher};
 
@@ -117,7 +118,7 @@ pub enum Operator {
     Values(ValuesOperator),
     ShowTable,
     ShowView,
-    Explain,
+    Explain(TypeVisitorRef),
     Describe(DescribeOperator),
     SetMembership(SetMembershipOperator),
     Union(UnionOperator),
@@ -530,6 +531,7 @@ impl Explain for ColumnRef {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        _type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str(&arena.column(*self).full_name(arena))
@@ -540,6 +542,7 @@ impl Explain for IndexMetaRef {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        _type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str(&arena.index(*self).name)
@@ -551,7 +554,7 @@ macro_rules! impl_display_explain {
         $(
             $(#[$meta])*
             impl Explain for $ty {
-                fn fmt<A: MetaArena + ?Sized>(&self, _arena: &A, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                fn fmt<A: MetaArena + ?Sized>(&self, _arena: &A, _type_visitor: &dyn TypeDisplayVisitor, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                     std::fmt::Display::fmt(self, f)
                 }
             }
@@ -578,51 +581,52 @@ impl Explain for Operator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         match self {
             Operator::Dummy => f.write_str("Dummy"),
-            Operator::Aggregate(op) => Explain::fmt(op, arena, f),
-            Operator::ScalarQueryInit(op) => Explain::fmt(op, arena, f),
-            Operator::MarkApply(op) => Explain::fmt(op, arena, f),
-            Operator::IndexProbeJoin(op) => Explain::fmt(op, arena, f),
-            Operator::Filter(op) => Explain::fmt(op, arena, f),
-            Operator::Join(op) => Explain::fmt(op, arena, f),
-            Operator::Project(op) => Explain::fmt(op, arena, f),
-            Operator::ScalarSubquery(op) => Explain::fmt(op, arena, f),
-            Operator::TableScan(op) => Explain::fmt(op, arena, f),
-            Operator::FunctionScan(op) => Explain::fmt(op, arena, f),
-            Operator::Sort(op) => Explain::fmt(op, arena, f),
-            Operator::Limit(op) => Explain::fmt(op, arena, f),
-            Operator::TopK(op) => Explain::fmt(op, arena, f),
-            Operator::Values(op) => Explain::fmt(op, arena, f),
+            Operator::Aggregate(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::ScalarQueryInit(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::MarkApply(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::IndexProbeJoin(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Filter(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Join(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Project(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::ScalarSubquery(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::TableScan(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::FunctionScan(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Sort(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Limit(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::TopK(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Values(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::ShowTable => f.write_str("Show Tables"),
             Operator::ShowView => f.write_str("Show Views"),
-            Operator::Explain => unreachable!(),
-            Operator::Describe(op) => Explain::fmt(op, arena, f),
-            Operator::SetMembership(op) => Explain::fmt(op, arena, f),
-            Operator::Union(op) => Explain::fmt(op, arena, f),
-            Operator::RecursiveCte(op) => Explain::fmt(op, arena, f),
-            Operator::RecursiveScan(op) => Explain::fmt(op, arena, f),
-            Operator::Insert(op) => Explain::fmt(op, arena, f),
-            Operator::Update(op) => Explain::fmt(op, arena, f),
-            Operator::Delete(op) => Explain::fmt(op, arena, f),
-            Operator::Analyze(op) => Explain::fmt(op, arena, f),
-            Operator::AddColumn(op) => Explain::fmt(op, arena, f),
-            Operator::ChangeColumn(op) => Explain::fmt(op, arena, f),
-            Operator::DropColumn(op) => Explain::fmt(op, arena, f),
-            Operator::CreateTable(op) => Explain::fmt(op, arena, f),
-            Operator::CreateIndex(op) => Explain::fmt(op, arena, f),
-            Operator::CreateView(op) => Explain::fmt(op, arena, f),
-            Operator::DropTable(op) => Explain::fmt(op, arena, f),
-            Operator::DropView(op) => Explain::fmt(op, arena, f),
-            Operator::DropIndex(op) => Explain::fmt(op, arena, f),
-            Operator::Truncate(op) => Explain::fmt(op, arena, f),
+            Operator::Explain(_) => unreachable!(),
+            Operator::Describe(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::SetMembership(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Union(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::RecursiveCte(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::RecursiveScan(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Insert(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Update(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Delete(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Analyze(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::AddColumn(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::ChangeColumn(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::DropColumn(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::CreateTable(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::CreateIndex(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::CreateView(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::DropTable(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::DropView(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::DropIndex(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Truncate(op) => Explain::fmt(op, arena, type_visitor, f),
             #[cfg(feature = "copy")]
-            Operator::CopyFromFile(op) => Explain::fmt(op, arena, f),
+            Operator::CopyFromFile(op) => Explain::fmt(op, arena, type_visitor, f),
             #[cfg(feature = "copy")]
-            Operator::CopyToFile(op) => Explain::fmt(op, arena, f),
-            Operator::Window(op) => Explain::fmt(op, arena, f),
+            Operator::CopyToFile(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::Window(op) => Explain::fmt(op, arena, type_visitor, f),
         }
     }
 }
@@ -668,7 +672,7 @@ impl Operator {
             | Operator::Values(_)
             | Operator::ShowTable
             | Operator::ShowView
-            | Operator::Explain
+            | Operator::Explain(_)
             | Operator::Describe(_)
             | Operator::SetMembership(_)
             | Operator::Union(_)
@@ -1059,6 +1063,7 @@ impl Explain for PlanImpl {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         match self {
@@ -1077,7 +1082,9 @@ impl Explain for PlanImpl {
             PlanImpl::ScalarSubquery => f.write_str("ScalarSubquery"),
             PlanImpl::SeqScan => f.write_str("SeqScan"),
             PlanImpl::FunctionScan => f.write_str("FunctionScan"),
-            PlanImpl::IndexScan(index) => write!(f, "IndexScan By {}", index.explain(arena)),
+            PlanImpl::IndexScan(index) => {
+                write!(f, "IndexScan By {}", index.explain(arena, type_visitor))
+            }
             PlanImpl::Sort => f.write_str("Sort"),
             PlanImpl::Limit => f.write_str("Limit"),
             PlanImpl::TopK => f.write_str("TopK"),
@@ -1106,6 +1113,7 @@ impl Explain for SortOption {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         match self {
@@ -1114,7 +1122,7 @@ impl Explain for SortOption {
                 ignore_prefix_len,
             } => {
                 f.write_str("OrderBy: (")?;
-                fmt_explain_list(fields, ", ", arena, f)?;
+                fmt_explain_list(fields, ", ", arena, type_visitor, f)?;
                 write!(f, ") ignore_prefix_len: {ignore_prefix_len}")
             }
             SortOption::Follow => f.write_str("Follow"),
@@ -1127,13 +1135,14 @@ impl Explain for PhysicalOption {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         write!(
             f,
             "{} => (Sort Option: {})",
-            self.plan.explain(arena),
-            self.sort_option.explain(arena)
+            self.plan.explain(arena, type_visitor),
+            self.sort_option.explain(arena, type_visitor)
         )
     }
 }
@@ -1161,6 +1170,7 @@ mod tests {
     use crate::planner::{Childrens, LogicalPlan, TableArenaCell};
     use crate::types::index::{IndexInfo, IndexMeta, IndexMetaRef, IndexType, IndexValType};
     use crate::types::value::DataValue;
+    use crate::types::visitor::DefaultTypeVisitor;
     use crate::types::LogicalType;
 
     #[test]
@@ -1287,16 +1297,26 @@ mod tests {
             ignore_prefix_len: 2,
         };
         assert_eq!(
-            sort_option.explain(&arena).to_string(),
+            sort_option.explain(&arena, &DefaultTypeVisitor).to_string(),
             "OrderBy: (1 Desc Nulls First) ignore_prefix_len: 2"
         );
-        assert_eq!(SortOption::Follow.explain(&arena).to_string(), "Follow");
-        assert_eq!(SortOption::None.explain(&arena).to_string(), "None");
+        assert_eq!(
+            SortOption::Follow
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
+            "Follow"
+        );
+        assert_eq!(
+            SortOption::None
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
+            "None"
+        );
 
         let physical =
             PhysicalOption::new(PlanImpl::TopK, sort_option.clone(), RowCountOption::Unknown);
         assert_eq!(
-            physical.explain(&arena).to_string(),
+            physical.explain(&arena, &DefaultTypeVisitor).to_string(),
             "TopK => (Sort Option: OrderBy: (1 Desc Nulls First) ignore_prefix_len: 2)"
         );
         assert_eq!(physical.sort_option(), &sort_option);
@@ -1340,7 +1360,10 @@ mod tests {
         ];
 
         for (plan, expected) in cases {
-            assert_eq!(plan.explain(&arena).to_string(), expected);
+            assert_eq!(
+                plan.explain(&arena, &DefaultTypeVisitor).to_string(),
+                expected
+            );
         }
 
         let meta = arena.alloc_index(IndexMeta {
@@ -1354,18 +1377,22 @@ mod tests {
         });
         assert_eq!(
             PlanImpl::IndexScan(Box::new(index_info(meta)))
-                .explain(&arena)
+                .explain(&arena, &DefaultTypeVisitor)
                 .to_string(),
             "IndexScan By idx_users_id => EMPTY"
         );
         #[cfg(feature = "copy")]
         {
             assert_eq!(
-                PlanImpl::CopyFromFile.explain(&arena).to_string(),
+                PlanImpl::CopyFromFile
+                    .explain(&arena, &DefaultTypeVisitor)
+                    .to_string(),
                 "CopyFromFile"
             );
             assert_eq!(
-                PlanImpl::CopyToFile.explain(&arena).to_string(),
+                PlanImpl::CopyToFile
+                    .explain(&arena, &DefaultTypeVisitor)
+                    .to_string(),
                 "CopyToFile"
             );
         }
@@ -1585,7 +1612,9 @@ mod tests {
         });
         assert_eq!(referenced_columns(&recursive_cte, &mut arena)?, schema);
         assert_eq!(
-            recursive_cte.explain(&arena).to_string(),
+            recursive_cte
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Recursive CTE: [value, depth]"
         );
 
@@ -1594,7 +1623,9 @@ mod tests {
         });
         assert_eq!(referenced_columns(&recursive_scan, &mut arena)?, schema);
         assert_eq!(
-            recursive_scan.explain(&arena).to_string(),
+            recursive_scan
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Recursive Scan: [value, depth]"
         );
 
@@ -1637,7 +1668,13 @@ mod tests {
         assert_eq!(all.to_string(), "MarkAllApply");
 
         let in_plan = MarkApplyOperator::build_in(left.clone(), right.clone(), output, vec![one]);
-        assert_eq!(in_plan.operator.explain(&arena).to_string(), "MarkAnyApply");
+        assert_eq!(
+            in_plan
+                .operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
+            "MarkAnyApply"
+        );
         assert!(matches!(*in_plan.childrens, Childrens::Twins { .. }));
 
         let all_plan = MarkApplyOperator::build_quantified(
@@ -1648,7 +1685,10 @@ mod tests {
             vec![one],
         );
         assert_eq!(
-            all_plan.operator.explain(&arena).to_string(),
+            all_plan
+                .operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "MarkAllApply"
         );
         assert!(matches!(*all_plan.childrens, Childrens::Twins { .. }));
@@ -1749,7 +1789,10 @@ mod tests {
         ];
 
         for (operator, expected) in cases {
-            assert_eq!(operator.explain(&arena).to_string(), expected);
+            assert_eq!(
+                operator.explain(&arena, &DefaultTypeVisitor).to_string(),
+                expected
+            );
         }
     }
 
@@ -1794,7 +1837,10 @@ mod tests {
                 "Delete users",
             ),
             (
-                Operator::Describe(DescribeOperator { table_id: 0 }),
+                Operator::Describe(DescribeOperator {
+                    table_id: 0,
+                    type_visitor: Default::default(),
+                }),
                 "Describe users",
             ),
             (
@@ -1821,7 +1867,10 @@ mod tests {
         ];
 
         for (operator, expected) in cases {
-            assert_eq!(operator.explain(&arena).to_string(), expected);
+            assert_eq!(
+                operator.explain(&arena, &DefaultTypeVisitor).to_string(),
+                expected
+            );
         }
     }
 
@@ -1845,14 +1894,17 @@ mod tests {
             sort_fields: vec![descending_nulls_first.clone(), ascending_nulls_last.clone()],
         });
         assert_eq!(
-            sort.explain(&arena).to_string(),
+            sort.explain(&arena, &DefaultTypeVisitor).to_string(),
             "Sort By 9 Desc Nulls First, 1 Asc Nulls Last"
         );
 
         let child = LogicalPlan::new(Operator::ShowTable, Childrens::None);
         let top_k = TopKOperator::build(vec![descending_nulls_first], 5, Some(2), child);
         assert_eq!(
-            top_k.operator.explain(&arena).to_string(),
+            top_k
+                .operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Top 5, Offset 2, Sort By 9 Desc Nulls First"
         );
         assert!(matches!(*top_k.childrens, Childrens::Only(_)));
@@ -1863,7 +1915,9 @@ mod tests {
             offset: None,
         });
         assert_eq!(
-            top_k_without_offset.explain(&arena).to_string(),
+            top_k_without_offset
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Top 3, Sort By 1 Asc Nulls Last"
         );
     }
@@ -1880,7 +1934,9 @@ mod tests {
         );
 
         assert_eq!(
-            plan.operator.explain(&arena).to_string(),
+            plan.operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Drop Index idx_users_id On users, If Exists: true"
         );
         assert!(matches!(*plan.childrens, Childrens::None));
@@ -1904,7 +1960,9 @@ mod tests {
         let plan = FunctionScanOperator::build(table_function);
 
         assert_eq!(
-            plan.operator.explain(&arena).to_string(),
+            plan.operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Function Scan: numbers"
         );
         assert!(matches!(*plan.childrens, Childrens::None));
@@ -1928,7 +1986,9 @@ mod tests {
         );
 
         assert_eq!(
-            plan.operator.explain(&arena).to_string(),
+            plan.operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "Intersect: [left_id]"
         );
         assert!(matches!(*plan.childrens, Childrens::Twins { .. }));
@@ -1938,7 +1998,7 @@ mod tests {
                 left_schema_ref: vec![left_col],
                 _right_schema_ref: vec![right_col],
             })
-            .explain(&arena)
+            .explain(&arena, &DefaultTypeVisitor)
             .to_string(),
             "Except: [left_id]"
         );
@@ -1958,14 +2018,20 @@ mod tests {
         });
         let apply = ScalarQueryInitOperator::build(left.clone(), right, value, Vec::new());
         assert_eq!(
-            apply.operator.explain(&arena).to_string(),
+            apply
+                .operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "ScalarQueryInit InitValue(1:0)"
         );
         assert!(matches!(*apply.childrens, Childrens::Twins { .. }));
 
         let subquery = ScalarSubqueryOperator::build(left);
         assert_eq!(
-            subquery.operator.explain(&arena).to_string(),
+            subquery
+                .operator
+                .explain(&arena, &DefaultTypeVisitor)
+                .to_string(),
             "ScalarSubquery"
         );
         assert!(matches!(*subquery.childrens, Childrens::Only(_)));
@@ -1997,7 +2063,7 @@ mod tests {
         });
 
         assert_eq!(
-            operator.explain(&arena).to_string(),
+            operator.explain(&arena, &DefaultTypeVisitor).to_string(),
             "Copy /tmp/users.csv -> users [id, name]"
         );
         assert_eq!(
@@ -2012,7 +2078,7 @@ mod tests {
                     },
                 },
             })
-            .explain(&arena)
+            .explain(&arena, &DefaultTypeVisitor)
             .to_string(),
             "Copy To /tmp/output.csv"
         );

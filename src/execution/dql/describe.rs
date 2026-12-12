@@ -19,6 +19,7 @@ use crate::planner::operator::describe::DescribeOperator;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::value::{DataValue, Utf8Type};
+use crate::types::visitor::{TypeDisplayVisitor, TypeVisitorRef};
 use crate::types::CharLengthUnits;
 use std::sync::LazyLock;
 
@@ -42,6 +43,7 @@ static EMPTY_KEY_TYPE: LazyLock<DataValue> = LazyLock::new(|| DataValue::Utf8 {
 
 pub struct Describe {
     table_id: TableId,
+    type_visitor: TypeVisitorRef,
     columns: Option<Vec<ColumnRef>>,
     cursor: usize,
 }
@@ -50,6 +52,7 @@ impl From<&DescribeOperator> for Describe {
     fn from(op: &DescribeOperator) -> Self {
         Describe {
             table_id: op.table_id,
+            type_visitor: op.type_visitor,
             columns: None,
             cursor: 0,
         }
@@ -111,7 +114,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Describe {
         let output = arena.output_tuple_mut();
         output.pk = None;
         output.values.clear();
-        fill_describe_row(&mut output.values, column, default);
+        fill_describe_row(&mut output.values, column, &*self.type_visitor, default);
 
         arena.resume();
         Ok(())
@@ -127,7 +130,12 @@ fn describe_default(column: &ColumnCatalog, arena: &(dyn MetaArena + '_)) -> Str
         .unwrap_or_else(|| "NULL".to_string())
 }
 
-fn fill_describe_row(values: &mut Vec<DataValue>, column: &ColumnCatalog, default: String) {
+fn fill_describe_row(
+    values: &mut Vec<DataValue>,
+    column: &ColumnCatalog,
+    type_visitor: &dyn TypeDisplayVisitor,
+    default: String,
+) {
     let datatype = column.datatype();
 
     values.push(DataValue::Utf8 {
@@ -136,7 +144,7 @@ fn fill_describe_row(values: &mut Vec<DataValue>, column: &ColumnCatalog, defaul
         unit: CharLengthUnits::Characters,
     });
     values.push(DataValue::Utf8 {
-        value: datatype.to_string().into(),
+        value: datatype.display_with(type_visitor).to_string().into(),
         ty: Utf8Type::Variable(None),
         unit: CharLengthUnits::Characters,
     });

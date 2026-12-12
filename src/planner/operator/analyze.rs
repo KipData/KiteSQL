@@ -16,6 +16,7 @@ use crate::catalog::TableId;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, fmt_table, Explain};
 use crate::types::index::IndexMetaRef;
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 use ordered_float::OrderedFloat;
 
@@ -32,12 +33,13 @@ impl Explain for AnalyzeOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Analyze ")?;
         fmt_table(self.table_id, arena, f)?;
         f.write_str(" -> [")?;
-        fmt_explain_list(&self.index_metas, ", ", arena, f)?;
+        fmt_explain_list(&self.index_metas, ", ", arena, type_visitor, f)?;
         f.write_str("]")
     }
 }

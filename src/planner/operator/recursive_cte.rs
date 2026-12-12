@@ -16,6 +16,7 @@ use crate::planner::operator::Operator;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Childrens, Explain, LogicalPlan};
 use crate::types::tuple::Schema;
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -39,10 +40,11 @@ impl Explain for RecursiveCteOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Recursive CTE: [")?;
-        fmt_explain_list(&self.schema_ref, ", ", arena, f)?;
+        fmt_explain_list(&self.schema_ref, ", ", arena, type_visitor, f)?;
         f.write_str("]")
     }
 }
@@ -56,10 +58,11 @@ impl Explain for RecursiveScanOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Recursive Scan: [")?;
-        fmt_explain_list(&self.schema_ref, ", ", arena, f)?;
+        fmt_explain_list(&self.schema_ref, ", ", arena, type_visitor, f)?;
         f.write_str("]")
     }
 }

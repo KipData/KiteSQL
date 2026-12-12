@@ -15,6 +15,7 @@
 use crate::catalog::TableId;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_table, Explain, ExprRef};
+use crate::types::visitor::TypeDisplayVisitor;
 use crate::types::LogicalType;
 use kite_sql_serde_macros::ReferenceSerialization;
 
@@ -46,6 +47,7 @@ impl Explain for ChangeColumnOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         write!(f, "Change {} -> ", self.old_column_name)?;
@@ -53,7 +55,7 @@ impl Explain for ChangeColumnOperator {
         write!(f, ".{} ({}, ", self.new_column_name, self.data_type)?;
         match &self.default_change {
             DefaultChange::NoChange => f.write_str("NoChange")?,
-            DefaultChange::Set(expr) => write!(f, "Set({})", expr.explain(arena))?,
+            DefaultChange::Set(expr) => write!(f, "Set({})", expr.explain(arena, type_visitor))?,
             DefaultChange::Drop => f.write_str("Drop")?,
         }
         write!(f, ", {:?})", self.not_null_change)

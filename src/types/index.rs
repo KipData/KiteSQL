@@ -22,6 +22,7 @@ use crate::planner::ExprRef;
 use crate::planner::MetaArena;
 use crate::types::tuple::TupleLike;
 use crate::types::value::DataValue;
+use crate::types::visitor::TypeDisplayVisitor;
 use crate::types::{ColumnId, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::borrow::Cow;
@@ -251,8 +252,13 @@ impl IndexInfo {
 }
 
 impl Explain for IndexInfo {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut Formatter<'_>) -> fmt::Result {
-        write!(f, "{} => ", self.meta.explain(arena))?;
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut Formatter<'_>,
+    ) -> fmt::Result {
+        write!(f, "{} => ", self.meta.explain(arena, type_visitor))?;
         match &self.lookup {
             Some(IndexLookup::Static(range)) => write!(f, "{range}")?,
             Some(IndexLookup::Probe) => f.write_str("Probe ?")?,
@@ -355,18 +361,32 @@ mod tests {
 
         let mut empty = index_info(None);
         empty.meta = index_ref;
-        assert_eq!(empty.explain(&arena).to_string(), "idx_t => EMPTY");
+        assert_eq!(
+            empty
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
+                .to_string(),
+            "idx_t => EMPTY"
+        );
 
         let mut probe = index_info(Some(IndexLookup::Probe));
         probe.meta = index_ref;
-        assert_eq!(probe.explain(&arena).to_string(), "idx_t => Probe ?");
+        assert_eq!(
+            probe
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
+                .to_string(),
+            "idx_t => Probe ?"
+        );
 
         let mut info = index_info(Some(IndexLookup::Static(Range::Eq(
             DataValue::Int32(1).into(),
         ))));
         info.meta = index_ref;
         info.covered = true;
-        assert_eq!(info.explain(&arena).to_string(), "idx_t => 1 Covered");
+        assert_eq!(
+            info.explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
+                .to_string(),
+            "idx_t => 1 Covered"
+        );
 
         let value = DataValue::Int32(1);
         let index = Index::new(9, std::slice::from_ref(&value), IndexType::Unique);

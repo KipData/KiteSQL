@@ -1293,7 +1293,9 @@ pub(crate) fn build_read<'a, B: ExecBuilder>(
         Operator::Window(op) => read!(Window<'a>, (op, plan.childrens.only())),
         Operator::ShowTable => read!(ShowTables, ()),
         Operator::ShowView => read!(ShowViews, ()),
-        Operator::Explain => read!(Explain<'a>, plan.childrens.only()),
+        Operator::Explain(type_visitor) => {
+            read!(Explain<'a>, (*type_visitor, plan.childrens.only()))
+        }
         Operator::Describe(op) => read!(Describe, op),
         Operator::Union(_) => read!(Union<'a>, plan.childrens.twins()),
         Operator::RecursiveCte(_) => {

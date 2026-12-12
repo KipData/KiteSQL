@@ -15,6 +15,7 @@
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Explain, ExprRef};
 use crate::types::tuple::Schema;
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt::{self, Formatter};
 
@@ -41,7 +42,12 @@ impl ValuesOperator {
 }
 
 impl Explain for ValuesOperator {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut Formatter) -> fmt::Result {
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut Formatter,
+    ) -> fmt::Result {
         f.write_str("Values ")?;
         let width = self.schema_ref.len();
         for i in 0..self.row_count {
@@ -50,7 +56,7 @@ impl Explain for ValuesOperator {
                 f.write_str(", ")?;
             }
             f.write_str("[")?;
-            fmt_explain_list(row, ", ", arena, f)?;
+            fmt_explain_list(row, ", ", arena, type_visitor, f)?;
             f.write_str("]")?;
         }
         write!(f, ", RowsLen: {}", self.row_count)

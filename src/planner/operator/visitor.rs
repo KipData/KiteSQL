@@ -575,7 +575,7 @@ pub fn walk_operator<'a, V: OperatorVisitor<'a>>(
         Operator::Values(op) => visitor.visit_values(op),
         Operator::ShowTable => visitor.visit_show_table(),
         Operator::ShowView => visitor.visit_show_view(),
-        Operator::Explain => visitor.visit_explain(children),
+        Operator::Explain(_) => visitor.visit_explain(children),
         Operator::Describe(op) => visitor.visit_describe(op),
         Operator::SetMembership(op) => visitor.visit_set_membership(op, children),
         Operator::Union(op) => visitor.visit_union(op, children),
@@ -734,8 +734,11 @@ pub(crate) mod tests {
             }),
             Operator::ShowTable,
             Operator::ShowView,
-            Operator::Explain,
-            Operator::Describe(DescribeOperator { table_id: 0 }),
+            Operator::Explain(Default::default()),
+            Operator::Describe(DescribeOperator {
+                table_id: 0,
+                type_visitor: Default::default(),
+            }),
             Operator::SetMembership(SetMembershipOperator {
                 kind: SetMembershipKind::Intersect,
                 left_schema_ref: vec![column_ref],

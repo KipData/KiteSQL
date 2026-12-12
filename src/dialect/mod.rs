@@ -19,6 +19,7 @@ use crate::expression::agg::AggKind;
 use crate::parser::generic::SqlParser;
 #[cfg(feature = "sqlite-parser")]
 use crate::parser::sqlite;
+use crate::types::visitor::{DefaultTypeVisitor, TypeDisplayVisitor};
 use crate::types::LogicalType;
 #[cfg(feature = "parser")]
 use sqlparser::dialect::GenericDialect;
@@ -128,6 +129,18 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn aggregate_types(&self, _kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
         ComputeTypes::default()
     }
+
+    /// Returns the visitor `DESCRIBE` and `EXPLAIN` write column and cast types with.
+    ///
+    /// Called by the binder for each `DESCRIBE` and `EXPLAIN`. A visitor without state can be
+    /// returned as `&MyVisitor`. Result column names keep
+    /// KiteSQL's own type names.
+    ///
+    /// The default implementation returns [`DefaultTypeVisitor`], which writes KiteSQL's own
+    /// type names.
+    fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        &DefaultTypeVisitor
+    }
 }
 
 /// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
@@ -230,6 +243,7 @@ pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
     fn erased_divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
     fn erased_modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
     fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes;
+    fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor;
 }
 
 impl<D: SqlDialect> ErasedSqlDialect for D {
@@ -283,6 +297,10 @@ impl<D: SqlDialect> ErasedSqlDialect for D {
 
     fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
         self.aggregate_types(kind, arg)
+    }
+
+    fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        self.type_visitor()
     }
 }
 
@@ -395,6 +413,10 @@ impl SqlDialect for DynDialect {
 
     fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
         self.current().erased_aggregate_types(kind, arg)
+    }
+
+    fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        self.current().erased_type_visitor()
     }
 }
 
@@ -518,6 +540,84 @@ mod tests {
         assert!(query(&db, sql).await.is_err());
         assert!(db.switch_dialect("test"));
         assert_eq!(query(&db, sql).await?, vec![vec![DataValue::Int32(7)]]);
+
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct TypeNameDialect;
+
+    struct UpperTypes;
+
+    impl crate::types::visitor::TypeDisplayVisitor for UpperTypes {
+        fn visit_integer(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("INT")
+        }
+
+        fn visit_varchar(
+            &self,
+            len: Option<u32>,
+            _unit: crate::types::CharLengthUnits,
+            f: &mut std::fmt::Formatter<'_>,
+        ) -> std::fmt::Result {
+            match len {
+                Some(len) => write!(f, "VARCHAR({len})"),
+                None => f.write_str("TEXT"),
+            }
+        }
+    }
+
+    impl SqlDialect for TypeNameDialect {
+        fn name(&self) -> &str {
+            "test_type_names"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn type_visitor(&self) -> &'static dyn crate::types::visitor::TypeDisplayVisitor {
+            &UpperTypes
+        }
+    }
+
+    #[test]
+    async fn type_visitor_names_types_in_describe_and_explain() -> Result<(), DatabaseError> {
+        let mut dialect = DynDialect::new();
+        dialect.register(TypeNameDialect);
+        assert!(dialect.switch("test_type_names"));
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(dialect)
+            .build_in_memory()
+            .await?;
+        db.ddl("create table t (id int primary key, v varchar(20), b bigint)")
+            .await?;
+
+        let types = query(&db, "describe t")
+            .await?
+            .into_iter()
+            .map(|mut row| row.swap_remove(1))
+            .collect::<Vec<_>>();
+        // Types the visitor does not override keep KiteSQL's own names.
+        assert_eq!(
+            types,
+            vec![
+                DataValue::from("INT".to_string()),
+                DataValue::from("VARCHAR(20)".to_string()),
+                DataValue::from(LogicalType::Bigint.to_string()),
+            ]
+        );
+
+        let plan = query(&db, "explain select cast(b as int) from t").await?;
+        let DataValue::Utf8 { value, .. } = &plan[0][0] else {
+            unreachable!()
+        };
+        assert!(value.contains("cast (t.b as INT)"), "{value}");
+
+        // Result column names keep KiteSQL's own type names.
+        let iter = db.run("select cast(b as int) from t").await?;
+        iter.schema(|schema| assert_eq!(schema.get(0).unwrap().name(), "cast (t.b as Integer)"));
+        iter.done().await?;
 
         Ok(())
     }

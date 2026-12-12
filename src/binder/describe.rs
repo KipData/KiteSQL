@@ -19,6 +19,7 @@ use crate::planner::operator::describe::DescribeOperator;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
+use crate::types::visitor::TypeVisitorRef;
 use crate::types::LogicalType;
 
 impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
@@ -28,6 +29,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         Ok(LogicalPlan::new(
             Operator::Describe(DescribeOperator {
                 table_id: self.context.table_id(table_name)?,
+                type_visitor: TypeVisitorRef::new(self.context.dialect.type_visitor()),
             }),
             Childrens::None,
         ))

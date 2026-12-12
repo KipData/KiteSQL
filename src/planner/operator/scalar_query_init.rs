@@ -15,6 +15,7 @@
 use super::Operator;
 use crate::expression::ScalarExpression;
 use crate::planner::{Childrens, Explain, ExprRef, LogicalPlan, MetaArena, ScalarQueryRef};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
 
@@ -52,7 +53,16 @@ impl ScalarQueryInitOperator {
 }
 
 impl Explain for ScalarQueryInitOperator {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "ScalarQueryInit {}", self.value.explain(arena))
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        write!(
+            f,
+            "ScalarQueryInit {}",
+            self.value.explain(arena, type_visitor)
+        )
     }
 }

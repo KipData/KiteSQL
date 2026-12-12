@@ -1391,7 +1391,7 @@ impl<'a, S: Storage, D: SqlDialect> BindSource for &'a Database<S, D> {
             .storage
             .transaction_with_isolation(self.transaction_isolation, true)?;
         let (plan, mut arena) = self.state.build_plan(params, &transaction, build)?;
-        Ok(plan.explain(&mut arena, 0))
+        Ok(plan.explain(&mut arena, self.state.dialect().type_visitor(), 0))
     }
 }
 
@@ -1847,7 +1847,7 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
         ) -> Result<LogicalPlan, DatabaseError>,
     {
         let (plan, mut arena) = self.state.build_plan(params, &self.inner, build)?;
-        Ok(plan.explain(&mut arena, 0))
+        Ok(plan.explain(&mut arena, self.state.dialect().type_visitor(), 0))
     }
 }
 

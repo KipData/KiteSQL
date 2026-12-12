@@ -21,6 +21,7 @@ use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, fmt_table, Childrens, Explain, ExprRef, LogicalPlan};
 use crate::storage::{Bounds, TupleDeserializers};
 use crate::types::index::IndexInfo;
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -107,15 +108,16 @@ impl Explain for TableScanOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("TableScan ")?;
         fmt_table(self.table_id, arena, f)?;
         f.write_str(" -> [")?;
-        fmt_explain_list(self.columns(), ", ", arena, f)?;
+        fmt_explain_list(self.columns(), ", ", arena, type_visitor, f)?;
         f.write_str("]")?;
         if let Some(predicate) = self.predicate {
-            write!(f, ", Filter: {}", predicate.explain(arena))?;
+            write!(f, ", Filter: {}", predicate.explain(arena, type_visitor))?;
         }
         let (offset, limit) = self.limit;
         if let Some(limit) = limit {

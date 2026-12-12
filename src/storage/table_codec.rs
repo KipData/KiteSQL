@@ -1641,8 +1641,16 @@ mod tests {
             })?;
 
             assert_eq!(
-                normalize_explain(view.plan.explain(&mut plan_arena, 0)),
-                normalize_explain(decoded.plan.explain(&mut decode_arena, 0))
+                normalize_explain(view.plan.explain(
+                    &mut plan_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                )),
+                normalize_explain(decoded.plan.explain(
+                    &mut decode_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                ))
             );
             assert_eq!(view.schema.len(), decoded.schema.len());
         }
@@ -1663,8 +1671,16 @@ mod tests {
             })?;
 
             assert_eq!(
-                normalize_explain(view.plan.explain(&mut plan_arena, 0)),
-                normalize_explain(decoded.plan.explain(&mut decode_arena, 0))
+                normalize_explain(view.plan.explain(
+                    &mut plan_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                )),
+                normalize_explain(decoded.plan.explain(
+                    &mut decode_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                ))
             );
             assert_eq!(view.schema.len(), decoded.schema.len());
         }
@@ -1685,8 +1701,16 @@ mod tests {
             })?;
 
             assert_eq!(
-                normalize_explain(view.plan.explain(&mut plan_arena, 0)),
-                normalize_explain(decoded.plan.explain(&mut decode_arena, 0))
+                normalize_explain(view.plan.explain(
+                    &mut plan_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                )),
+                normalize_explain(decoded.plan.explain(
+                    &mut decode_arena,
+                    &crate::types::visitor::DefaultTypeVisitor,
+                    0
+                ))
             );
             assert_eq!(view.schema.len(), decoded.schema.len());
         }

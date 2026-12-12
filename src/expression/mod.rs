@@ -26,6 +26,7 @@ use crate::types::evaluator::{
     UnaryEvaluatorRef,
 };
 use crate::types::value::DataValue;
+use crate::types::visitor::{DefaultTypeVisitor, TypeDisplayVisitor};
 use crate::types::{CharLengthUnits, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 #[cfg(feature = "decimal")]
@@ -546,17 +547,23 @@ impl ScalarExpression {
 }
 
 impl Explain for ExprRef {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
         fn write_exprs<A: MetaArena + ?Sized>(
             exprs: &[ExprRef],
             arena: &A,
+            type_visitor: &dyn TypeDisplayVisitor,
             f: &mut fmt::Formatter<'_>,
         ) -> fmt::Result {
             for (index, expr) in exprs.iter().enumerate() {
                 if index > 0 {
                     f.write_str(", ")?;
                 }
-                write!(f, "{}", expr.explain(arena))?;
+                write!(f, "{}", expr.explain(arena, type_visitor))?;
             }
             Ok(())
         }
@@ -566,26 +573,33 @@ impl Explain for ExprRef {
             ScalarExpression::InitValue { id, .. } => write!(f, "InitValue({id})"),
             ScalarExpression::OuterValue { id, .. } => write!(f, "OuterValue({id})"),
             ScalarExpression::OuterParam { id, .. } => write!(f, "OuterParam({id})"),
-            ScalarExpression::ColumnRef { column, .. } => Explain::fmt(column, arena, f),
+            ScalarExpression::ColumnRef { column, .. } => {
+                Explain::fmt(column, arena, type_visitor, f)
+            }
             ScalarExpression::Alias { alias, expr } => match alias {
                 AliasType::Name(alias) => f.write_str(alias),
                 AliasType::Column(column) => {
-                    write!(f, "({}) as (", expr.explain(arena))?;
-                    Explain::fmt(column, arena, f)?;
+                    write!(f, "({}) as (", expr.explain(arena, type_visitor))?;
+                    Explain::fmt(column, arena, type_visitor, f)?;
                     f.write_str(")")
                 }
             },
             ScalarExpression::TypeCast { expr, ty, .. } => {
-                write!(f, "cast ({} as {ty})", expr.explain(arena))
+                write!(
+                    f,
+                    "cast ({} as {})",
+                    expr.explain(arena, type_visitor),
+                    ty.display_with(type_visitor)
+                )
             }
             ScalarExpression::IsNull { expr, negated } => write!(
                 f,
                 "{} {}",
-                expr.explain(arena),
+                expr.explain(arena, type_visitor),
                 if *negated { "is not null" } else { "is null" }
             ),
             ScalarExpression::Unary { expr, op, .. } => {
-                write!(f, "{}{}", op, expr.explain(arena))
+                write!(f, "{}{}", op, expr.explain(arena, type_visitor))
             }
             ScalarExpression::Binary {
                 left_expr,
@@ -595,8 +609,8 @@ impl Explain for ExprRef {
             } => write!(
                 f,
                 "({} {op} {})",
-                left_expr.explain(arena),
-                right_expr.explain(arena)
+                left_expr.explain(arena, type_visitor),
+                right_expr.explain(arena, type_visitor)
             ),
             ScalarExpression::AggCall {
                 args,
@@ -613,22 +627,22 @@ impl Explain for ExprRef {
                     f.write_str("distinct ")?;
                 }
                 let (args, order_keys) = args.split_at(args.len() - order_by.len());
-                write_exprs(args, arena, f)?;
+                write_exprs(args, arena, type_visitor, f)?;
                 for (index, (order_key, order)) in order_keys.iter().zip(order_by).enumerate() {
                     f.write_str(if index > 0 { ", " } else { " order by " })?;
                     let field = SortField::new(*order_key, order.asc, order.nulls_first);
-                    write!(f, "{}", field.explain(arena))?;
+                    write!(f, "{}", field.explain(arena, type_visitor))?;
                 }
                 f.write_str(")")
             }
             ScalarExpression::WindowCall(window) => {
                 write!(f, "{}(", window.function.kind.name())?;
-                write_exprs(&window.function.args, arena, f)?;
+                write_exprs(&window.function.args, arena, type_visitor, f)?;
                 f.write_str(") over (")?;
                 let mut has_spec = false;
                 if !window.spec.partition_by.is_empty() {
                     f.write_str("partition by ")?;
-                    write_exprs(&window.spec.partition_by, arena, f)?;
+                    write_exprs(&window.spec.partition_by, arena, type_visitor, f)?;
                     has_spec = true;
                 }
                 if !window.spec.order_by.is_empty() {
@@ -640,7 +654,7 @@ impl Explain for ExprRef {
                         if index > 0 {
                             f.write_str(", ")?;
                         }
-                        write!(f, "{}", field.explain(arena))?;
+                        write!(f, "{}", field.explain(arena, type_visitor))?;
                     }
                 }
                 f.write_str(")")
@@ -654,10 +668,10 @@ impl Explain for ExprRef {
                 write!(
                     f,
                     "{} {} (",
-                    expr.explain(arena),
+                    expr.explain(arena, type_visitor),
                     if *negated { "not in" } else { "in" }
                 )?;
-                write_exprs(args, arena, f)?;
+                write_exprs(args, arena, type_visitor, f)?;
                 f.write_str(")")
             }
             ScalarExpression::Between {
@@ -669,30 +683,30 @@ impl Explain for ExprRef {
             } => write!(
                 f,
                 "{} {} [{}, {}]",
-                expr.explain(arena),
+                expr.explain(arena, type_visitor),
                 if *negated { "not between" } else { "between" },
-                left_expr.explain(arena),
-                right_expr.explain(arena)
+                left_expr.explain(arena, type_visitor),
+                right_expr.explain(arena, type_visitor)
             ),
             ScalarExpression::SubString {
                 expr,
                 for_expr,
                 from_expr,
             } => {
-                write!(f, "substring({}", expr.explain(arena))?;
+                write!(f, "substring({}", expr.explain(arena, type_visitor))?;
                 if let Some(from_expr) = from_expr {
-                    write!(f, ", from: {}", from_expr.explain(arena))?;
+                    write!(f, ", from: {}", from_expr.explain(arena, type_visitor))?;
                 }
                 if let Some(for_expr) = for_expr {
-                    write!(f, ", for: {}", for_expr.explain(arena))?;
+                    write!(f, ", for: {}", for_expr.explain(arena, type_visitor))?;
                 }
                 f.write_str(")")
             }
             ScalarExpression::Position { expr, in_expr } => write!(
                 f,
                 "position({} in {})",
-                expr.explain(arena),
-                in_expr.explain(arena)
+                expr.explain(arena, type_visitor),
+                in_expr.explain(arena, type_visitor)
             ),
             ScalarExpression::Trim {
                 expr,
@@ -701,7 +715,7 @@ impl Explain for ExprRef {
             } => {
                 let trim_what = trim_what_expr
                     .as_ref()
-                    .map(|expr| expr.explain(arena).to_string())
+                    .map(|expr| expr.explain(arena, type_visitor).to_string())
                     .unwrap_or_else(|| " ".to_string());
 
                 f.write_str("trim(")?;
@@ -712,22 +726,22 @@ impl Explain for ExprRef {
                     None if !trim_what.is_empty() => write!(f, "'{trim_what}' from")?,
                     None => {}
                 }
-                write!(f, " {})", expr.explain(arena))
+                write!(f, " {})", expr.explain(arena, type_visitor))
             }
             ScalarExpression::Empty => unreachable!(),
             ScalarExpression::Tuple(args) => {
                 f.write_str("(")?;
-                write_exprs(args, arena, f)?;
+                write_exprs(args, arena, type_visitor, f)?;
                 f.write_str(")")
             }
             ScalarExpression::ScalaFunction(ScalarFunction { args, inner }) => {
                 write!(f, "{}(", inner.summary().name)?;
-                write_exprs(args, arena, f)?;
+                write_exprs(args, arena, type_visitor, f)?;
                 f.write_str(")")
             }
             ScalarExpression::TableFunction(TableFunction { args, catalog }) => {
                 write!(f, "{}(", catalog.inner.summary().name)?;
-                write_exprs(args, arena, f)?;
+                write_exprs(args, arena, type_visitor, f)?;
                 f.write_str(")")
             }
             ScalarExpression::If {
@@ -738,9 +752,9 @@ impl Explain for ExprRef {
             } => write!(
                 f,
                 "if {} ({}, {})",
-                condition.explain(arena),
-                left_expr.explain(arena),
-                right_expr.explain(arena)
+                condition.explain(arena, type_visitor),
+                left_expr.explain(arena, type_visitor),
+                right_expr.explain(arena, type_visitor)
             ),
             ScalarExpression::IfNull {
                 left_expr,
@@ -754,12 +768,12 @@ impl Explain for ExprRef {
             } => write!(
                 f,
                 "ifnull({}, {})",
-                left_expr.explain(arena),
-                right_expr.explain(arena)
+                left_expr.explain(arena, type_visitor),
+                right_expr.explain(arena, type_visitor)
             ),
             ScalarExpression::Coalesce { exprs, .. } => {
                 f.write_str("coalesce(")?;
-                write_exprs(exprs, arena, f)?;
+                write_exprs(exprs, arena, type_visitor, f)?;
                 f.write_str(")")
             }
             ScalarExpression::CaseWhen {
@@ -770,7 +784,7 @@ impl Explain for ExprRef {
             } => {
                 f.write_str("case ")?;
                 if let Some(operand_expr) = operand_expr {
-                    write!(f, "{} ", operand_expr.explain(arena))?;
+                    write!(f, "{} ", operand_expr.explain(arena, type_visitor))?;
                 }
                 for (index, (when_expr, then_expr)) in expr_pairs.iter().enumerate() {
                     if index > 0 {
@@ -779,13 +793,13 @@ impl Explain for ExprRef {
                     write!(
                         f,
                         "when {} then {}",
-                        when_expr.explain(arena),
-                        then_expr.explain(arena)
+                        when_expr.explain(arena, type_visitor),
+                        then_expr.explain(arena, type_visitor)
                     )?;
                 }
                 f.write_str(" ")?;
                 if let Some(else_expr) = else_expr {
-                    write!(f, "else {} ", else_expr.explain(arena))?;
+                    write!(f, "else {} ", else_expr.explain(arena, type_visitor))?;
                 }
                 f.write_str("end")
             }
@@ -990,7 +1004,7 @@ impl ExprRef {
     }
 
     pub fn output_name<A: MetaArena + ?Sized>(self, arena: &A) -> String {
-        self.explain(arena).to_string()
+        self.explain(arena, &DefaultTypeVisitor).to_string()
     }
 
     pub fn output_column_ref<A: MetaArena + ?Sized>(self, arena: &mut A) -> ColumnRef {

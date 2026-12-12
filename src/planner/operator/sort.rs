@@ -14,6 +14,7 @@
 
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Explain, ExprRef};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -68,10 +69,11 @@ impl Explain for SortOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Sort By ")?;
-        fmt_explain_list(&self.sort_fields, ", ", arena, f)
+        fmt_explain_list(&self.sort_fields, ", ", arena, type_visitor, f)
     }
 }
 
@@ -79,6 +81,7 @@ impl Explain for SortField {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         let direction = if self.asc { "Asc" } else { "Desc" };
@@ -87,6 +90,10 @@ impl Explain for SortField {
         } else {
             "Nulls Last"
         };
-        write!(f, "{} {direction} {nulls}", self.expr.explain(arena))
+        write!(
+            f,
+            "{} {direction} {nulls}",
+            self.expr.explain(arena, type_visitor)
+        )
     }
 }

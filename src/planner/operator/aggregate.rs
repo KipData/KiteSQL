@@ -15,6 +15,7 @@
 use crate::planner::operator::Operator;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Childrens, Explain, ExprRef, LogicalPlan};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -49,14 +50,15 @@ impl Explain for AggregateOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Aggregate [")?;
-        fmt_explain_list(&self.agg_calls, ", ", arena, f)?;
+        fmt_explain_list(&self.agg_calls, ", ", arena, type_visitor, f)?;
         f.write_str("]")?;
         if !self.groupby_exprs.is_empty() {
             f.write_str(" -> Group By [")?;
-            fmt_explain_list(&self.groupby_exprs, ", ", arena, f)?;
+            fmt_explain_list(&self.groupby_exprs, ", ", arena, type_visitor, f)?;
             f.write_str("]")?;
         }
         Ok(())

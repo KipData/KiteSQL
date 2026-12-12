@@ -16,6 +16,7 @@ use super::Operator;
 use crate::planner::operator::sort::SortField;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Childrens, Explain, LogicalPlan};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -47,6 +48,7 @@ impl Explain for TopKOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         write!(f, "Top {}, ", self.limit)?;
@@ -54,6 +56,6 @@ impl Explain for TopKOperator {
             write!(f, "Offset {offset}, ")?;
         }
         f.write_str("Sort By ")?;
-        fmt_explain_list(&self.sort_fields, ", ", arena, f)
+        fmt_explain_list(&self.sort_fields, ", ", arena, type_visitor, f)
     }
 }

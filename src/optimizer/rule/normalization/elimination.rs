@@ -1270,7 +1270,12 @@ mod tests {
 
         assert!(eliminate_projects(&mut plan, &mut arena)?);
         assert_eq!(plan.output_schema(&mut arena), &schema);
-        assert_eq!(plan.explain(&mut arena, 0).matches("Projection").count(), 1);
+        assert_eq!(
+            plan.explain(&mut arena, &crate::types::visitor::DefaultTypeVisitor, 0)
+                .matches("Projection")
+                .count(),
+            1
+        );
         let Operator::Project(op) = &plan.operator else {
             unreachable!()
         };
@@ -1325,7 +1330,12 @@ mod tests {
             let mut plan = permutation(&mut arena, cross, outer_slots);
 
             assert!(eliminate_projects(&mut plan, &mut arena)?);
-            assert_eq!(plan.explain(&mut arena, 0).matches("Projection").count(), 1);
+            assert_eq!(
+                plan.explain(&mut arena, &crate::types::visitor::DefaultTypeVisitor, 0)
+                    .matches("Projection")
+                    .count(),
+                1
+            );
             let Operator::Project(op) = &plan.operator else {
                 unreachable!()
             };
@@ -1355,7 +1365,12 @@ mod tests {
         let mut plan = permutation(&mut arena, cross, &[0, 1, 2]);
 
         assert!(eliminate_projects(&mut plan, &mut arena)?);
-        assert_eq!(plan.explain(&mut arena, 0).matches("Projection").count(), 1);
+        assert_eq!(
+            plan.explain(&mut arena, &crate::types::visitor::DefaultTypeVisitor, 0)
+                .matches("Projection")
+                .count(),
+            1
+        );
         let Operator::Project(op) = &plan.operator else {
             unreachable!()
         };

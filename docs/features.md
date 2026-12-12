@@ -441,6 +441,7 @@ The `SqlDialect` trait methods:
 - `comparison_type()` — Optional hook to pick the type both operands of a comparison (`=`, `<>`, `<`, `<=`, `>`, `>=`, `IN`, `BETWEEN`) are cast to
 - `boolean_text()` — Optional hook to choose the text of a boolean in `CAST(.. AS CHAR)` or `CAST(.. AS VARCHAR)` (default `'true'`/`'false'`)
 - `begin_commits_active_transaction()` — Optional hook to make `BEGIN` in a `Session` commit the open transaction and start a new one (default: rejected)
+- `type_visitor()` — Optional hook returning a `TypeDisplayVisitor` (`kite_sql::types::visitor`) that writes the type names `DESCRIBE` and `EXPLAIN` show; override only the `visit_*` methods of the types to rename (default: KiteSQL's own names, such as `Integer`). Result column names keep KiteSQL's names
 
 `DataTypeMapper::map_data_type()` maps types inside expressions (`CAST`, typed literals); `map_column_type()` maps the types of column definitions and defaults to `map_data_type()`.
 

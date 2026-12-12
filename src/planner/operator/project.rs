@@ -14,6 +14,7 @@
 
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Explain, ExprRef};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -33,10 +34,17 @@ impl Explain for ProjectOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Projection [")?;
-        fmt_explain_list(self.exprs.iter().map(|(_, expr)| expr), ", ", arena, f)?;
+        fmt_explain_list(
+            self.exprs.iter().map(|(_, expr)| expr),
+            ", ",
+            arena,
+            type_visitor,
+            f,
+        )?;
         f.write_str("]")
     }
 }
