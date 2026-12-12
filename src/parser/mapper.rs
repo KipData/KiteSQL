@@ -66,7 +66,7 @@ pub enum ColumnOptionMapping {
 ///
 /// A dialect can accept options KiteSQL does not support by skipping them or mapping them to
 /// KiteSQL's; an error rejects the statement. Options a parser rejects itself, such as SQLite's
-/// `PRIMARY KEY AUTOINCREMENT`, are not passed.
+/// `PRIMARY KEY AUTOINCREMENT`, which it converts itself, are not passed.
 pub trait ColumnOptionMapper<O: ?Sized> {
     fn map_column_option(
         &self,

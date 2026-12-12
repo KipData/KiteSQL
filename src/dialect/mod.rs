@@ -1153,6 +1153,13 @@ mod tests {
         ("alter table t drop column k", ""),
         ("delete from t where id = 2", ""),
         ("select * from t order by id", ""),
+        (
+            "create table ai (id integer primary key autoincrement, v varchar(10))",
+            "create table ai (id integer primary key auto_increment, v varchar(10))",
+        ),
+        ("insert into ai (v) values ('a'), ('b')", ""),
+        ("insert into ai values (null, 'c')", ""),
+        ("select id, v from ai order by id", ""),
     ];
 
     #[cfg(feature = "sqlite-parser")]
@@ -1189,6 +1196,13 @@ mod tests {
             "select group_concat(v order by id) over () from t",
         ] {
             assert!(sqlite.run(sql).await.is_err(), "{sql}");
+        }
+        // As in SQLite, AUTOINCREMENT needs an INTEGER PRIMARY KEY.
+        for sql in [
+            "create table bad (id int primary key autoincrement)",
+            "create table bad (id integer primary key on conflict replace autoincrement)",
+        ] {
+            assert!(sqlite.ddl(sql).await.is_err(), "{sql}");
         }
         Ok(())
     }

@@ -444,6 +444,6 @@ The `SqlDialect` trait methods:
 - `begin_commits_active_transaction()` — Optional hook to make `BEGIN` in a `Session` commit the open transaction and start a new one (default: rejected)
 - `type_visitor()` — Optional hook returning a `TypeDisplayVisitor` (`kite_sql::types::visitor`) that writes the type names `DESCRIBE` and `EXPLAIN` show; override only the `visit_*` methods of the types to rename (default: KiteSQL's own names, such as `Integer`). Result column names keep KiteSQL's names
 
-`DataTypeMapper::map_data_type()` maps types inside expressions (`CAST`, typed literals); `map_column_type()` maps the types of column definitions and defaults to `map_data_type()`. `ColumnOptionMapper::map_column_option()` gets each column option with its table, column and type, and returns whether to skip it or convert it as KiteSQL does; SQLite's `PRIMARY KEY AUTOINCREMENT` is rejected without reaching it.
+`DataTypeMapper::map_data_type()` maps types inside expressions (`CAST`, typed literals); `map_column_type()` maps the types of column definitions and defaults to `map_data_type()`. `ColumnOptionMapper::map_column_option()` gets each column option with its table, column and type, and returns whether to skip it or convert it as KiteSQL does; SQLite's `INTEGER PRIMARY KEY AUTOINCREMENT` does not reach it: the SQLite parser converts it to an identity primary key itself.
 
 By default, the `GenericSqlDialect` is used, which provides standard SQL behavior with no custom transformations.

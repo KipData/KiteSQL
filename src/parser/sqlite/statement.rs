@@ -315,14 +315,24 @@ impl Lower<'_> {
             let constraint = &constraint.constraint;
             // `AUTOINCREMENT` is part of the primary key constraint, so it is not passed to the
             // mapper: skipping it would drop the primary key too.
-            if matches!(
-                constraint,
-                ColumnConstraint::PrimaryKey {
-                    auto_increment: true,
-                    ..
+            if let ColumnConstraint::PrimaryKey {
+                auto_increment: true,
+                conflict_clause,
+                ..
+            } = constraint
+            {
+                let is_integer = column
+                    .col_type
+                    .as_ref()
+                    .is_some_and(|ty| ty.name.eq_ignore_ascii_case("integer") && ty.size.is_none());
+                if conflict_clause.is_some() || !is_integer {
+                    return Err(unsupported(
+                        "AUTOINCREMENT is only allowed on an INTEGER PRIMARY KEY",
+                    ));
                 }
-            ) {
-                return Err(unsupported("PRIMARY KEY AUTOINCREMENT is not supported"));
+                options.push(ast::ColumnOption::PrimaryKey);
+                options.push(ast::ColumnOption::Identity);
+                continue;
             }
             options.push(match self.column_option_mapping(&context, constraint)? {
                 ColumnOptionMapping::Skip => continue,
