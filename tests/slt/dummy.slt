@@ -119,6 +119,12 @@ SELECT NULLIF(NULL, NULL)
 ----
 NULL
 
+# The operands are compared in their common type.
+query IR
+SELECT NULLIF(CAST(0 AS BIGINT), 0), NULLIF(CAST(0 AS DECIMAL(10, 2)), 0)
+----
+NULL NULL
+
 query I
 SELECT IFNULL(1, NULL)
 ----
@@ -253,3 +259,101 @@ NULL
 
 statement ok
 drop table case_ty
+
+# TRY_CAST returns NULL where CAST fails.
+
+query IIIT
+select try_cast('12' as int), try_cast('abc' as int), try_cast(300 as tinyint), try_cast('abcdef' as varchar(3))
+----
+12 NULL NULL NULL
+
+query IT
+select try_cast(null as int), try_cast('2024-01-02' as date)
+----
+NULL 2024-01-02
+
+statement error
+select cast('abc' as int)
+
+statement ok
+create table t_try_cast(id int primary key, v varchar)
+
+statement ok
+insert into t_try_cast values (0, '1'), (1, 'x'), (2, '300'), (3, null)
+
+# Evaluated per row, not folded.
+query II rowsort
+select id, try_cast(v as tinyint) from t_try_cast
+----
+0 1
+1 NULL
+2 NULL
+3 NULL
+
+query I rowsort
+select id from t_try_cast where try_cast(v as int) is null
+----
+1
+3
+
+query I
+select count(*) from t_try_cast where try_cast(v as int) > 0
+----
+2
+
+# Only the conversion is lenient: an error in the operand still fails the query.
+statement error division by zero
+select try_cast(id / 0 as varchar) from t_try_cast
+
+# A view stores the bound plan, so TRY_CAST must survive its encoding.
+statement ok
+create view v_try_cast as select id, try_cast(v as int) as n from t_try_cast
+
+query II rowsort
+select id, n from v_try_cast
+----
+0 1
+1 NULL
+2 300
+3 NULL
+
+statement ok
+drop view v_try_cast
+
+statement ok
+drop table t_try_cast
+
+# Division by zero is an error; modulo by zero is NULL. DECIMAL used to panic on both.
+
+statement error division by zero
+select 1 / 0
+
+statement error division by zero
+select cast(1 as decimal(10, 2)) / cast(0 as decimal(10, 2))
+
+query II
+select 5 % 0, cast(5 as decimal(10, 2)) % cast(0 as decimal(10, 2))
+----
+NULL NULL
+
+statement ok
+create table t_div_zero(id int primary key, a decimal(10, 2), b decimal(10, 2), n int)
+
+statement ok
+insert into t_div_zero values (0, 5.5, 2, 2), (1, 5.5, 0, 0)
+
+statement error division by zero
+select a / b from t_div_zero
+
+statement error division by zero
+select id from t_div_zero where a / b > 1
+
+# NULLIF turns a zero divisor into NULL for callers that want that instead of an error.
+query IRRI rowsort
+select id, a / nullif(b, 0), a % nullif(b, 0), 7 / nullif(n, 0) from t_div_zero
+----
+0 2.75 1.50 3
+1 NULL NULL NULL
+
+statement ok
+drop table t_div_zero

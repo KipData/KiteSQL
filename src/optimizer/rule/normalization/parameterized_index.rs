@@ -211,7 +211,7 @@ fn parameterize_right_subtree(
                 if common.as_ref() != key_type {
                     return Ok(None);
                 }
-                left_expr = left_expr.type_cast(Cow::Owned(common.into_owned()), arena)?;
+                left_expr = left_expr.type_cast(Cow::Owned(common.into_owned()), false, arena)?;
             }
             scan.index_infos[position].lookup = Some(IndexLookup::Probe);
             let index_info = scan.index_infos[position].clone();

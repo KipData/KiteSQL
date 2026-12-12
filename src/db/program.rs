@@ -281,7 +281,7 @@ mod tests {
     use crate::types::index::{IndexInfo, IndexMeta, IndexType};
     use crate::types::tuple::TupleLike;
     use crate::types::value::DataValue;
-    use crate::types::LogicalType;
+    use crate::types::{CharLengthUnits, LogicalType};
     use std::borrow::Cow;
     use std::ops::Bound;
 
@@ -319,6 +319,28 @@ mod tests {
             vec![DataValue::Int64(31)]
         );
         iter.done().await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    #[test]
+    async fn try_cast_of_parameter_is_not_folded() -> Result<(), DatabaseError> {
+        let db = DataBaseBuilder::path(".").build_in_memory().await?;
+        let mut plan = db.program_sql(
+            "select try_cast($1 as int)",
+            &[(1, LogicalType::Varchar(None, CharLengthUnits::Characters))],
+        )?;
+        let mut tx = db.new_transaction(false)?;
+        for (value, expected) in [("12", DataValue::Int32(12)), ("x", DataValue::Null)] {
+            let mut iter = plan
+                .execute(&mut tx, [(1, DataValue::from(value.to_string()).into())])
+                .await?;
+            assert_eq!(
+                iter.next_tuple(|_, row| row.value_at(0).clone()).await?,
+                Some(expected)
+            );
+            iter.done().await?;
+        }
         tx.commit().await?;
         Ok(())
     }

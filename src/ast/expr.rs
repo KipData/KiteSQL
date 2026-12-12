@@ -80,6 +80,7 @@ pub enum Expr {
     Cast {
         expr: Box<Expr>,
         data_type: LogicalType,
+        is_try: bool,
     },
     Substring {
         expr: Box<Expr>,

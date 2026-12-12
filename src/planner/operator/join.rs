@@ -217,8 +217,8 @@ pub(crate) fn extract_join_keys(
                                 )?
                                 .into_owned();
                                 accum.push((
-                                    left.type_cast(Cow::Borrowed(&ty), arena)?,
-                                    right.type_cast(Cow::Borrowed(&ty), arena)?,
+                                    left.type_cast(Cow::Borrowed(&ty), false, arena)?,
+                                    right.type_cast(Cow::Borrowed(&ty), false, arena)?,
                                 ));
                             }
                         }
