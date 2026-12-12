@@ -82,23 +82,32 @@ querying them, as `async_s3` does.
 
 By default a commit waits until its write is durable in S3. `storage.await_durable(false)` makes
 it return once the write is applied in memory; a crash may then lose the latest commits.
+Writes gather in memory and go to S3 in one WAL write every `SlateDbOptions::flush_interval`,
+100ms by default: a shorter interval lowers the latency of durable commits, a longer one saves
+PUT requests.
 
 Reads that miss the block cache cost an S3 request each, so the cache size decides how fast
 queries run. `SlateDbCacheOptions` sizes the memory cache and adds a local disk tier:
 ```rust
-use kite_sql::storage::slatedb::{S3Config, SlateDbCacheOptions, SlateDbDiskCache, SlateDbStorage};
-
-let cache = SlateDbCacheOptions {
-    memory_bytes: Some(4 << 30),
-    disk: Some(SlateDbDiskCache {
-        dir: "./slatedb-cache".into(),
-        // The cache files grow as they fill, so a large capacity costs nothing up front.
-        capacity_bytes: 64 << 30,
-    }),
-    // Keep the blocks compactions write, which otherwise leave the cache.
-    cache_compaction_output: true,
+use kite_sql::storage::slatedb::{
+    S3Config, SlateDbCacheOptions, SlateDbDiskCache, SlateDbOptions, SlateDbStorage,
 };
-let storage = SlateDbStorage::open_s3("kitesql/demo", &S3Config::new("my-bucket"), cache).await?;
+use std::time::Duration;
+
+let options = SlateDbOptions {
+    cache: SlateDbCacheOptions {
+        memory_bytes: Some(4 << 30),
+        disk: Some(SlateDbDiskCache {
+            dir: "./slatedb-cache".into(),
+            // The cache files grow as they fill, so a large capacity costs nothing up front.
+            capacity_bytes: 64 << 30,
+        }),
+        // Keep the blocks compactions write, which otherwise leave the cache.
+        cache_compaction_output: true,
+    },
+    flush_interval: Some(Duration::from_millis(50)),
+};
+let storage = SlateDbStorage::open_s3("kitesql/demo", &S3Config::new("my-bucket"), options).await?;
 ```
 `SlateDbScanOptions` sets how scans read SST blocks: 256KiB per request, 4 requests in flight and
 cached blocks by default.
