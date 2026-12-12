@@ -19,6 +19,7 @@ use crate::expression::agg::AggKind;
 use crate::parser::generic::SqlParser;
 #[cfg(feature = "sqlite-parser")]
 use crate::parser::sqlite;
+use crate::types::value::DataValue;
 use crate::types::visitor::{DefaultTypeVisitor, TypeDisplayVisitor};
 use crate::types::LogicalType;
 #[cfg(feature = "parser")]
@@ -82,6 +83,18 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     /// The default implementation returns `false`, so NULLs sort last in both directions.
     fn nulls_first(&self, _asc: bool) -> bool {
         false
+    }
+
+    /// Returns the value of the number literal `text`, or `None` to read it the built-in way
+    /// (the narrowest of `INTEGER`, `BIGINT` and `DOUBLE` that holds it).
+    ///
+    /// Called by the binder for each number in a statement, with a leading minus sign when the
+    /// literal has one. MySQL, for example, reads `1.5` as an exact `DECIMAL` rather than a
+    /// `DOUBLE`.
+    ///
+    /// The default implementation returns `None`.
+    fn number_literal(&self, _text: &str) -> Option<Result<DataValue, DatabaseError>> {
+        None
     }
 
     /// Returns the types `left + right` is computed in and returns, given the operand types.
@@ -237,6 +250,7 @@ pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
     fn erased_boolean_text(&self, value: bool) -> Option<&'static str>;
     fn erased_begin_commits_active_transaction(&self) -> bool;
     fn erased_nulls_first(&self, asc: bool) -> bool;
+    fn erased_number_literal(&self, text: &str) -> Option<Result<DataValue, DatabaseError>>;
     fn erased_plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
     fn erased_minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
     fn erased_multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
@@ -273,6 +287,10 @@ impl<D: SqlDialect> ErasedSqlDialect for D {
 
     fn erased_nulls_first(&self, asc: bool) -> bool {
         self.nulls_first(asc)
+    }
+
+    fn erased_number_literal(&self, text: &str) -> Option<Result<DataValue, DatabaseError>> {
+        self.number_literal(text)
     }
 
     fn erased_plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
@@ -389,6 +407,10 @@ impl SqlDialect for DynDialect {
 
     fn nulls_first(&self, asc: bool) -> bool {
         self.current().erased_nulls_first(asc)
+    }
+
+    fn number_literal(&self, text: &str) -> Option<Result<DataValue, DatabaseError>> {
+        self.current().erased_number_literal(text)
     }
 
     fn plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
@@ -669,6 +691,51 @@ mod tests {
             ["false", "true", "true", "true", "1", "0", "true"]
         );
 
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct BigintLiteralDialect;
+
+    impl SqlDialect for BigintLiteralDialect {
+        fn name(&self) -> &str {
+            "test_bigint_literal"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn number_literal(&self, text: &str) -> Option<Result<DataValue, DatabaseError>> {
+            text.parse::<i64>().ok().map(|v| Ok(DataValue::Int64(v)))
+        }
+    }
+
+    #[test]
+    async fn number_literal_types_numbers() -> Result<(), DatabaseError> {
+        let generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        let custom = DataBaseBuilder::path(".")
+            .dialect(BigintLiteralDialect)
+            .build_in_memory()
+            .await?;
+        let sql = "select 7, -7, 1.5";
+        assert_eq!(
+            query(&generic, sql).await?,
+            vec![vec![
+                DataValue::Int32(7),
+                DataValue::Int32(-7),
+                DataValue::Float64(1.5.into())
+            ]]
+        );
+        // The dialect reads integers; other numbers keep the built-in reading.
+        assert_eq!(
+            query(&custom, sql).await?,
+            vec![vec![
+                DataValue::Int64(7),
+                DataValue::Int64(-7),
+                DataValue::Float64(1.5.into())
+            ]]
+        );
         Ok(())
     }
 

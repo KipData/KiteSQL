@@ -1630,6 +1630,14 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
         }
     }
 
+    /// The value of the number literal `n`: the dialect's reading, else the built-in one.
+    fn number_value(&self, n: &str) -> Result<DataValue, DatabaseError> {
+        match self.context.dialect.number_literal(n) {
+            Some(value) => value,
+            None => DataValue::try_from(&Value::Number(n.to_string())),
+        }
+    }
+
     pub(crate) fn bind_expr(
         &mut self,
         expr: &Expr,
@@ -1673,6 +1681,9 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                             )
                         })?;
                     DataValue::Parameter { id, ty: ty.clone() }
+                } else if let Value::Number(n) = &v.value {
+                    self.number_value(n)
+                        .map_err(|err| attach_span_if_absent(err, v.span))?
                 } else {
                     (&v.value)
                         .try_into()
@@ -1688,7 +1699,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                 // `-9223372036854775808` (9223372036854775808 overflows bigint).
                 if let (expression::UnaryOperator::Minus, Expr::Value(v)) = (op, expr.as_ref()) {
                     if let Value::Number(n) = &v.value {
-                        let value = DataValue::try_from(&Value::Number(format!("-{n}")))?;
+                        let value = self.number_value(&format!("-{n}"))?;
                         return Ok(ScalarExpression::Constant(value));
                     }
                 }
