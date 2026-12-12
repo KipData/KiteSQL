@@ -18,23 +18,26 @@ use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::value::{DataValue, Utf8Type};
+use crate::types::visitor::TypeVisitorRef;
 use crate::types::CharLengthUnits;
 
 pub struct Explain<'a> {
+    type_visitor: TypeVisitorRef,
     plan: &'a LogicalPlan,
     emitted: bool,
 }
 
 impl<'a> ReadExecutor<'a> for Explain<'a> {
-    type Input = &'a LogicalPlan;
+    type Input = (TypeVisitorRef, &'a LogicalPlan);
 
     fn into_executor<B: ExecBuilder>(
-        input: Self::Input,
+        (type_visitor, plan): Self::Input,
         _arena: &mut B,
         _plan_arena: &(dyn MetaArena + 'a),
     ) -> ExecNode<'a> {
         ExecNode::Explain(Box::new(Explain {
-            plan: input,
+            type_visitor,
+            plan,
             emitted: false,
         }))
     }
@@ -61,7 +64,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Explain<'a> {
             return Ok(());
         }
 
-        let plan = self.plan.explain(plan_arena, 0);
+        let plan = self.plan.explain(plan_arena, &*self.type_visitor, 0);
         let output = arena.output_tuple_mut();
         output.pk = None;
         output.values.clear();

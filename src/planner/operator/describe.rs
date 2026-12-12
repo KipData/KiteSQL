@@ -14,17 +14,21 @@
 
 use crate::catalog::TableId;
 use crate::planner::{fmt_table, Explain, MetaArena};
+use crate::types::visitor::TypeDisplayVisitor;
+use crate::types::visitor::TypeVisitorRef;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct DescribeOperator {
     pub table_id: TableId,
+    pub type_visitor: TypeVisitorRef,
 }
 
 impl Explain for DescribeOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        _type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Describe ")?;

@@ -726,7 +726,7 @@ impl ColumnPruning {
             Operator::RecursiveScan(_) => {
                 outcome.removed_positions.truncate(output_start);
             }
-            Operator::Explain => {
+            Operator::Explain(_) => {
                 let child_start = outcome.removed_positions.len();
                 let child_changed = Self::apply_only_child(
                     required_columns,

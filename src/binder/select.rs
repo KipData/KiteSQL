@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::dialect::SqlDialect;
 use crate::planner::operator::join::extract_join_keys;
 use crate::planner::MetaArena;
 use crate::{
@@ -115,55 +116,60 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for ProjectionOutputBinder<'_> {
     }
 }
 
-pub(crate) struct BindPlanStart<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanStart<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    pub(crate) binder: &'s mut Binder<'a, 'b, T, A>,
+    pub(crate) binder: &'s mut Binder<'a, 'b, T, A, D>,
     pub(crate) arena: &'s mut PlanArena<'arena>,
 }
 
-pub struct BindPlanFrom<'s, 'a, 'b, 'arena, T, A, M = ()>
+pub struct BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D, M = ()>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    pub(crate) binder: &'s mut Binder<'a, 'b, T, A>,
+    pub(crate) binder: &'s mut Binder<'a, 'b, T, A, D>,
     pub(crate) arena: &'s mut PlanArena<'arena>,
     pub(crate) plan: LogicalPlan,
     pub(crate) _marker: std::marker::PhantomData<M>,
 }
 
-pub struct BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, M = ()>
+pub struct BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D, M = ()>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    pub(crate) binder: &'s mut Binder<'a, 'b, T, A>,
+    pub(crate) binder: &'s mut Binder<'a, 'b, T, A, D>,
     pub(crate) arena: &'s mut PlanArena<'arena>,
     pub(super) plan: LogicalPlan,
     pub(super) select_list: Vec<ExprRef>,
     pub(crate) _marker: std::marker::PhantomData<M>,
 }
 
-pub(crate) struct BindPlanFiltered<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanFiltered<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    pub(super) binder: &'s mut Binder<'a, 'b, T, A>,
+    pub(super) binder: &'s mut Binder<'a, 'b, T, A, D>,
     pub(super) arena: &'s mut PlanArena<'arena>,
     pub(super) plan: LogicalPlan,
     pub(super) select_list: Vec<ExprRef>,
 }
 
-pub(crate) struct BindPlanAggregated<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanAggregated<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
     select_list: Vec<ExprRef>,
@@ -171,59 +177,64 @@ where
     orderby: Option<Vec<SortField>>,
 }
 
-pub(crate) struct BindPlanHaving<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanHaving<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
     select_list: Vec<ExprRef>,
     orderby: Option<Vec<SortField>>,
 }
 
-pub(crate) struct BindPlanWindowed<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanWindowed<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
     select_list: Vec<ExprRef>,
     orderby: Option<Vec<SortField>>,
 }
 
-pub(crate) struct BindPlanDistinct<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanDistinct<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
     select_list: Vec<ExprRef>,
     orderby: Option<Vec<SortField>>,
 }
 
-pub(crate) struct BindPlanSorted<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanSorted<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
     select_list: Vec<ExprRef>,
 }
 
-pub(crate) struct BindPlanProjected<'s, 'a, 'b, 'arena, T, A>
+pub(crate) struct BindPlanProjected<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
     plan: LogicalPlan,
 }
@@ -249,13 +260,14 @@ pub(crate) enum JoinConstraintInput {
     None,
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A, M> BindPlanFrom<'s, 'a, 'b, 'arena, T, A, M>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D, M> BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D, M>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     #[cfg(feature = "orm")]
-    pub(crate) fn typed<N>(self) -> BindPlanFrom<'s, 'a, 'b, 'arena, T, A, N> {
+    pub(crate) fn typed<N>(self) -> BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D, N> {
         BindPlanFrom {
             binder: self.binder,
             arena: self.arena,
@@ -276,7 +288,7 @@ where
     pub(crate) fn join_plan(
         mut self,
         right_plan: LogicalPlan,
-        right_context: BinderContext<'a, T>,
+        right_context: BinderContext<'a, T, D>,
         join_type: JoinType,
         constraint: JoinConstraintInput,
     ) -> Result<Self, DatabaseError> {
@@ -290,7 +302,7 @@ where
     pub(crate) fn select_list(
         self,
         select_list: Vec<ExprRef>,
-    ) -> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, M> {
+    ) -> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D, M> {
         BindPlanSelectList {
             binder: self.binder,
             arena: self.arena,
@@ -301,10 +313,11 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A, M> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, M>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D, M> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D, M>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     #[cfg(feature = "orm")]
     pub(crate) fn set_select_list(mut self, select_list: Vec<ExprRef>) -> Self {
@@ -364,7 +377,7 @@ where
         loop {
             match &input.operator {
                 Operator::Aggregate(op) => {
-                    Binder::<T, A>::validate_having_orderby_with_outputs(
+                    Binder::<T, A, D>::validate_having_orderby_with_outputs(
                         expr,
                         &op.agg_calls,
                         &op.groupby_exprs,
@@ -450,16 +463,17 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanStart<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanStart<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn from_plan(
         self,
         plan: LogicalPlan,
-    ) -> Result<BindPlanFrom<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         Ok(BindPlanFrom {
             binder: self.binder,
             arena: self.arena,
@@ -469,15 +483,16 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A, M> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, M>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D, M> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D, M>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn filter_expr(
         mut self,
         predicate: Option<ExprRef>,
-    ) -> Result<BindPlanFiltered<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanFiltered<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if let Some(predicate) = predicate {
             self.plan = self
                 .binder
@@ -493,10 +508,11 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanFiltered<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanFiltered<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn aggregate<O>(
         mut self,
@@ -504,12 +520,12 @@ where
         having: Option<ExprRef>,
         orderby: Option<impl IntoIterator<Item = O>>,
         mut bind_sort_field: impl FnMut(
-            &mut Binder<'a, 'b, T, A>,
+            &mut Binder<'a, 'b, T, A, D>,
             &mut PlanArena<'arena>,
             &[ExprRef],
             O,
         ) -> Result<SortField, DatabaseError>,
-    ) -> Result<BindPlanAggregated<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanAggregated<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         self.binder
             .extract_select_join(&mut self.select_list, self.arena);
         self.binder
@@ -614,14 +630,15 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanAggregated<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanAggregated<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn having(
         mut self,
-    ) -> Result<BindPlanHaving<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanHaving<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if let Some(having) = self.having {
             self.plan = self.binder.bind_having(self.plan, having, self.arena)?;
         }
@@ -636,14 +653,15 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanHaving<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanHaving<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn window(
         mut self,
-    ) -> Result<BindPlanWindowed<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanWindowed<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if self
             .binder
             .context
@@ -694,15 +712,16 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanWindowed<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanWindowed<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn distinct(
         mut self,
         distinct: bool,
-    ) -> Result<BindPlanDistinct<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanDistinct<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if distinct {
             struct OuterResult(bool);
             impl ExprVisitor<dyn MetaArena + '_> for OuterResult {
@@ -746,14 +765,15 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanDistinct<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanDistinct<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn order_by(
         mut self,
-    ) -> Result<BindPlanSorted<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanSorted<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if let Some(orderby) = self.orderby {
             self.plan = self.binder.bind_sort(self.plan, orderby, self.arena)?;
         }
@@ -767,14 +787,15 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanSorted<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanSorted<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn project(
         mut self,
-    ) -> Result<BindPlanProjected<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanProjected<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         if !self.select_list.is_empty() {
             self.plan = self
                 .binder
@@ -789,10 +810,11 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanProjected<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanProjected<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn insert_into(
         self,
@@ -831,7 +853,9 @@ impl BindPlanComplete {
     }
 }
 
-impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, 'b, T, A> {
+impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'a, 'b, T, A, D>
+{
     pub(crate) fn bind_scalar_queries(
         &mut self,
         mut plan: LogicalPlan,
@@ -863,7 +887,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder
     pub(crate) fn build_plan<'s, 'arena>(
         &'s mut self,
         arena: &'s mut PlanArena<'arena>,
-    ) -> BindPlanStart<'s, 'a, 'b, 'arena, T, A> {
+    ) -> BindPlanStart<'s, 'a, 'b, 'arena, T, A, D> {
         BindPlanStart {
             binder: self,
             arena,
@@ -913,7 +937,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder
     }
 
     pub(crate) fn resolve_source_columns_in_scope<'context>(
-        context: &'context BinderContext<'a, T>,
+        context: &'context BinderContext<'a, T, D>,
         table_name: &str,
         arena: &PlanArena,
     ) -> Result<(&'context Source<'a>, usize), DatabaseError> {
@@ -1400,7 +1424,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder
     ///
     #[allow(unused_assignments)]
     pub(crate) fn bind_table_column_refs(
-        context: &BinderContext<'a, T>,
+        context: &BinderContext<'a, T, D>,
         arena: &mut PlanArena,
         exprs: &mut Vec<ExprRef>,
         table_name: &str,
@@ -1441,7 +1465,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder
     }
 
     fn wildcard_column_expr(
-        context: &BinderContext<'a, T>,
+        context: &BinderContext<'a, T, D>,
         arena: &mut PlanArena,
         column: &ColumnRef,
         position: usize,

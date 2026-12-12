@@ -13,16 +13,20 @@
 // limitations under the License.
 
 use crate::binder::Binder;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
+use crate::types::visitor::TypeVisitorRef;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_explain(&mut self, plan: LogicalPlan) -> Result<LogicalPlan, DatabaseError> {
         Ok(LogicalPlan::new(
-            Operator::Explain,
+            Operator::Explain(TypeVisitorRef::new(self.context.dialect.type_visitor())),
             Childrens::Only(Box::new(plan)),
         ))
     }

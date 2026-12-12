@@ -187,7 +187,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     ) -> Result<Program<'a>, DatabaseError>
     where
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, T, A>,
+            &mut Binder<'bind, '_, T, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {

@@ -64,7 +64,9 @@ impl FromStr for ExtSource {
     }
 }
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(super) fn bind_copy_to_file(
         &mut self,
         target: ExtSource,

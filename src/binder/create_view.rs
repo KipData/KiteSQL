@@ -15,6 +15,7 @@
 use crate::binder::Binder;
 use crate::catalog::view::View;
 use crate::catalog::{ColumnCatalog, ColumnRef, TableName};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::{AliasType, ScalarExpression};
 use crate::planner::operator::create_view::CreateViewOperator;
@@ -23,7 +24,9 @@ use crate::planner::{Childrens, ExprRef, LogicalPlan, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_create_view(
         &mut self,
         view_name: TableName,

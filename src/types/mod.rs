@@ -21,6 +21,7 @@ pub mod serialize;
 pub mod tuple;
 pub mod tuple_builder;
 pub mod value;
+pub mod visitor;
 
 #[cfg(feature = "time")]
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
@@ -526,52 +527,6 @@ impl LogicalType {
             }
             LogicalType::Decimal(_, _) | LogicalType::Tuple(_) | LogicalType::Any => false,
         }
-    }
-}
-
-impl std::fmt::Display for LogicalType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LogicalType::SqlNull => write!(f, "SqlNull")?,
-            LogicalType::Boolean => write!(f, "Boolean")?,
-            LogicalType::Tinyint => write!(f, "Tinyint")?,
-            LogicalType::UTinyint => write!(f, "UTinyint")?,
-            LogicalType::Smallint => write!(f, "Smallint")?,
-            LogicalType::USmallint => write!(f, "USmallint")?,
-            LogicalType::Integer => write!(f, "Integer")?,
-            LogicalType::UInteger => write!(f, "UInteger")?,
-            LogicalType::Bigint => write!(f, "Bigint")?,
-            LogicalType::UBigint => write!(f, "UBigint")?,
-            LogicalType::Float => write!(f, "Float")?,
-            LogicalType::Double => write!(f, "Double")?,
-            LogicalType::Char(len, units) => write!(f, "Char({len}, {units})")?,
-            LogicalType::Varchar(len, units) => write!(f, "Varchar({len:?}, {units})")?,
-            LogicalType::Varbinary(len) => write!(f, "Varbinary({len:?})")?,
-            LogicalType::Date => write!(f, "Date")?,
-            LogicalType::DateTime => write!(f, "DateTime")?,
-            LogicalType::TimeStamp(precision, zone) => {
-                write!(f, "TimeStamp({precision:?}, {zone:?})")?
-            }
-            LogicalType::Time(precision) => write!(f, "Time({precision:?})")?,
-            LogicalType::Decimal(precision, scale) => {
-                write!(f, "Decimal({precision:?}, {scale:?})")?
-            }
-            LogicalType::Tuple(types) => {
-                write!(f, "(")?;
-                let mut first = true;
-                for ty in types {
-                    if !first {
-                        write!(f, ", ")?;
-                    }
-                    first = false;
-                    write!(f, "{ty}")?;
-                }
-                write!(f, ")")?
-            }
-            LogicalType::Any => write!(f, "Any")?,
-        }
-
-        Ok(())
     }
 }
 

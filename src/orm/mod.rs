@@ -223,91 +223,101 @@ impl<M, T> FieldSort<M, T> {
 }
 
 #[doc(hidden)]
-pub trait BindOrmScalar<'bind, 'parent, 'arena, T, A>
+pub trait BindOrmScalar<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_scalar(
         self,
-        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A>,
+        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<ExprRef, DatabaseError>;
 }
 
-impl<'bind, 'parent, 'arena, T, A, M, V> BindOrmScalar<'bind, 'parent, 'arena, T, A> for Field<M, V>
+impl<'bind, 'parent, 'arena, T, A, D, M, V> BindOrmScalar<'bind, 'parent, 'arena, T, A, D>
+    for Field<M, V>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_scalar(
         self,
-        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A>,
+        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<ExprRef, DatabaseError> {
         scope.column(self).map(CtxExpression::into_scalar)
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> BindOrmScalar<'bind, 'parent, 'arena, T, A> for ScalarExpression
+impl<'bind, 'parent, 'arena, T, A, D> BindOrmScalar<'bind, 'parent, 'arena, T, A, D>
+    for ScalarExpression
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_scalar(
         self,
-        _scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A>,
+        _scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<ExprRef, DatabaseError> {
         Ok(_scope.arena.alloc_expression(self))
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> BindOrmScalar<'bind, 'parent, 'arena, T, A>
-    for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> BindOrmScalar<'bind, 'parent, 'arena, T, A, D>
+    for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_scalar(
         self,
-        _scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A>,
+        _scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<ExprRef, DatabaseError> {
         Ok(self.into_scalar())
     }
 }
 
 #[doc(hidden)]
-pub trait BindOrmSort<'bind, 'parent, 'arena, T, A>
+pub trait BindOrmSort<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError>;
 }
 
-impl<'bind, 'parent, 'arena, T, A, M, V> BindOrmSort<'bind, 'parent, 'arena, T, A> for Field<M, V>
+impl<'bind, 'parent, 'arena, T, A, D, M, V> BindOrmSort<'bind, 'parent, 'arena, T, A, D>
+    for Field<M, V>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError> {
         self.bind_scalar(scope).map(SortField::from)
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A, M, V> BindOrmSort<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D, M, V> BindOrmSort<'bind, 'parent, 'arena, T, A, D>
     for FieldSort<M, V>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError> {
         let mut sort = self.field.bind_scalar(scope).map(SortField::from)?;
         sort.asc = self.asc;
@@ -316,41 +326,45 @@ where
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> BindOrmSort<'bind, 'parent, 'arena, T, A> for ScalarExpression
+impl<'bind, 'parent, 'arena, T, A, D> BindOrmSort<'bind, 'parent, 'arena, T, A, D>
+    for ScalarExpression
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError> {
         Ok(SortField::from(scope.arena.alloc_expression(self)))
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> BindOrmSort<'bind, 'parent, 'arena, T, A> for SortField
+impl<'bind, 'parent, 'arena, T, A, D> BindOrmSort<'bind, 'parent, 'arena, T, A, D> for SortField
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        _scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        _scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError> {
         Ok(self)
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> BindOrmSort<'bind, 'parent, 'arena, T, A>
-    for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> BindOrmSort<'bind, 'parent, 'arena, T, A, D>
+    for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_sort<'scope>(
         self,
-        _scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+        _scope: &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<SortField, DatabaseError> {
         Ok(self.into_scalar().into())
     }
@@ -383,12 +397,14 @@ impl WindowSpec {
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> From<CtxExpression<'bind, 'parent, 'arena, T, A>> for ExprRef
+impl<'bind, 'parent, 'arena, T, A, D> From<CtxExpression<'bind, 'parent, 'arena, T, A, D>>
+    for ExprRef
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    fn from(expr: CtxExpression<'bind, 'parent, 'arena, T, A>) -> Self {
+    fn from(expr: CtxExpression<'bind, 'parent, 'arena, T, A, D>) -> Self {
         expr.into_scalar()
     }
 }
@@ -421,31 +437,33 @@ where
 }
 
 #[doc(hidden)]
-pub trait BindOrmScalarList<'bind, 'parent, 'arena, T, A>
+pub trait BindOrmScalarList<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn bind_scalar_list(
         self,
-        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A>,
+        scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Vec<ExprRef>, DatabaseError>;
 }
 
 macro_rules! impl_bind_orm_scalar_list {
     ($(($($name:ident),+)),+ $(,)?) => {
         $(
-            impl<'bind, 'parent, 'arena, Tx, Args, $($name),+> BindOrmScalarList<'bind, 'parent, 'arena, Tx, Args>
+            impl<'bind, 'parent, 'arena, Tx, Args, Dialect, $($name),+> BindOrmScalarList<'bind, 'parent, 'arena, Tx, Args, Dialect>
                 for ($($name,)+)
             where
                 Tx: StorageTransaction,
                 Args: AsRef<[(usize, LogicalType)]>,
-                $($name: BindOrmScalar<'bind, 'parent, 'arena, Tx, Args>,)+
+                Dialect: SqlDialect,
+                $($name: BindOrmScalar<'bind, 'parent, 'arena, Tx, Args, Dialect>,)+
             {
                 #[allow(non_snake_case)]
                 fn bind_scalar_list(
                     self,
-                    scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, Tx, Args>,
+                    scope: &mut ExprBindScope<'_, 'bind, 'parent, 'arena, Tx, Args, Dialect>,
                 ) -> Result<Vec<ExprRef>, DatabaseError> {
                     let ($($name,)+) = self;
                     Ok(vec![
@@ -473,7 +491,7 @@ macro_rules! impl_quantified_subquery_methods {
             pub fn $method<F>(self, build: F) -> Result<Self, DatabaseError>
             where
                 F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-                    &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+                    &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
                 ) -> Result<LogicalPlan, DatabaseError>,
             {
                 self.quantified_subquery(
@@ -488,39 +506,43 @@ macro_rules! impl_quantified_subquery_methods {
 }
 
 #[allow(clippy::type_complexity)]
-struct ExprBindScopeHandle<'bind, 'parent, 'arena, T, A>
+struct ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: NonNull<Binder<'bind, 'parent, T, A>>,
+    binder: NonNull<Binder<'bind, 'parent, T, A, D>>,
     arena: NonNull<PlanArena<'arena>>,
-    _marker: PhantomData<(&'bind (), &'parent (), &'arena (), T, A, Rc<()>)>,
+    _marker: PhantomData<(&'bind (), &'parent (), &'arena (), T, A, D, Rc<()>)>,
 }
 
-impl<'bind, 'parent, 'arena, T, A> Clone for ExprBindScopeHandle<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> Clone for ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> Copy for ExprBindScopeHandle<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> Copy for ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
 }
 
-impl<'bind, 'parent, 'arena, T, A> ExprBindScopeHandle<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    fn new<'ctx>(scope: &ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A>) -> Self {
+    fn new<'ctx>(scope: &ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>) -> Self {
         Self {
             binder: NonNull::new((&*scope.binder) as *const _ as *mut _).unwrap(),
             arena: NonNull::new((&*scope.arena) as *const _ as *mut _).unwrap(),
@@ -528,14 +550,17 @@ where
         }
     }
 
-    fn wrap(self, expr: impl Into<OrmExpression>) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    fn wrap(
+        self,
+        expr: impl Into<OrmExpression>,
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         CtxExpression {
             expr: self.bind(expr),
             scope: self,
         }
     }
 
-    fn alloc(self, expr: ScalarExpression) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    fn alloc(self, expr: ScalarExpression) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(expr)
     }
 
@@ -547,7 +572,7 @@ where
     }
 
     #[allow(clippy::mut_from_ref)]
-    fn binder(&self) -> &mut Binder<'bind, 'parent, T, A> {
+    fn binder(&self) -> &mut Binder<'bind, 'parent, T, A, D> {
         // SAFETY: ExprBindScopeHandle is created only from an active ExprBindScope
         // during synchronous ORM binding. CtxExpression is !Send and !Sync, and
         // all public ORM entry points immediately normalize expressions before
@@ -568,7 +593,7 @@ where
         left: ExprRef,
         op: expression::BinaryOperator,
         right: ExprRef,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binder()
             .bind_binary_op_expr(left, right, op, self.arena())
             .map(|expr| self.alloc(expr))
@@ -578,7 +603,7 @@ where
         self,
         op: expression::UnaryOperator,
         expr: ExprRef,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binder()
             .bind_unary_op_expr(expr, op, self.arena())
             .map(|expr| self.alloc(expr))
@@ -588,7 +613,7 @@ where
         self,
         name: impl Into<String>,
         args: Vec<ExprRef>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binder()
             .bind_function_call(name.into(), args, self.arena())
             .map(|expr| self.alloc(expr))
@@ -598,7 +623,7 @@ where
         self,
         kind: AggKind,
         args: Vec<ExprRef>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binder()
             .bind_aggregate_function(kind, args, false, &[], self.arena())
             .map(|expr| self.alloc(expr))
@@ -609,7 +634,7 @@ where
         kind: WindowFunctionKind,
         args: Vec<ExprRef>,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binder()
             .bind_window_function(kind, args, spec.partition_by, spec.order_by, self.arena())
             .map(|expr| self.alloc(expr))
@@ -618,10 +643,10 @@ where
     fn scalar_subquery<F>(
         self,
         build: F,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -637,10 +662,10 @@ where
         self,
         negated: bool,
         build: F,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -659,10 +684,10 @@ where
         left_expr: ExprRef,
         compare_op: expression::BinaryOperator,
         build: F,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -692,19 +717,21 @@ where
 ///
 /// This type intentionally cannot be sent or shared across threads, and its
 /// internal scope handle is private.
-pub struct CtxExpression<'bind, 'parent, 'arena, T, A>
+pub struct CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     expr: ExprRef,
-    scope: ExprBindScopeHandle<'bind, 'parent, 'arena, T, A>,
+    scope: ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D>,
 }
 
-impl<'bind, 'parent, 'arena, T, A> CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub fn into_scalar(self) -> ExprRef {
         self.expr
@@ -948,7 +975,7 @@ where
     ) -> Result<Self, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -972,20 +999,22 @@ where
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> fmt::Debug for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> fmt::Debug for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.expr.fmt(f)
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> Clone for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> Clone for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn clone(&self) -> Self {
         Self {
@@ -995,37 +1024,42 @@ where
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> PartialEq for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> PartialEq for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn eq(&self, other: &Self) -> bool {
         self.expr == other.expr
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> Eq for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> Eq for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
 }
 
-impl<'bind, 'parent, 'arena, T, A> Hash for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> Hash for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.expr.hash(state);
     }
 }
 
-impl<'bind, 'parent, 'arena, T, A> IntoOrmExpression for CtxExpression<'bind, 'parent, 'arena, T, A>
+impl<'bind, 'parent, 'arena, T, A, D> IntoOrmExpression
+    for CtxExpression<'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn into_orm_expression(self) -> OrmExpression {
         OrmExpression::Bound(self.expr)
@@ -1048,6 +1082,7 @@ where
                 'arena,
                 E::Transaction,
                 &'static [(usize, LogicalType)],
+                E::Dialect,
             >,
         ) -> Result<LogicalPlan, DatabaseError>
         + MaybeSend,
@@ -1076,6 +1111,7 @@ where
             'arena,
             E::Transaction,
             &'static [(usize, LogicalType)],
+            E::Dialect,
         >,
     ) -> Result<LogicalPlan, DatabaseError>,
 {
@@ -1091,64 +1127,68 @@ where
 /// This context is created by [`Database::bind`] or [`Transaction::bind`]. Query construction inside
 /// the closure binds directly into [`ScalarExpression`] and [`LogicalPlan`]
 /// values; it does not build an ORM expression tree first.
-pub struct OrmContext<'ctx, 'bind, 'parent, 'arena, T, A>
+pub struct OrmContext<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'ctx mut Binder<'bind, 'parent, T, A>,
+    binder: &'ctx mut Binder<'bind, 'parent, T, A, D>,
     arena: &'ctx mut PlanArena<'arena>,
 }
 
 /// Narrow expression binding scope borrowed from an [`OrmContext`].
-pub struct ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A>
+pub struct ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'ctx mut Binder<'bind, 'parent, T, A>,
+    binder: &'ctx mut Binder<'bind, 'parent, T, A, D>,
     arena: &'ctx mut PlanArena<'arena>,
 }
 
-pub struct UpdateBindScope<'ctx, 'bind, 'parent, 'arena, T, A>
+pub struct UpdateBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'ctx mut Binder<'bind, 'parent, T, A>,
+    binder: &'ctx mut Binder<'bind, 'parent, T, A, D>,
     arena: &'ctx mut PlanArena<'arena>,
     source_name: String,
     value_exprs: Vec<(ColumnRef, ExprRef)>,
 }
 
-impl<'ctx, 'bind, 'parent, 'arena, T, A> OrmContext<'ctx, 'bind, 'parent, 'arena, T, A>
+impl<'ctx, 'bind, 'parent, 'arena, T, A, D> OrmContext<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub fn from<'scope, M: Model>(
         &'scope mut self,
-    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, M>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError> {
         self.from_source(QuerySource::model::<M>(), false)
     }
 
     pub fn from_as<'scope, M: Model>(
         &'scope mut self,
         alias: impl Into<String>,
-    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, M>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError> {
         self.from_source(QuerySource::model::<M>().with_alias(alias), false)
     }
 
     pub fn mutate<'scope, M: Model>(
         &'scope mut self,
-    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, M>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError> {
         self.from_source(QuerySource::model::<M>(), true)
     }
 
     pub fn mutate_as<'scope, M: Model>(
         &'scope mut self,
         alias: impl Into<String>,
-    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, M>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError> {
         self.from_source(QuerySource::model::<M>().with_alias(alias), true)
     }
 
@@ -1157,7 +1197,7 @@ where
         &'scope mut self,
         source: QuerySource,
         mutation_source: bool,
-    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, M>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'scope, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError> {
         if mutation_source {
             if let Ok(table_id) = self.binder.context.table_id(&source.table_name) {
                 self.binder.with_pk(table_id);
@@ -1183,11 +1223,11 @@ where
     ) -> Result<LogicalPlan, DatabaseError>
     where
         L: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
         R: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1200,7 +1240,7 @@ where
     fn child_plan<F>(&mut self, build: F) -> Result<LogicalPlan, DatabaseError>
     where
         F: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1230,11 +1270,11 @@ where
     ) -> Result<LogicalPlan, DatabaseError>
     where
         L: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
         R: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1249,11 +1289,11 @@ where
     ) -> Result<LogicalPlan, DatabaseError>
     where
         L: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
         R: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1268,11 +1308,11 @@ where
     ) -> Result<LogicalPlan, DatabaseError>
     where
         L: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
         R: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1289,7 +1329,7 @@ where
         C: IntoIterator,
         C::Item: Into<String>,
         F: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1306,7 +1346,7 @@ where
         C: IntoIterator,
         C::Item: Into<String>,
         F: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1324,7 +1364,7 @@ where
         C: IntoIterator,
         C::Item: Into<String>,
         F: for<'scope, 'child_bind, 'child_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'child_bind, 'child_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1344,23 +1384,27 @@ where
     }
 }
 
-impl<'ctx, 'bind, 'parent, 'arena, T, A> ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A>
+impl<'ctx, 'bind, 'parent, 'arena, T, A, D> ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    fn handle(&self) -> ExprBindScopeHandle<'bind, 'parent, 'arena, T, A> {
+    fn handle(&self) -> ExprBindScopeHandle<'bind, 'parent, 'arena, T, A, D> {
         ExprBindScopeHandle::new(self)
     }
 
-    fn wrap(&self, expr: impl Into<OrmExpression>) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    fn wrap(
+        &self,
+        expr: impl Into<OrmExpression>,
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.handle().wrap(expr)
     }
 
     pub fn column<M, V>(
         &self,
         field: Field<M, V>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         let expr = scope.binder().bind_column_ref_by_name(
             Some(field.table),
@@ -1375,7 +1419,7 @@ where
         &self,
         relation: &str,
         field: Field<M, V>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         let expr = scope.binder().bind_column_ref_by_name(
             Some(relation),
@@ -1391,7 +1435,7 @@ where
         &self,
         relation: &str,
         column: &str,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         let expr =
             scope
@@ -1400,11 +1444,14 @@ where
         Ok(scope.alloc(expr))
     }
 
-    pub fn value<V: ToDataValue>(&self, value: V) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    pub fn value<V: ToDataValue>(
+        &self,
+        value: V,
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(ScalarExpression::Constant(value.to_data_value()))
     }
 
-    pub fn data_value(&self, value: DataValue) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    pub fn data_value(&self, value: DataValue) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(ScalarExpression::Constant(value))
     }
 
@@ -1412,7 +1459,7 @@ where
     pub fn param(
         &self,
         id: usize,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let ty = self
             .handle()
             .binder()
@@ -1429,7 +1476,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         alias: impl Into<String>,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(expr.into_orm_expression()).alias(alias)
     }
 
@@ -1437,7 +1484,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         ty: LogicalType,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         Ok(scope.wrap(
             scope
@@ -1450,7 +1497,7 @@ where
         &self,
         op: expression::UnaryOperator,
         expr: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         scope.unary(op, scope.bind(expr.into_orm_expression()))
     }
@@ -1460,7 +1507,7 @@ where
         left: impl IntoOrmExpression,
         op: expression::BinaryOperator,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         scope.binary(
             scope.bind(left.into_orm_expression()),
@@ -1473,7 +1520,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::Eq, right)
     }
 
@@ -1481,7 +1528,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::NotEq, right)
     }
 
@@ -1489,7 +1536,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::Gt, right)
     }
 
@@ -1497,7 +1544,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::GtEq, right)
     }
 
@@ -1505,7 +1552,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::Lt, right)
     }
 
@@ -1513,7 +1560,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::LtEq, right)
     }
 
@@ -1521,7 +1568,7 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::And, right)
     }
 
@@ -1529,21 +1576,21 @@ where
         &self,
         left: impl IntoOrmExpression,
         right: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.binary(left, expression::BinaryOperator::Or, right)
     }
 
     pub fn is_null(
         &self,
         expr: impl IntoOrmExpression,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(expr.into_orm_expression()).is_null()
     }
 
     pub fn is_not_null(
         &self,
         expr: impl IntoOrmExpression,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         self.wrap(expr.into_orm_expression()).is_not_null()
     }
 
@@ -1551,7 +1598,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         args: I,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A>
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D>
     where
         I: IntoIterator<Item = E>,
         E: IntoOrmExpression,
@@ -1573,7 +1620,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         args: I,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A>
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D>
     where
         I: IntoIterator<Item = E>,
         E: IntoOrmExpression,
@@ -1596,7 +1643,7 @@ where
         expr: impl IntoOrmExpression,
         low: impl IntoOrmExpression,
         high: impl IntoOrmExpression,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         let scope = self.handle();
         let expr = ScalarExpression::Between {
             negated: false,
@@ -1614,7 +1661,7 @@ where
         expr: impl IntoOrmExpression,
         low: impl IntoOrmExpression,
         high: impl IntoOrmExpression,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A> {
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D> {
         let scope = self.handle();
         let expr = ScalarExpression::Between {
             negated: true,
@@ -1630,7 +1677,7 @@ where
     pub fn not(
         &self,
         expr: impl IntoOrmExpression,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.unary(expression::UnaryOperator::Not, expr)
     }
 
@@ -1638,7 +1685,7 @@ where
         &self,
         name: impl Into<String>,
         args: impl IntoIterator<Item = E>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -1655,7 +1702,7 @@ where
         &self,
         kind: AggKind,
         args: impl IntoIterator<Item = E>,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -1673,7 +1720,7 @@ where
         kind: AggKind,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         scope.window(
             WindowFunctionKind::Aggregate(kind),
@@ -1685,7 +1732,7 @@ where
     pub fn row_number(
         &self,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.handle()
             .window(WindowFunctionKind::RowNumber, Vec::new(), spec)
     }
@@ -1693,7 +1740,7 @@ where
     pub fn rank(
         &self,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.handle()
             .window(WindowFunctionKind::Rank, Vec::new(), spec)
     }
@@ -1701,7 +1748,7 @@ where
     pub fn dense_rank(
         &self,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.handle()
             .window(WindowFunctionKind::DenseRank, Vec::new(), spec)
     }
@@ -1710,7 +1757,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.aggregate_window(AggKind::Count, expr, spec)
     }
 
@@ -1718,7 +1765,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.aggregate_window(AggKind::Sum, expr, spec)
     }
 
@@ -1726,7 +1773,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.aggregate_window(AggKind::Avg, expr, spec)
     }
 
@@ -1734,7 +1781,7 @@ where
         &self,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.aggregate_window(AggKind::Min, expr, spec)
     }
 
@@ -1742,27 +1789,29 @@ where
         &self,
         expr: impl IntoOrmExpression,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         self.aggregate_window(AggKind::Max, expr, spec)
     }
 
     pub fn count_all_over(
         &self,
         spec: WindowSpec,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         scope.window(
             WindowFunctionKind::Aggregate(AggKind::Count),
-            vec![scope.bind(Binder::<'bind, 'parent, T, A>::wildcard_expr())],
+            vec![scope.bind(Binder::<'bind, 'parent, T, A, D>::wildcard_expr())],
             spec,
         )
     }
 
-    pub fn count_all(&self) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError> {
+    pub fn count_all(
+        &self,
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
         scope.aggregate(
             AggKind::Count,
-            vec![scope.bind(Binder::<'bind, 'parent, T, A>::wildcard_expr())],
+            vec![scope.bind(Binder::<'bind, 'parent, T, A, D>::wildcard_expr())],
         )
     }
 
@@ -1770,7 +1819,7 @@ where
         &self,
         expr_pairs: impl IntoIterator<Item = (C, V)>,
         else_expr: Option<E>,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A>
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D>
     where
         C: IntoOrmExpression,
         V: IntoOrmExpression,
@@ -1809,7 +1858,7 @@ where
         operand_expr: impl IntoOrmExpression,
         expr_pairs: impl IntoIterator<Item = (K, V)>,
         else_expr: Option<E>,
-    ) -> CtxExpression<'bind, 'parent, 'arena, T, A>
+    ) -> CtxExpression<'bind, 'parent, 'arena, T, A, D>
     where
         K: IntoOrmExpression,
         V: IntoOrmExpression,
@@ -1847,10 +1896,10 @@ where
     pub fn scalar_subquery<F>(
         &self,
         build: F,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1861,10 +1910,10 @@ where
         &self,
         negated: bool,
         build: F,
-    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A>, DatabaseError>
+    ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError>
     where
         F: for<'scope, 'sub_bind, 'sub_parent> FnOnce(
-            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A>,
+            &'scope mut OrmContext<'scope, 'sub_bind, 'sub_parent, 'arena, T, A, D>,
         )
             -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1872,14 +1921,19 @@ where
     }
 }
 
-impl<'ctx, 'bind, 'parent, 'arena, T, A> UpdateBindScope<'ctx, 'bind, 'parent, 'arena, T, A>
+impl<'ctx, 'bind, 'parent, 'arena, T, A, D> UpdateBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    pub fn set_value<M, V, D>(&mut self, field: Field<M, V>, value: D) -> Result<(), DatabaseError>
+    pub fn set_value<M, V, Val>(
+        &mut self,
+        field: Field<M, V>,
+        value: Val,
+    ) -> Result<(), DatabaseError>
     where
-        D: ToDataValue,
+        Val: ToDataValue,
     {
         let expr = self
             .arena
@@ -1887,9 +1941,9 @@ where
         self.push_assignment(field.column, expr)
     }
 
-    pub fn set<M, V, D>(&mut self, field: Field<M, V>, value: D) -> Result<(), DatabaseError>
+    pub fn set<M, V, Val>(&mut self, field: Field<M, V>, value: Val) -> Result<(), DatabaseError>
     where
-        D: ToDataValue,
+        Val: ToDataValue,
     {
         self.set_value(field, value)
     }
@@ -1897,7 +1951,7 @@ where
     pub fn set_bound_expr<M, V>(
         &mut self,
         field: Field<M, V>,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<(), DatabaseError> {
         let expr = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             let mut scope = ExprBindScope {
@@ -1913,7 +1967,7 @@ where
         &mut self,
         field: Field<M, V>,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<(), DatabaseError>
     where
@@ -1964,11 +2018,12 @@ where
     }
 }
 
-impl<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>
-    BindPlanFrom<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>
+impl<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>
+    BindPlanFrom<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
     M: Model,
 {
     fn model_relation_name(&self) -> Result<String, DatabaseError> {
@@ -1983,7 +2038,9 @@ where
             .ok_or_else(|| DatabaseError::invalid_table(table_name))
     }
 
-    fn expr_scope<'scope>(&'scope mut self) -> ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A> {
+    fn expr_scope<'scope>(
+        &'scope mut self,
+    ) -> ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D> {
         ExprBindScope {
             binder: self.binder,
             arena: self.arena,
@@ -2010,7 +2067,7 @@ where
     pub fn filter<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2053,7 +2110,7 @@ where
         join_type: JoinType,
         alias: Option<String>,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2092,7 +2149,7 @@ where
     pub fn inner_join<N: Model, E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2105,7 +2162,7 @@ where
         self,
         alias: impl Into<String>,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2117,7 +2174,7 @@ where
     pub fn left_join<N: Model, E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2130,7 +2187,7 @@ where
         self,
         alias: impl Into<String>,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2142,7 +2199,7 @@ where
     pub fn right_join<N: Model, E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2154,7 +2211,7 @@ where
     pub fn full_join<N: Model, E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2209,7 +2266,7 @@ where
 
     pub fn project_model(
         mut self,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         let relation = self.model_relation_name()?;
         let mut select_list = Vec::with_capacity(M::fields().len());
@@ -2231,7 +2288,7 @@ where
 
     pub fn project<P: Projection>(
         mut self,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         let relation = self.model_relation_name()?;
         let projection = with_query_bind_step!(self.binder, QueryBindStep::Project, {
@@ -2244,9 +2301,9 @@ where
     pub fn project_value<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -2261,9 +2318,9 @@ where
     pub fn project_tuple<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<Vec<E>, DatabaseError>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -2280,8 +2337,8 @@ where
 
     pub fn project_scalar(
         mut self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         let expr = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             let mut scope = self.expr_scope();
@@ -2292,8 +2349,8 @@ where
 
     pub fn project_scalars(
         mut self,
-        build: impl BindOrmScalarList<'bind, 'parent, 'arena, T, A>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+        build: impl BindOrmScalarList<'bind, 'parent, 'arena, T, A, D>,
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         let exprs = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             let mut scope = self.expr_scope();
@@ -2305,9 +2362,9 @@ where
     pub fn group_by<E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -2317,9 +2374,9 @@ where
     pub fn having<E>(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     where
         E: IntoOrmExpression,
     {
@@ -2328,24 +2385,24 @@ where
 
     pub fn group_by_scalar(
         self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         self.project_model()?.group_by_scalar(build)
     }
 
     pub fn having_scalar(
         self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         self.project_model()?.having_scalar(build)
     }
 
     pub fn order_by(
         self,
-        build: impl BindOrmSort<'bind, 'parent, 'arena, T, A>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+        build: impl BindOrmSort<'bind, 'parent, 'arena, T, A, D>,
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         self.project_model()?.order_by(build)
     }
@@ -2353,9 +2410,9 @@ where
     pub fn order_by_expr(
         self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<SortField, DatabaseError>,
-    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>, DatabaseError>
+    ) -> Result<BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>, DatabaseError>
     {
         self.project_model()?.order_by_expr(build)
     }
@@ -2392,7 +2449,7 @@ where
     pub fn update(
         self,
         build: impl FnOnce(
-            &mut UpdateBindScope<'scope_ctx, 'bind, 'parent, 'arena, T, A>,
+            &mut UpdateBindScope<'scope_ctx, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<(), DatabaseError>,
     ) -> Result<LogicalPlan, DatabaseError> {
         let table_name = M::table_name();
@@ -2416,14 +2473,17 @@ where
     }
 }
 
-impl<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>
-    BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, M>
+impl<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>
+    BindPlanSelectList<'scope_ctx, 'bind, 'parent, 'arena, T, A, D, M>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
     M: Model,
 {
-    fn expr_scope<'scope>(&'scope mut self) -> ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A> {
+    fn expr_scope<'scope>(
+        &'scope mut self,
+    ) -> ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D> {
         ExprBindScope {
             binder: self.binder,
             arena: self.arena,
@@ -2433,7 +2493,7 @@ where
     pub fn project_value<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2450,7 +2510,7 @@ where
     pub fn project_tuple<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<Vec<E>, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2469,7 +2529,7 @@ where
 
     pub fn project_scalar(
         mut self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Self, DatabaseError> {
         let expr = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             let mut scope = self.expr_scope();
@@ -2480,7 +2540,7 @@ where
 
     pub fn project_scalars(
         mut self,
-        build: impl BindOrmScalarList<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmScalarList<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Self, DatabaseError> {
         let exprs = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             let mut scope = self.expr_scope();
@@ -2492,7 +2552,7 @@ where
     pub fn group_by<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2509,7 +2569,7 @@ where
     pub fn having<E>(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<E, DatabaseError>,
     ) -> Result<Self, DatabaseError>
     where
@@ -2525,7 +2585,7 @@ where
 
     pub fn group_by_scalar(
         mut self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Self, DatabaseError> {
         let expr = with_query_bind_step!(self.binder, QueryBindStep::Agg, {
             let mut scope = self.expr_scope();
@@ -2536,7 +2596,7 @@ where
 
     pub fn having_scalar(
         mut self,
-        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmScalar<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Self, DatabaseError> {
         let expr = with_query_bind_step!(self.binder, QueryBindStep::Having, {
             let mut scope = self.expr_scope();
@@ -2547,7 +2607,7 @@ where
 
     pub fn order_by(
         mut self,
-        build: impl BindOrmSort<'bind, 'parent, 'arena, T, A>,
+        build: impl BindOrmSort<'bind, 'parent, 'arena, T, A, D>,
     ) -> Result<Self, DatabaseError> {
         let sort = with_query_bind_step!(self.binder, QueryBindStep::Sort, {
             let mut scope = self.expr_scope();
@@ -2559,7 +2619,7 @@ where
     pub fn order_by_expr(
         mut self,
         build: impl for<'scope> FnOnce(
-            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A>,
+            &'scope mut ExprBindScope<'scope, 'bind, 'parent, 'arena, T, A, D>,
         ) -> Result<SortField, DatabaseError>,
     ) -> Result<Self, DatabaseError> {
         let sort = with_query_bind_step!(self.binder, QueryBindStep::Sort, {
@@ -2583,13 +2643,14 @@ where
 
 #[doc(hidden)]
 pub trait Projection {
-    fn bind_projection<'ctx, 'bind, 'parent, 'arena, T, A>(
-        scope: &mut ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A>,
+    fn bind_projection<'ctx, 'bind, 'parent, 'arena, T, A, D>(
+        scope: &mut ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>,
         relation: &str,
     ) -> Result<Vec<ExprRef>, DatabaseError>
     where
         T: StorageTransaction,
-        A: AsRef<[(usize, LogicalType)]>;
+        A: AsRef<[(usize, LogicalType)]>,
+        D: SqlDialect;
 }
 
 fn orm_table_alias(source: &QuerySource) -> Option<TableAliasInput> {
@@ -2599,8 +2660,8 @@ fn orm_table_alias(source: &QuerySource) -> Option<TableAliasInput> {
     })
 }
 
-fn bind_orm_source<'bind, 'parent, 'arena, T, A>(
-    binder: &mut Binder<'bind, 'parent, T, A>,
+fn bind_orm_source<'bind, 'parent, 'arena, T, A, D>(
+    binder: &mut Binder<'bind, 'parent, T, A, D>,
     source: QuerySource,
     join_type: Option<JoinType>,
     arena: &mut PlanArena<'arena>,
@@ -2608,13 +2669,14 @@ fn bind_orm_source<'bind, 'parent, 'arena, T, A>(
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     let alias = orm_table_alias(&source);
     binder.bind_base_table_ref(join_type, source.table_name.as_str().into(), alias, arena)
 }
 
-fn bind_orm_target_column<'bind, 'parent, 'arena, T, A>(
-    binder: &mut Binder<'bind, 'parent, T, A>,
+fn bind_orm_target_column<'bind, 'parent, 'arena, T, A, D>(
+    binder: &mut Binder<'bind, 'parent, T, A, D>,
     source_name: &str,
     column_name: &str,
     arena: &mut PlanArena<'arena>,
@@ -2622,6 +2684,7 @@ fn bind_orm_target_column<'bind, 'parent, 'arena, T, A>(
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     match binder.bind_column_ref_by_name(None, column_name, Some(source_name), arena)? {
         ScalarExpression::ColumnRef { column, .. } => Ok(column),
@@ -2629,8 +2692,8 @@ where
     }
 }
 
-fn bind_orm_insert_plan<'bind, 'parent, 'arena, T, A>(
-    binder: &mut Binder<'bind, 'parent, T, A>,
+fn bind_orm_insert_plan<'bind, 'parent, 'arena, T, A, D>(
+    binder: &mut Binder<'bind, 'parent, T, A, D>,
     table_name: &str,
     columns: Vec<String>,
     mut input_plan: LogicalPlan,
@@ -2640,6 +2703,7 @@ fn bind_orm_insert_plan<'bind, 'parent, 'arena, T, A>(
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     let input_len = input_plan.output_schema(arena).len();
 
@@ -2673,14 +2737,15 @@ where
     binder.bind_insert_query(table_name, input_plan, &targets, overwrite, arena)
 }
 
-fn bind_orm_insert_model<'bind, 'parent, 'arena, T, A, M>(
-    binder: &mut Binder<'bind, 'parent, T, A>,
+fn bind_orm_insert_model<'bind, 'parent, 'arena, T, A, D, M>(
+    binder: &mut Binder<'bind, 'parent, T, A, D>,
     params: Vec<(&'static str, DataValue)>,
     arena: &mut PlanArena<'arena>,
 ) -> Result<LogicalPlan, DatabaseError>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
     M: Model,
 {
     let table_name = M::table_name();
@@ -3550,7 +3615,7 @@ async fn orm_insert<E: BindSource, M: Model>(executor: E, model: &M) -> Result<(
         .execute(false, |state, tx| {
             state
                 .build_plan(&[], tx, |binder, arena| {
-                    bind_orm_insert_model::<_, _, M>(binder, params, arena)
+                    bind_orm_insert_model::<_, _, _, M>(binder, params, arena)
                 })
                 .map(Executor::from_plan)
         })

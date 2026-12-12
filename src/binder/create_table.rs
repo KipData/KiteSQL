@@ -14,6 +14,7 @@
 
 use super::{is_valid_identifier, Binder};
 use crate::catalog::{ColumnCatalog, TableName};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::create_table::{CreateTableOperator, UniqueKey};
 use crate::planner::operator::Operator;
@@ -22,7 +23,9 @@ use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 use std::collections::HashSet;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_create_table(
         &mut self,
         table_name: TableName,

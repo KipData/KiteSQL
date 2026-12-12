@@ -14,6 +14,7 @@
 
 use super::{Binder, QueryBindStep, Source};
 use crate::catalog::{ColumnRef, ColumnRelation, TableId};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::visitor::{walk_expr, ExprVisitor};
 use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut};
@@ -93,7 +94,9 @@ impl<K: Iterator<Item = TableId> + Clone> ExprVisitor<dyn MetaArena + '_>
     }
 }
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub fn bind_aggregate(
         &mut self,
         children: LogicalPlan,

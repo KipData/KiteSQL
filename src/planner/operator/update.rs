@@ -15,6 +15,7 @@
 use crate::catalog::table::DmlTable;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_table, Explain, ExprRef};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -27,6 +28,7 @@ impl Explain for UpdateOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Update ")?;
@@ -37,7 +39,12 @@ impl Explain for UpdateOperator {
                 f.write_str(", ")?;
             }
             let column = self.table.columns[*position];
-            write!(f, "{} -> {}", column.explain(arena), expr.explain(arena))?;
+            write!(
+                f,
+                "{} -> {}",
+                column.explain(arena, type_visitor),
+                expr.explain(arena, type_visitor)
+            )?;
         }
         Ok(())
     }

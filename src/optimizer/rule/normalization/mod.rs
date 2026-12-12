@@ -139,7 +139,7 @@ impl NormalizationRuleRootTag {
             | Operator::Values(_)
             | Operator::ShowTable
             | Operator::ShowView
-            | Operator::Explain
+            | Operator::Explain(_)
             | Operator::Describe(_)
             | Operator::Insert(_)
             | Operator::Delete(_)

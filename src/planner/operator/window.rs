@@ -18,6 +18,7 @@ use crate::planner::operator::sort::SortField;
 use crate::planner::operator::SortOption;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, Explain};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -45,6 +46,7 @@ impl Explain for WindowOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         let (partition_by, order_by) = self.sort_fields.split_at(self.partition_by_len);
@@ -54,7 +56,7 @@ impl Explain for WindowOperator {
                 f.write_str(", ")?;
             }
             write!(f, "WindowFunction {{ kind: {:?}, args: [", function.kind)?;
-            fmt_explain_list(&function.args, ", ", arena, f)?;
+            fmt_explain_list(&function.args, ", ", arena, type_visitor, f)?;
             write!(f, "], ty: {:?} }}", function.ty)?;
         }
         f.write_str("]")?;
@@ -67,13 +69,13 @@ impl Explain for WindowOperator {
                 if index > 0 {
                     f.write_str(", ")?;
                 }
-                field.expr.fmt(arena, f)?;
+                field.expr.fmt(arena, type_visitor, f)?;
             }
             f.write_str("]")?;
         }
         if !order_by.is_empty() {
             f.write_str(" Order By [")?;
-            fmt_explain_list(order_by, ", ", arena, f)?;
+            fmt_explain_list(order_by, ", ", arena, type_visitor, f)?;
             f.write_str("]")?;
         }
         Ok(())
@@ -119,22 +121,26 @@ mod tests {
         let two = arena.alloc_expression(ScalarExpression::from(2));
         let function = "Window [WindowFunction { kind: RowNumber, args: [], ty: Bigint }]";
         assert_eq!(
-            operator(Vec::new(), Vec::new()).explain(&arena).to_string(),
+            operator(Vec::new(), Vec::new())
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
+                .to_string(),
             function
         );
         assert_eq!(
-            operator(vec![one], Vec::new()).explain(&arena).to_string(),
+            operator(vec![one], Vec::new())
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
+                .to_string(),
             function.to_owned() + " -> Partition By [1]"
         );
         assert_eq!(
             operator(Vec::new(), vec![SortField::from(two).desc()])
-                .explain(&arena)
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
                 .to_string(),
             function.to_owned() + " -> Order By [2 Desc Nulls Last]"
         );
         assert_eq!(
             operator(vec![one], vec![SortField::from(two).desc()])
-                .explain(&arena)
+                .explain(&arena, &crate::types::visitor::DefaultTypeVisitor)
                 .to_string(),
             function.to_owned() + " -> Partition By [1] Order By [2 Desc Nulls Last]"
         );

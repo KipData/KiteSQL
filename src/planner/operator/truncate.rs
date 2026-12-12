@@ -14,6 +14,7 @@
 
 use crate::catalog::TableId;
 use crate::planner::{fmt_table, Explain, MetaArena};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -25,6 +26,7 @@ impl Explain for TruncateOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        _type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         f.write_str("Truncate ")?;

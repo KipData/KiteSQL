@@ -27,6 +27,7 @@ use crate::planner::operator::union::UnionOperator;
 use crate::planner::operator::values::ValuesOperator;
 use crate::planner::operator::visitor_mut::{OperatorExprVisitorMut, OperatorVisitorMut};
 use crate::planner::operator::{ChildCosts, Operator, PhysicalOption, PlanCost, RowCountOption};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -37,30 +38,49 @@ pub(crate) use plan_keeper::PlanKeeper;
 pub use scalar_query_ref::ScalarQueryRef;
 
 pub(crate) trait Explain {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result;
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result;
 
-    fn explain<'a, A: MetaArena + ?Sized>(&'a self, arena: &'a A) -> ExplainDisplay<'a, Self, A>
+    fn explain<'a, A: MetaArena + ?Sized>(
+        &'a self,
+        arena: &'a A,
+        type_visitor: &'a dyn TypeDisplayVisitor,
+    ) -> ExplainDisplay<'a, Self, A>
     where
         Self: Sized,
     {
-        ExplainDisplay { value: self, arena }
+        ExplainDisplay {
+            value: self,
+            arena,
+            type_visitor,
+        }
     }
 }
 
 pub(crate) struct ExplainDisplay<'a, T: ?Sized, A: ?Sized> {
     value: &'a T,
     arena: &'a A,
+    type_visitor: &'a dyn TypeDisplayVisitor,
 }
 
 impl<T: Explain + ?Sized, A: MetaArena + ?Sized> fmt::Display for ExplainDisplay<'_, T, A> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.value.fmt(self.arena, f)
+        self.value.fmt(self.arena, self.type_visitor, f)
     }
 }
 
 impl<T: Explain + ?Sized> Explain for &T {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        (**self).fmt(arena, f)
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        (**self).fmt(arena, type_visitor, f)
     }
 }
 
@@ -68,13 +88,14 @@ pub(crate) fn fmt_explain_list<A: MetaArena + ?Sized>(
     values: impl IntoIterator<Item = impl Explain>,
     separator: &str,
     arena: &A,
+    type_visitor: &dyn TypeDisplayVisitor,
     f: &mut fmt::Formatter<'_>,
 ) -> fmt::Result {
     for (index, value) in values.into_iter().enumerate() {
         if index > 0 {
             f.write_str(separator)?;
         }
-        value.fmt(arena, f)?;
+        value.fmt(arena, type_visitor, f)?;
     }
     Ok(())
 }
@@ -387,7 +408,7 @@ impl LogicalPlan {
             Operator::Dummy => Vec::new(),
             Operator::ShowTable => Self::dummy_schema(arena, ["TABLE"]),
             Operator::ShowView => Self::dummy_schema(arena, ["VIEW"]),
-            Operator::Explain => Self::dummy_schema(arena, ["PLAN"]),
+            Operator::Explain(_) => Self::dummy_schema(arena, ["PLAN"]),
             Operator::Describe(_) => {
                 Self::dummy_schema(arena, ["FIELD", "TYPE", "LEN", "NULL", "Key", "DEFAULT"])
             }
@@ -456,26 +477,37 @@ impl LogicalPlan {
         }
     }
 
-    pub fn explain(&self, arena: &mut (dyn MetaArena + '_), indentation: usize) -> String {
+    /// Explains this plan, writing type_visitor with `type_visitor`.
+    pub fn explain(
+        &self,
+        arena: &mut (dyn MetaArena + '_),
+        type_visitor: &dyn TypeDisplayVisitor,
+        indentation: usize,
+    ) -> String {
         format!(
             "{:indent$}{}",
             "",
-            Explain::explain(self, arena),
+            Explain::explain(self, arena, type_visitor),
             indent = indentation
         )
     }
 }
 
 impl Explain for LogicalPlan {
-    fn fmt<A: MetaArena + ?Sized>(&self, arena: &A, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.operator.fmt(arena, f)?;
+    fn fmt<A: MetaArena + ?Sized>(
+        &self,
+        arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        self.operator.fmt(arena, type_visitor, f)?;
 
         if let Some(physical_option) = &self.physical_option {
-            write!(f, " [{}]", physical_option.explain(arena))?;
+            write!(f, " [{}]", physical_option.explain(arena, type_visitor))?;
         }
 
         for child in self.childrens.iter() {
-            write!(f, " {}", Explain::explain(child, arena))?;
+            write!(f, " {}", Explain::explain(child, arena, type_visitor))?;
         }
 
         Ok(())
@@ -577,6 +609,7 @@ mod tests {
     use crate::planner::operator::table_scan::TableScanOperator;
     use crate::planner::operator::{PlanImpl, SortOption};
     use crate::types::value::DataValue;
+    use crate::types::visitor::DefaultTypeVisitor;
     use crate::types::LogicalType;
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
@@ -844,7 +877,7 @@ mod tests {
         });
         assert_eq!(tables, vec!["users"]);
         assert_eq!(
-            plan.explain(&mut arena, 0),
+            plan.explain(&mut arena, &DefaultTypeVisitor, 0),
             "Limit 5, Offset 2 [Limit => (Sort Option: Follow)] TableScan users -> [id]"
         );
 
@@ -1059,9 +1092,12 @@ mod tests {
         let cases = [
             (Operator::ShowTable, vec!["TABLE"]),
             (Operator::ShowView, vec!["VIEW"]),
-            (Operator::Explain, vec!["PLAN"]),
+            (Operator::Explain(Default::default()), vec!["PLAN"]),
             (
-                Operator::Describe(DescribeOperator { table_id: 0 }),
+                Operator::Describe(DescribeOperator {
+                    table_id: 0,
+                    type_visitor: Default::default(),
+                }),
                 vec!["FIELD", "TYPE", "LEN", "NULL", "Key", "DEFAULT"],
             ),
         ];

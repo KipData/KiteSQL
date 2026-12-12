@@ -131,7 +131,7 @@ impl ImplementationRuleRootTag {
             Operator::Window(_) => Some(Self::Window),
             Operator::ShowTable
             | Operator::ShowView
-            | Operator::Explain
+            | Operator::Explain(_)
             | Operator::Describe(_)
             | Operator::SetMembership(_)
             | Operator::Union(_)

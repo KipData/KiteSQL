@@ -19,6 +19,7 @@ use crate::expression::agg::AggKind;
 use crate::parser::generic::SqlParser;
 #[cfg(feature = "sqlite-parser")]
 use crate::parser::sqlite;
+use crate::types::visitor::{DefaultTypeVisitor, TypeDisplayVisitor};
 use crate::types::LogicalType;
 #[cfg(feature = "parser")]
 use sqlparser::dialect::GenericDialect;
@@ -128,6 +129,18 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn aggregate_types(&self, _kind: AggKind, _arg: &LogicalType) -> ComputeTypes {
         ComputeTypes::default()
     }
+
+    /// Returns the visitor `DESCRIBE` and `EXPLAIN` write column and cast types with.
+    ///
+    /// Called by the binder for each `DESCRIBE` and `EXPLAIN`. A visitor without state can be
+    /// returned as `&MyVisitor`. Result column names keep
+    /// KiteSQL's own type names.
+    ///
+    /// The default implementation returns [`DefaultTypeVisitor`], which writes KiteSQL's own
+    /// type names.
+    fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        &DefaultTypeVisitor
+    }
 }
 
 /// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
@@ -206,16 +219,101 @@ impl SqlDialect for SqliteDialect {
     }
 }
 
+/// The object-safe form of [`SqlDialect`], which [`DynDialect`] stores its dialects as.
+///
+/// The engine uses [`SqlDialect`] only through generics, so its hooks need not be callable
+/// through a trait object. Every dialect implements this trait through the blanket
+/// implementation, and each method forwards to the [`SqlDialect`] hook of the same name without
+/// the `erased_` prefix. A hook that cannot be called through a trait object, such as a generic
+/// method, gets an object-safe counterpart here.
+pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
+    fn erased_name(&self) -> &str;
+    fn erased_parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError>;
+    fn erased_comparison_type(
+        &self,
+        left: &LogicalType,
+        right: &LogicalType,
+    ) -> Option<LogicalType>;
+    fn erased_boolean_text(&self, value: bool) -> Option<&'static str>;
+    fn erased_begin_commits_active_transaction(&self) -> bool;
+    fn erased_nulls_first(&self, asc: bool) -> bool;
+    fn erased_plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
+    fn erased_minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
+    fn erased_multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
+    fn erased_divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
+    fn erased_modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
+    fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes;
+    fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor;
+}
+
+impl<D: SqlDialect> ErasedSqlDialect for D {
+    fn erased_name(&self) -> &str {
+        self.name()
+    }
+
+    fn erased_parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+        self.parse(sql)
+    }
+
+    fn erased_comparison_type(
+        &self,
+        left: &LogicalType,
+        right: &LogicalType,
+    ) -> Option<LogicalType> {
+        self.comparison_type(left, right)
+    }
+
+    fn erased_boolean_text(&self, value: bool) -> Option<&'static str> {
+        self.boolean_text(value)
+    }
+
+    fn erased_begin_commits_active_transaction(&self) -> bool {
+        self.begin_commits_active_transaction()
+    }
+
+    fn erased_nulls_first(&self, asc: bool) -> bool {
+        self.nulls_first(asc)
+    }
+
+    fn erased_plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.plus_types(left, right)
+    }
+
+    fn erased_minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.minus_types(left, right)
+    }
+
+    fn erased_multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.multiply_types(left, right)
+    }
+
+    fn erased_divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.divide_types(left, right)
+    }
+
+    fn erased_modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
+        self.modulo_types(left, right)
+    }
+
+    fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
+        self.aggregate_types(kind, arg)
+    }
+
+    fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        self.type_visitor()
+    }
+}
+
 /// A dialect chosen at runtime from a set of registered dialects.
 ///
 /// Pass it to [`DataBaseBuilder::dialect`](crate::db::DataBaseBuilder::dialect) when the dialect
 /// is only known at runtime; the default stays [`GenericSqlDialect`]. It starts with
 /// [`GenericSqlDialect`] registered and current; [`register`](Self::register) adds dialects and
 /// [`switch`](Self::switch) changes the current one. Every [`SqlDialect`] hook forwards to
-/// [`current`](Self::current).
+/// [`current`](Self::current), through [`ErasedSqlDialect`].
 #[derive(Debug)]
 pub struct DynDialect {
-    dialects: Vec<Box<dyn SqlDialect>>,
+    dialects: Vec<Box<dyn ErasedSqlDialect>>,
     current: usize,
 }
 
@@ -234,7 +332,7 @@ impl DynDialect {
         match self
             .dialects
             .iter()
-            .position(|registered| registered.name() == dialect.name())
+            .position(|registered| registered.erased_name() == dialect.name())
         {
             Some(index) => self.dialects[index] = dialect,
             None => self.dialects.push(dialect),
@@ -246,7 +344,7 @@ impl DynDialect {
         match self
             .dialects
             .iter()
-            .position(|dialect| dialect.name() == name)
+            .position(|dialect| dialect.erased_name() == name)
         {
             Some(index) => {
                 self.current = index;
@@ -257,7 +355,7 @@ impl DynDialect {
     }
 
     /// Returns the current dialect.
-    pub fn current(&self) -> &dyn SqlDialect {
+    pub fn current(&self) -> &dyn ErasedSqlDialect {
         self.dialects[self.current].as_ref()
     }
 }
@@ -270,51 +368,55 @@ impl Default for DynDialect {
 
 impl SqlDialect for DynDialect {
     fn name(&self) -> &str {
-        self.current().name()
+        self.current().erased_name()
     }
 
     fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
-        self.current().parse(sql)
+        self.current().erased_parse(sql)
     }
 
     fn comparison_type(&self, left: &LogicalType, right: &LogicalType) -> Option<LogicalType> {
-        self.current().comparison_type(left, right)
+        self.current().erased_comparison_type(left, right)
     }
 
     fn boolean_text(&self, value: bool) -> Option<&'static str> {
-        self.current().boolean_text(value)
+        self.current().erased_boolean_text(value)
     }
 
     fn begin_commits_active_transaction(&self) -> bool {
-        self.current().begin_commits_active_transaction()
+        self.current().erased_begin_commits_active_transaction()
     }
 
     fn nulls_first(&self, asc: bool) -> bool {
-        self.current().nulls_first(asc)
+        self.current().erased_nulls_first(asc)
     }
 
     fn plus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
-        self.current().plus_types(left, right)
+        self.current().erased_plus_types(left, right)
     }
 
     fn minus_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
-        self.current().minus_types(left, right)
+        self.current().erased_minus_types(left, right)
     }
 
     fn multiply_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
-        self.current().multiply_types(left, right)
+        self.current().erased_multiply_types(left, right)
     }
 
     fn divide_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
-        self.current().divide_types(left, right)
+        self.current().erased_divide_types(left, right)
     }
 
     fn modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes {
-        self.current().modulo_types(left, right)
+        self.current().erased_modulo_types(left, right)
     }
 
     fn aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes {
-        self.current().aggregate_types(kind, arg)
+        self.current().erased_aggregate_types(kind, arg)
+    }
+
+    fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
+        self.current().erased_type_visitor()
     }
 }
 
@@ -438,6 +540,84 @@ mod tests {
         assert!(query(&db, sql).await.is_err());
         assert!(db.switch_dialect("test"));
         assert_eq!(query(&db, sql).await?, vec![vec![DataValue::Int32(7)]]);
+
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct TypeNameDialect;
+
+    struct UpperTypes;
+
+    impl crate::types::visitor::TypeDisplayVisitor for UpperTypes {
+        fn visit_integer(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("INT")
+        }
+
+        fn visit_varchar(
+            &self,
+            len: Option<u32>,
+            _unit: crate::types::CharLengthUnits,
+            f: &mut std::fmt::Formatter<'_>,
+        ) -> std::fmt::Result {
+            match len {
+                Some(len) => write!(f, "VARCHAR({len})"),
+                None => f.write_str("TEXT"),
+            }
+        }
+    }
+
+    impl SqlDialect for TypeNameDialect {
+        fn name(&self) -> &str {
+            "test_type_names"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn type_visitor(&self) -> &'static dyn crate::types::visitor::TypeDisplayVisitor {
+            &UpperTypes
+        }
+    }
+
+    #[test]
+    async fn type_visitor_names_types_in_describe_and_explain() -> Result<(), DatabaseError> {
+        let mut dialect = DynDialect::new();
+        dialect.register(TypeNameDialect);
+        assert!(dialect.switch("test_type_names"));
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(dialect)
+            .build_in_memory()
+            .await?;
+        db.ddl("create table t (id int primary key, v varchar(20), b bigint)")
+            .await?;
+
+        let types = query(&db, "describe t")
+            .await?
+            .into_iter()
+            .map(|mut row| row.swap_remove(1))
+            .collect::<Vec<_>>();
+        // Types the visitor does not override keep KiteSQL's own names.
+        assert_eq!(
+            types,
+            vec![
+                DataValue::from("INT".to_string()),
+                DataValue::from("VARCHAR(20)".to_string()),
+                DataValue::from(LogicalType::Bigint.to_string()),
+            ]
+        );
+
+        let plan = query(&db, "explain select cast(b as int) from t").await?;
+        let DataValue::Utf8 { value, .. } = &plan[0][0] else {
+            unreachable!()
+        };
+        assert!(value.contains("cast (t.b as INT)"), "{value}");
+
+        // Result column names keep KiteSQL's own type names.
+        let iter = db.run("select cast(b as int) from t").await?;
+        iter.schema(|schema| assert_eq!(schema.get(0).unwrap().name(), "cast (t.b as Integer)"));
+        iter.done().await?;
 
         Ok(())
     }

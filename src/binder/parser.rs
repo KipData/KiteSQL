@@ -338,12 +338,13 @@ impl<'txn, S: Storage, D: SqlDialect> Transaction<'txn, S, D> {
     }
 }
 
-struct BindStatementStart<'s, 'a, 'b, 'arena, T, A>
+struct BindStatementStart<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
-    binder: &'s mut Binder<'a, 'b, T, A>,
+    binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
 }
 
@@ -389,10 +390,11 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for UpdateExprTargetRemapper<'_> {
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindStatementStart<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindStatementStart<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     fn statement(self, stmt: &Statement) -> Result<BindStatementComplete, DatabaseError> {
         let plan = match stmt {
@@ -1021,7 +1023,7 @@ where
 
             let mut plan = self.binder.bind_table_ref_sql(to, self.arena)?;
             let (target_source, target_offset) =
-                Binder::<'a, 'b, T, A>::resolve_source_columns_in_scope(
+                Binder::<'a, 'b, T, A, D>::resolve_source_columns_in_scope(
                     &self.binder.context,
                     &table_name,
                     self.arena,
@@ -1039,7 +1041,7 @@ where
             }
             for Assignment { target, value } in &update.assignments {
                 let expression = self.binder.bind_expr(value, self.arena)?;
-                let mut bind_assignment = |binder: &mut Binder<'_, '_, T, A>,
+                let mut bind_assignment = |binder: &mut Binder<'_, '_, T, A, D>,
                                            arena: &mut PlanArena,
                                            name: &ObjectName,
                                            expression: ScalarExpression|
@@ -1188,16 +1190,17 @@ impl BindStatementComplete {
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanStart<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanStart<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn from_sql(
         self,
         from: &[TableWithJoins],
-    ) -> Result<BindPlanFrom<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         let mut froms = from.iter();
         let mut plan = if let Some(from) = froms.next() {
             let mut plan = self.binder.bind_table_ref_sql(from, self.arena)?;
@@ -1221,15 +1224,16 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanFrom<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanFrom<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn select_list_from_sql(
         self,
         projection: &[SelectItem],
-    ) -> Result<BindPlanSelectList<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         let select_list = with_query_bind_step!(self.binder, QueryBindStep::Project, {
             self.binder.normalize_select_item(projection, self.arena)?
         });
@@ -1238,15 +1242,16 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanSelectList<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn where_sql(
         self,
         selection: Option<&Expr>,
-    ) -> Result<BindPlanFiltered<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanFiltered<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         let predicate = if let Some(predicate) = selection {
             Some(with_query_bind_step!(self.binder, QueryBindStep::Where, {
                 let predicate = self.binder.bind_expr(predicate, self.arena)?;
@@ -1260,17 +1265,18 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanFiltered<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanFiltered<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn aggregate_sql(
         self,
         group_by: &[Expr],
         having: Option<&Expr>,
         orderby: Option<&[OrderByExpr]>,
-    ) -> Result<BindPlanAggregated<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanAggregated<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         let group_by = with_query_bind_step!(self.binder, QueryBindStep::Agg, {
             group_by
                 .iter()
@@ -1358,23 +1364,25 @@ where
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> super::select::BindPlanWindowed<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> super::select::BindPlanWindowed<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn distinct_sql(
         self,
         distinct: bool,
-    ) -> Result<BindPlanDistinct<'s, 'a, 'b, 'arena, T, A>, DatabaseError> {
+    ) -> Result<BindPlanDistinct<'s, 'a, 'b, 'arena, T, A, D>, DatabaseError> {
         self.distinct(distinct)
     }
 }
 
-impl<'s, 'a: 'b, 'b, 'arena, T, A> BindPlanProjected<'s, 'a, 'b, 'arena, T, A>
+impl<'s, 'a: 'b, 'b, 'arena, T, A, D> BindPlanProjected<'s, 'a, 'b, 'arena, T, A, D>
 where
     T: StorageTransaction,
     A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
 {
     pub(crate) fn select_into_sql(
         self,
@@ -1514,8 +1522,8 @@ fn query_output_aliases(query: &Query) -> Vec<Option<String>> {
         .collect()
 }
 
-impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
-    Binder<'a, 'parent, T, A>
+impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'a, 'parent, T, A, D>
 {
     fn bind_table_ref_sql(
         &mut self,
@@ -2688,7 +2696,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
     fn build_statement<'s, 'arena>(
         &'s mut self,
         arena: &'s mut PlanArena<'arena>,
-    ) -> BindStatementStart<'s, 'a, 'parent, 'arena, T, A> {
+    ) -> BindStatementStart<'s, 'a, 'parent, 'arena, T, A, D> {
         BindStatementStart {
             binder: self,
             arena,

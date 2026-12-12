@@ -14,6 +14,7 @@
 
 use crate::planner::MetaArena;
 use crate::planner::{Childrens, Explain, ExprRef, LogicalPlan};
+use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 use super::Operator;
@@ -42,12 +43,13 @@ impl Explain for FilterOperator {
     fn fmt<A: MetaArena + ?Sized>(
         &self,
         arena: &A,
+        type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
         write!(
             f,
             "Filter {}, Is Having: {}",
-            self.predicate.explain(arena),
+            self.predicate.explain(arena, type_visitor),
             self.having
         )
     }

@@ -15,6 +15,7 @@
 use crate::binder::Binder;
 use crate::catalog::table::DmlTable;
 use crate::catalog::ColumnRef;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
 use crate::planner::operator::insert::InsertOperator;
@@ -26,7 +27,9 @@ use crate::types::tuple::Schema;
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     fn insert_table(
         &self,
         table_name: &str,
