@@ -940,6 +940,7 @@ mod tests {
                         expr,
                         ty: LogicalType::Integer,
                         evaluator: Some(evaluator),
+                        is_try: false,
                     });
                     let Operator::Values(values) = &mut right.operator else {
                         unreachable!()

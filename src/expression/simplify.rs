@@ -88,7 +88,10 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for ConstantCalculator {
                 }
             }
             ScalarExpression::TypeCast {
-                expr: arg_expr, ty, ..
+                expr: arg_expr,
+                ty,
+                is_try,
+                ..
             } => {
                 self.visit(arg_expr, arena)?;
 
@@ -96,7 +99,10 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for ConstantCalculator {
                     if value.has_parameter() {
                         return Ok(false);
                     }
-                    let casted = value.clone().cast(ty)?;
+                    let casted = match value.clone().cast(ty) {
+                        Err(_) if *is_try => DataValue::Null,
+                        result => result?,
+                    };
                     *expr = ScalarExpression::Constant(casted);
                 }
             }
@@ -180,8 +186,16 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for Simplify {
                     }
                 }
             }
-            ScalarExpression::TypeCast { expr: arg, ty, .. } => {
-                if let Some(value) = arg.unpack_val(arena).and_then(|value| value.cast(ty).ok()) {
+            ScalarExpression::TypeCast {
+                expr: arg,
+                ty,
+                is_try,
+                ..
+            } => {
+                if let Some(value) = arg
+                    .unpack_val(arena)
+                    .and_then(|value| ExprRef::fold_cast(value, ty, *is_try))
+                {
                     *expr = ScalarExpression::Constant(value);
                 }
             }
@@ -547,13 +561,22 @@ impl ExprRef {
         }
     }
 
+    fn fold_cast(value: DataValue, ty: &LogicalType, is_try: bool) -> Option<DataValue> {
+        if !is_try {
+            return value.cast(ty).ok();
+        }
+        (!value.has_parameter()).then(|| value.cast(ty).unwrap_or(DataValue::Null))
+    }
+
     pub(crate) fn unpack_val<A: MetaArena + ?Sized>(self, arena: &A) -> Option<DataValue> {
         match arena.expression(self) {
             ScalarExpression::Constant(val) => Some(val.clone()),
             ScalarExpression::Alias { expr, .. } => expr.unpack_val(arena),
-            ScalarExpression::TypeCast { expr, ty, .. } => {
-                expr.unpack_val(arena).and_then(|val| val.cast(ty).ok())
-            }
+            ScalarExpression::TypeCast {
+                expr, ty, is_try, ..
+            } => expr
+                .unpack_val(arena)
+                .and_then(|val| Self::fold_cast(val, ty, *is_try)),
             ScalarExpression::IsNull { negated, expr } => {
                 let value = expr.unpack_val(arena)?;
                 (!value.has_parameter()).then(|| DataValue::Boolean(value.is_null() != *negated))

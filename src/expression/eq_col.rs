@@ -140,6 +140,7 @@ impl<A: MetaArena + ?Sized> ExprVisitor<A> for EqIgnoreColRefPosVisitor<'_, A> {
         lhs_expr: ExprRef,
         lhs_ty: &LogicalType,
         lhs_evaluator: Option<&CastEvaluatorRef>,
+        lhs_is_try: bool,
         _arena: &A,
     ) -> Result<(), DatabaseError> {
         self.equal = match self.rhs() {
@@ -147,9 +148,11 @@ impl<A: MetaArena + ?Sized> ExprVisitor<A> for EqIgnoreColRefPosVisitor<'_, A> {
                 expr: rhs_expr,
                 ty: rhs_ty,
                 evaluator: rhs_evaluator,
+                is_try: rhs_is_try,
             } => {
                 lhs_ty == rhs_ty
                     && lhs_evaluator == rhs_evaluator.as_ref()
+                    && lhs_is_try == *rhs_is_try
                     && Self::equals(lhs_expr, *rhs_expr, self.arena)
             }
             _ => false,
@@ -802,16 +805,40 @@ mod tests {
                 expr: lhs_child,
                 ty: LogicalType::Integer,
                 evaluator: None,
+                is_try: false,
             },
             ScalarExpression::TypeCast {
                 expr: rhs_child,
                 ty: LogicalType::Integer,
                 evaluator: None,
+                is_try: false,
             },
             ScalarExpression::TypeCast {
                 expr: rhs_child,
                 ty: LogicalType::Bigint,
                 evaluator: None,
+                is_try: false,
+            },
+        );
+        assert_case(
+            &mut arena,
+            ScalarExpression::TypeCast {
+                expr: lhs_child,
+                ty: LogicalType::Integer,
+                evaluator: None,
+                is_try: true,
+            },
+            ScalarExpression::TypeCast {
+                expr: rhs_child,
+                ty: LogicalType::Integer,
+                evaluator: None,
+                is_try: true,
+            },
+            ScalarExpression::TypeCast {
+                expr: rhs_child,
+                ty: LogicalType::Integer,
+                evaluator: None,
+                is_try: false,
             },
         );
         assert_case(
