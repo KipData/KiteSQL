@@ -1,7 +1,7 @@
 query T
 select cast('1.235' as decimal(10, 2)), cast('-1.235' as decimal(10, 2)), cast('2.5' as decimal(10, 0)), cast('1.2' as decimal(10, 2)), cast(null as decimal(10, 2));
 ----
-1.24 -1.24 3 1.2 NULL
+1.24 -1.24 3 1.20 NULL
 
 query T
 select cast('1.235' as decimal(10, 2)) = cast(1.235 as decimal(10, 2));
@@ -43,3 +43,30 @@ select id, cast(v as decimal(10, 2)) from t_decimal_scale;
 
 statement ok
 drop table t_decimal_scale;
+
+# A DECIMAL keeps its declared scale: casts and stored values are padded with zeros.
+query TT
+select cast(1.875 as decimal(10, 6)), cast(cast('2' as decimal) as decimal(10, 2));
+----
+1.875000 2.00
+
+statement ok
+create table t_decimal_pad(id int primary key, v decimal(10, 2));
+
+statement ok
+insert into t_decimal_pad values (1, 1.5), (2, '3'), (3, 4);
+
+query IT rowsort
+select id, v from t_decimal_pad;
+----
+1 1.50
+2 3.00
+3 4.00
+
+query IT
+select id, v from t_decimal_pad where v = 1.5;
+----
+1 1.50
+
+statement ok
+drop table t_decimal_pad;
