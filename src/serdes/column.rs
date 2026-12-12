@@ -97,7 +97,7 @@ impl ReferenceSerialization for ColumnDesc {
                 "unknown column flags: {flags:#04x}"
             )));
         }
-        let default = Option::<ExprRef>::decode(reader, drive.as_deref_mut(), arena)?;
+        let default = Option::<ExprRef>::decode(reader, drive, arena)?;
         Ok(ColumnDesc {
             column_datatype,
             primary,
