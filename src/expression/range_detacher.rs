@@ -852,9 +852,12 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
                 };
                 Some(DetachedPredicate::consumed(range))
             }
-            ScalarExpression::Alias { expr, .. } | ScalarExpression::TypeCast { expr, .. } => {
-                self.detach(expr)?
-            }
+            ScalarExpression::Alias { expr, .. }
+            | ScalarExpression::TypeCast {
+                expr,
+                is_try: false,
+                ..
+            } => self.detach(expr)?,
             ScalarExpression::IsNull { expr, negated, .. } => match self.arena.expression(expr) {
                 ScalarExpression::ColumnRef { column, .. } => {
                     let column = *column;
@@ -916,7 +919,8 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
             | ScalarExpression::NullIf { .. }
             | ScalarExpression::Coalesce { .. }
             | ScalarExpression::CaseWhen { .. }
-            | ScalarExpression::WindowCall(_) => None,
+            | ScalarExpression::WindowCall(_)
+            | ScalarExpression::TypeCast { is_try: true, .. } => None,
             ScalarExpression::TableFunction(_) | ScalarExpression::Empty => unreachable!(),
         })
     }

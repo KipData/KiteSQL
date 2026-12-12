@@ -19,7 +19,7 @@ use crate::expression::{
     BinaryOperator as BinaryOp, TrimWhereField as TrimWhere, UnaryOperator as UnaryOp,
 };
 use sqlparser::ast::{
-    BinaryOperator, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
+    BinaryOperator, CastKind, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
     FunctionArgumentClause, FunctionArguments, Ident, ObjectName, ObjectNamePart, OrderByExpr,
     Spanned, TrimWhereField, UnaryOperator, Value, ValueWithSpan, WindowType,
 };
@@ -156,10 +156,14 @@ impl Lower<'_> {
                 high: self.boxed(high)?,
             },
             Expr::Cast {
-                expr, data_type, ..
+                kind,
+                expr,
+                data_type,
+                ..
             } => ast::Expr::Cast {
                 expr: self.boxed(expr)?,
                 data_type: self.data_type(data_type)?,
+                is_try: matches!(kind, CastKind::TryCast | CastKind::SafeCast),
             },
             Expr::Substring {
                 expr,

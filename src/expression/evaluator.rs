@@ -77,13 +77,18 @@ impl ScalarExpression {
                 arena.expression(*expr).eval(arena, Some(tuple))
             }
             ScalarExpression::TypeCast {
-                expr, evaluator, ..
+                expr,
+                evaluator,
+                is_try,
+                ..
             } => {
                 let value = arena.expression(*expr).eval(arena, tuple)?;
-                if let Some(evaluator) = evaluator {
-                    evaluator.eval(value.into_owned()).map(Cow::Owned)
-                } else {
-                    Ok(value)
+                let Some(evaluator) = evaluator else {
+                    return Ok(value);
+                };
+                match evaluator.eval(value.into_owned()) {
+                    Err(_) if *is_try => Ok(Cow::Owned(DataValue::Null)),
+                    result => result.map(Cow::Owned),
                 }
             }
             ScalarExpression::Binary {
@@ -595,6 +600,7 @@ mod tests {
             expr: column,
             ty: LogicalType::Integer,
             evaluator: None,
+            is_try: false,
         });
         let condition =
             arena.alloc_expression(ScalarExpression::Constant(DataValue::Boolean(true)));
@@ -618,6 +624,7 @@ mod tests {
             expr: column,
             ty: LogicalType::Bigint,
             evaluator: Some(cast_create(&LogicalType::Integer, &LogicalType::Bigint)?),
+            is_try: false,
         });
         let tuple = Tuple::new(None, vec![value.clone()]);
         for expr in [alias, no_op_cast, if_expr, if_null, coalesce] {

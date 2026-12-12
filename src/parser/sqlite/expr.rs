@@ -104,6 +104,7 @@ pub(super) fn expr(expr: &Expr<'_>) -> Result<ast::Expr, DatabaseError> {
                 Some(ty) => types::logical_type(ty)?,
                 None => return Err(unsupported("CAST without a type")),
             },
+            is_try: false,
         },
         Expr::Exists(subquery) => ast::Expr::Exists {
             subquery: select(subquery).map(Box::new)?,

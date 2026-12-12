@@ -459,8 +459,8 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             }
         };
         if let Some(compute) = compute {
-            left_expr = left_expr.type_cast(Cow::Borrowed(&compute), arena)?;
-            right_expr = right_expr.type_cast(Cow::Owned(compute), arena)?;
+            left_expr = left_expr.type_cast(Cow::Borrowed(&compute), false, arena)?;
+            right_expr = right_expr.type_cast(Cow::Owned(compute), false, arena)?;
         }
         let left_ty = left_expr.return_type(arena);
         let right_ty = right_expr.return_type(arena);
@@ -506,7 +506,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             ty,
         };
         match result {
-            Some(result) => binary.type_cast(Cow::Owned(result), arena),
+            Some(result) => binary.type_cast(Cow::Owned(result), false, arena),
             None => Ok(binary),
         }
     }
@@ -532,7 +532,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         }
         if coerced {
             for operand in iter::once(left).chain(rest.iter_mut()) {
-                *operand = operand.type_cast(Cow::Borrowed(&ty), arena)?;
+                *operand = operand.type_cast(Cow::Borrowed(&ty), false, arena)?;
             }
         }
         Ok(())
@@ -542,6 +542,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         &self,
         mut expr: ScalarExpression,
         ty: LogicalType,
+        is_try: bool,
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
         if matches!(ty, LogicalType::Char(..) | LogicalType::Varchar(..))
@@ -569,7 +570,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 };
             }
         }
-        expr.type_cast(Cow::Owned(ty), arena)
+        expr.type_cast(Cow::Owned(ty), is_try, arena)
     }
 
     pub(crate) fn bind_unary_op_expr(
@@ -604,7 +605,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             // parents (casts, comparisons) see the type the value actually has.
             match ty.unsigned_negation_type() {
                 Some(signed_ty) if op == expression::UnaryOperator::Minus => {
-                    expr = expr.type_cast(Cow::Borrowed(&signed_ty), arena)?;
+                    expr = expr.type_cast(Cow::Borrowed(&signed_ty), false, arena)?;
                     signed_ty
                 }
                 _ => ty,
@@ -684,7 +685,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                     .dialect
                     .aggregate_types(kind.clone(), &args[0].return_type(arena));
                 if let Some(compute) = compute {
-                    args[0] = args[0].type_cast(Cow::Owned(compute), arena)?;
+                    args[0] = args[0].type_cast(Cow::Owned(compute), false, arena)?;
                 }
                 let computed = kind.return_type(&args[0].return_type(arena));
                 match result {
@@ -733,13 +734,10 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         let table_function_source = std::mem::take(&mut self.table_function_source);
         match function_name.as_str() {
             "if" => {
-                if args.len() != 3 {
+                let [condition, left_expr, right_expr] = args[..] else {
                     return Err(DatabaseError::MisMatch("number of if() parameters", "3"));
-                }
-                let ty = Self::return_type(&args[1], &args[2], arena)?;
-                let right_expr = args.pop().unwrap();
-                let left_expr = args.pop().unwrap();
-                let condition = args.pop().unwrap();
+                };
+                let ty = Self::return_type(&left_expr, &right_expr, arena)?;
 
                 return Ok(ScalarExpression::If {
                     condition,
@@ -749,15 +747,15 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 });
             }
             "nullif" => {
-                if args.len() != 2 {
+                let [left_expr, right_expr] = args[..] else {
                     return Err(DatabaseError::MisMatch(
                         "number of nullif() parameters",
-                        "3",
+                        "2",
                     ));
-                }
-                let ty = Self::return_type(&args[0], &args[1], arena)?;
-                let right_expr = args.pop().unwrap();
-                let left_expr = args.pop().unwrap();
+                };
+                let ty = Self::return_type(&left_expr, &right_expr, arena)?;
+                let left_expr = left_expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
+                let right_expr = right_expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
 
                 return Ok(ScalarExpression::NullIf {
                     left_expr,
@@ -766,15 +764,13 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 });
             }
             "ifnull" => {
-                if args.len() != 2 {
+                let [left_expr, right_expr] = args[..] else {
                     return Err(DatabaseError::MisMatch(
                         "number of ifnull() parameters",
-                        "3",
+                        "2",
                     ));
-                }
-                let ty = Self::return_type(&args[0], &args[1], arena)?;
-                let right_expr = args.pop().unwrap();
-                let left_expr = args.pop().unwrap();
+                };
+                let ty = Self::return_type(&left_expr, &right_expr, arena)?;
 
                 return Ok(ScalarExpression::IfNull {
                     left_expr,
@@ -868,7 +864,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         let param_types = summary.param_types(args.len());
         for (arg, param) in args.iter_mut().zip(param_types) {
             if *param != LogicalType::Any {
-                *arg = arg.type_cast(Cow::Borrowed(param), arena)?;
+                *arg = arg.type_cast(Cow::Borrowed(param), false, arena)?;
             }
         }
         Ok(())

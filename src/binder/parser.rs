@@ -613,7 +613,7 @@ where
                 "column is not allowed to exist in default".to_string(),
             ));
         }
-        expr = expr.type_cast(Cow::Borrowed(ty), self.arena)?;
+        expr = expr.type_cast(Cow::Borrowed(ty), false, self.arena)?;
 
         Ok(expr)
     }
@@ -740,8 +740,11 @@ where
                             "column is not allowed to exist in `default`".to_string(),
                         ));
                     }
-                    expr =
-                        expr.type_cast(Cow::Borrowed(&column_desc.column_datatype), self.arena)?;
+                    expr = expr.type_cast(
+                        Cow::Borrowed(&column_desc.column_datatype),
+                        false,
+                        self.arena,
+                    )?;
                     column_desc.default = Some(expr);
                 }
             }
@@ -1076,7 +1079,7 @@ where
                         expression => arena.alloc_expression(expression),
                     };
                     let datatype = arena.column(column).datatype().clone();
-                    expr = expr.type_cast(Cow::Owned(datatype), arena)?;
+                    expr = expr.type_cast(Cow::Owned(datatype), false, arena)?;
                     if is_joined_update {
                         UpdateExprTargetRemapper {
                             target_schema: &target_schema,
@@ -1760,9 +1763,13 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                     args,
                 })
             }
-            Expr::Cast { expr, data_type } => {
+            Expr::Cast {
+                expr,
+                data_type,
+                is_try,
+            } => {
                 let expr = self.bind_expr(expr, arena)?;
-                self.bind_cast(expr, data_type.clone(), arena)
+                self.bind_cast(expr, data_type.clone(), *is_try, arena)
             }
             Expr::TypedString {
                 data_type,
@@ -1938,10 +1945,10 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                 }
                 if ty != LogicalType::SqlNull {
                     for (_, result) in expr_pairs.iter_mut() {
-                        *result = result.type_cast(Cow::Borrowed(&ty), arena)?;
+                        *result = result.type_cast(Cow::Borrowed(&ty), false, arena)?;
                     }
                     if let Some(expr) = else_expr.as_mut() {
-                        *expr = expr.type_cast(Cow::Borrowed(&ty), arena)?;
+                        *expr = expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
                     }
                 }
 

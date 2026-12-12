@@ -946,7 +946,7 @@ where
 
     pub fn cast(self, ty: LogicalType) -> Result<Self, DatabaseError> {
         let scope = self.scope;
-        Ok(scope.wrap(self.expr.type_cast(Cow::Owned(ty), scope.arena())?))
+        Ok(scope.wrap(self.expr.type_cast(Cow::Owned(ty), false, scope.arena())?))
     }
 
     pub fn function<E>(
@@ -1486,11 +1486,11 @@ where
         ty: LogicalType,
     ) -> Result<CtxExpression<'bind, 'parent, 'arena, T, A, D>, DatabaseError> {
         let scope = self.handle();
-        Ok(scope.wrap(
-            scope
-                .bind(expr.into_orm_expression())
-                .type_cast(Cow::Owned(ty), scope.arena())?,
-        ))
+        Ok(scope.wrap(scope.bind(expr.into_orm_expression()).type_cast(
+            Cow::Owned(ty),
+            false,
+            scope.arena(),
+        )?))
     }
 
     pub fn unary(
@@ -2002,6 +2002,7 @@ where
         }
         expr = expr.type_cast(
             Cow::Owned(self.arena.column(column).datatype().clone()),
+            false,
             self.arena,
         )?;
         self.value_exprs.push((column, expr));

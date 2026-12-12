@@ -467,9 +467,11 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 match default_change {
                     DefaultChange::NoChange => {
                         if let Some(default_expr) = new_column.desc().default {
-                            new_column.desc_mut().default = Some(
-                                default_expr.type_cast(Cow::Borrowed(new_data_type), plan_arena)?,
-                            );
+                            new_column.desc_mut().default = Some(default_expr.type_cast(
+                                Cow::Borrowed(new_data_type),
+                                false,
+                                plan_arena,
+                            )?);
                         }
                     }
                     DefaultChange::Set(default_expr) => {

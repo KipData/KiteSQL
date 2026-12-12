@@ -849,6 +849,7 @@ mod tests {
             expr,
             ty: LogicalType::Boolean,
             evaluator: Some(evaluator),
+            is_try: false,
         });
         let predicate = fixture.predicate();
         let ScalarExpression::Binary { right_expr, .. } = &mut *arena.expression_mut(predicate)
@@ -903,6 +904,7 @@ mod tests {
             expr,
             ty,
             evaluator: None,
+            is_try: false,
         };
         let not = |expr, ty| ScalarExpression::Unary {
             op: UnaryOperator::Not,

@@ -100,6 +100,7 @@ pub trait ExprVisitor<A: MetaArena + ?Sized>: Sized {
         expr: ExprRef,
         _ty: &LogicalType,
         _evaluator: Option<&CastEvaluatorRef>,
+        _is_try: bool,
         arena: &A,
     ) -> Result<(), DatabaseError> {
         self.visit(expr, arena)
@@ -335,7 +336,8 @@ pub fn walk_expr<A: MetaArena + ?Sized, V: ExprVisitor<A>>(
             expr,
             ty,
             evaluator,
-        } => visitor.visit_type_cast(*expr, ty, evaluator.as_ref(), arena),
+            is_try,
+        } => visitor.visit_type_cast(*expr, ty, evaluator.as_ref(), *is_try, arena),
         ScalarExpression::IsNull { negated, expr } => visitor.visit_is_null(*negated, *expr, arena),
         ScalarExpression::Unary {
             op,

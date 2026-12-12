@@ -1020,12 +1020,18 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
             )?
             .into_owned();
 
-            let left_expr = ScalarExpression::column_expr(*left_schema, position)
-                .type_cast(Cow::Borrowed(&cast_type), arena)?;
+            let left_expr = ScalarExpression::column_expr(*left_schema, position).type_cast(
+                Cow::Borrowed(&cast_type),
+                false,
+                arena,
+            )?;
             left_cast.push(arena.alloc_expression(left_expr));
 
-            let right_expr = ScalarExpression::column_expr(*right_schema, position)
-                .type_cast(Cow::Owned(cast_type), arena)?;
+            let right_expr = ScalarExpression::column_expr(*right_schema, position).type_cast(
+                Cow::Owned(cast_type),
+                false,
+                arena,
+            )?;
             right_cast.push(arena.alloc_expression(right_expr));
         }
 
@@ -2137,8 +2143,8 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                     )?
                     .into_owned();
                     on_keys.push((
-                        left_expr.type_cast(Cow::Borrowed(&ty), arena)?,
-                        right_expr.type_cast(Cow::Borrowed(&ty), arena)?,
+                        left_expr.type_cast(Cow::Borrowed(&ty), false, arena)?,
+                        right_expr.type_cast(Cow::Borrowed(&ty), false, arena)?,
                     ));
                 }
                 Ok(JoinCondition::On {
@@ -2193,8 +2199,8 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                         )?
                         .into_owned();
                         on_keys.push((
-                            left_expr.type_cast(Cow::Borrowed(&ty), arena)?,
-                            right_expr.type_cast(Cow::Borrowed(&ty), arena)?,
+                            left_expr.type_cast(Cow::Borrowed(&ty), false, arena)?,
+                            right_expr.type_cast(Cow::Borrowed(&ty), false, arena)?,
                         ));
                     }
                 }
