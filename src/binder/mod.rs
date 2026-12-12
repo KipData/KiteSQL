@@ -50,6 +50,7 @@ mod truncate;
 mod update;
 mod window;
 
+use crate::dialect::SqlDialect;
 pub use crate::planner::operator::CommandType;
 pub use parser::command_type;
 #[cfg(feature = "orm")]
@@ -258,7 +259,7 @@ pub(crate) struct BoundScalarQuery {
     param_bindings: Vec<(ScalarQueryRef, ExprRef)>,
 }
 
-pub struct BinderContext<'a, T: StorageTransaction> {
+pub struct BinderContext<'a, T: StorageTransaction, D: SqlDialect> {
     pub(crate) scala_functions: &'a ScalaFunctions,
     pub(crate) table_functions: &'a TableFunctions,
     pub(crate) aggregate_functions: &'a AggFunctions,
@@ -266,7 +267,7 @@ pub struct BinderContext<'a, T: StorageTransaction> {
     pub(crate) table_cache: &'a TableCache,
     pub(crate) view_cache: &'a ViewCache,
     pub(crate) transaction: &'a T,
-    pub(crate) dialect: &'a dyn crate::dialect::SqlDialect,
+    pub(crate) dialect: &'a D,
     // Tips: retain binding order so wildcard expansion and position derivation
     // follow FROM/JOIN order directly.
     pub(crate) bind_table: Vec<BoundSource<'a>>,
@@ -327,7 +328,7 @@ impl Source<'_> {
     }
 }
 
-impl<'a, T: StorageTransaction> BinderContext<'a, T> {
+impl<'a, T: StorageTransaction, D: SqlDialect> BinderContext<'a, T, D> {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         names: &'a NameMapping,
@@ -337,7 +338,7 @@ impl<'a, T: StorageTransaction> BinderContext<'a, T> {
         scala_functions: &'a ScalaFunctions,
         table_functions: &'a TableFunctions,
         aggregate_functions: &'a AggFunctions,
-        dialect: &'a dyn crate::dialect::SqlDialect,
+        dialect: &'a D,
     ) -> Self {
         BinderContext {
             scala_functions,
@@ -758,23 +759,29 @@ impl OperatorVisitor<'_> for ScannedTablesExist<'_> {
     }
 }
 
-pub struct Binder<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> {
-    pub(crate) context: BinderContext<'a, T>,
+pub struct Binder<
+    'a,
+    'parent,
+    T: StorageTransaction,
+    A: AsRef<[(usize, LogicalType)]>,
+    D: SqlDialect,
+> {
+    pub(crate) context: BinderContext<'a, T, D>,
     pub(crate) args: &'a A,
     pub(crate) force_spill: bool,
     pub(crate) force_nested_loop: bool,
     with_pk: Option<TableId>,
-    pub(crate) parent: Option<&'parent BinderContext<'a, T>>,
+    pub(crate) parent: Option<&'parent BinderContext<'a, T, D>>,
     pub(crate) table_function_source: bool,
 }
 
-impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
-    Binder<'a, 'parent, T, A>
+impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'a, 'parent, T, A, D>
 {
     pub fn new(
-        context: BinderContext<'a, T>,
+        context: BinderContext<'a, T, D>,
         args: &'a A,
-        parent: Option<&'parent BinderContext<'a, T>>,
+        parent: Option<&'parent BinderContext<'a, T, D>>,
     ) -> Self {
         Binder {
             context,
@@ -801,7 +808,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>>
 
     pub(crate) fn extend(
         &mut self,
-        context: BinderContext<'a, T>,
+        context: BinderContext<'a, T, D>,
         arena: &PlanArena,
     ) -> Result<(), DatabaseError> {
         for bound_source in context.bind_table {

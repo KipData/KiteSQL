@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::ast::OrderByExpr;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression;
 use crate::expression::agg::{AggKind, AggOrder};
@@ -44,7 +45,9 @@ macro_rules! try_default {
     };
 }
 
-impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_, T, A> {
+impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'a, '_, T, A, D>
+{
     pub(crate) fn bind_temp_table(
         &mut self,
         expr: ScalarExpression,
@@ -110,7 +113,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     ) -> Result<(LogicalPlan, bool), DatabaseError>
     where
         F: FnOnce(
-            &mut Binder<'a, '_, T, A>,
+            &mut Binder<'a, '_, T, A, D>,
             &mut PlanArena<'arena>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -128,7 +131,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     ) -> Result<(LogicalPlan, ScalarExpression, bool), DatabaseError>
     where
         F: FnOnce(
-            &mut Binder<'a, '_, T, A>,
+            &mut Binder<'a, '_, T, A, D>,
             &mut PlanArena<'arena>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -171,7 +174,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     ) -> Result<ScalarExpression, DatabaseError>
     where
         F: FnOnce(
-            &mut Binder<'a, '_, T, A>,
+            &mut Binder<'a, '_, T, A, D>,
             &mut PlanArena<'arena>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -221,7 +224,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     ) -> Result<ScalarExpression, DatabaseError>
     where
         F: FnOnce(
-            &mut Binder<'a, '_, T, A>,
+            &mut Binder<'a, '_, T, A, D>,
             &mut PlanArena<'arena>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -263,7 +266,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
     ) -> Result<ScalarExpression, DatabaseError>
     where
         F: FnOnce(
-            &mut Binder<'a, '_, T, A>,
+            &mut Binder<'a, '_, T, A, D>,
             &mut PlanArena<'arena>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -382,7 +385,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'a, '_,
         } else {
             // handle col syntax
             let mut find_visible_column =
-                |context: &BinderContext<'a, T>| -> Result<Option<ScalarExpression>, DatabaseError> {
+                |context: &BinderContext<'a, T, D>| -> Result<Option<ScalarExpression>, DatabaseError> {
                     match context.using.get(column_name) {
                         Some(using_column) => using_column.visible_expr(arena).map(Some),
                         None => context.resolve_column(column_name, None, arena),

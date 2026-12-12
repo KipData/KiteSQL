@@ -99,6 +99,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                 'arena,
                 S::TransactionType<'_>,
                 &'static [(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -120,6 +121,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                 'arena,
                 S::TransactionType<'_>,
                 &'static [(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -500,6 +502,7 @@ where
             'arena,
             S::TransactionType<'_>,
             &'static [(usize, LogicalType)],
+            D,
         >,
     ) -> Result<LogicalPlan, DatabaseError>,
 {

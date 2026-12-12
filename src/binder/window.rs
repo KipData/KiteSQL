@@ -14,6 +14,7 @@
 
 use super::{Binder, QueryBindStep};
 use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut};
 use crate::expression::window::{WindowCall, WindowFunction, WindowFunctionKind, WindowSpec};
@@ -93,7 +94,9 @@ struct WindowGroup {
     output_columns: Vec<ColumnRef>,
 }
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_window_function(
         &mut self,
         kind: WindowFunctionKind,

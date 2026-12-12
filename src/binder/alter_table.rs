@@ -14,6 +14,7 @@
 
 use super::Binder;
 use crate::catalog::ColumnCatalog;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::alter_table::add_column::AddColumnOperator;
 use crate::planner::operator::alter_table::change_column::{
@@ -25,7 +26,9 @@ use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_add_column(
         &mut self,
         table_name: &str,

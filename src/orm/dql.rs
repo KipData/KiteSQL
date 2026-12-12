@@ -19,6 +19,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                 'arena,
                 S::TransactionType<'_>,
                 &[(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -43,6 +44,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                     'arena,
                     S::TransactionType<'_>,
                     &'static [(usize, LogicalType)],
+                    D,
                 >,
             )
                 -> Result<LogicalPlan, DatabaseError>
@@ -62,6 +64,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                 'arena,
                 S::TransactionType<'_>,
                 &'static [(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -211,6 +214,7 @@ impl<'a, S: Storage, D: SqlDialect> Transaction<'a, S, D> {
                 'arena,
                 S::TransactionType<'a>,
                 &[(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -235,6 +239,7 @@ impl<'a, S: Storage, D: SqlDialect> Transaction<'a, S, D> {
                     'arena,
                     S::TransactionType<'a>,
                     &'static [(usize, LogicalType)],
+                    D,
                 >,
             )
                 -> Result<LogicalPlan, DatabaseError>
@@ -254,6 +259,7 @@ impl<'a, S: Storage, D: SqlDialect> Transaction<'a, S, D> {
                 'arena,
                 S::TransactionType<'a>,
                 &'static [(usize, LogicalType)],
+                D,
             >,
         ) -> Result<LogicalPlan, DatabaseError>,
     {

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::binder::Binder;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::describe::DescribeOperator;
 use crate::planner::operator::Operator;
@@ -20,7 +21,9 @@ use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_describe(&mut self, table_name: &str) -> Result<LogicalPlan, DatabaseError> {
         Ok(LogicalPlan::new(
             Operator::Describe(DescribeOperator {

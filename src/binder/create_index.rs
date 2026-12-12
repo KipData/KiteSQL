@@ -13,13 +13,16 @@
 // limitations under the License.
 
 use crate::binder::{Binder, Source};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::table_scan::TableScanOperator;
 use crate::planner::LogicalPlan;
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_create_index_source(
         &mut self,
         table_name: &str,

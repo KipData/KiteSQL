@@ -136,13 +136,14 @@ pub(crate) fn handle(ast: DeriveInput) -> Result<TokenStream, Error> {
         impl #impl_generics ::kite_sql::orm::Projection for #struct_name #ty_generics
         #where_clause
         {
-            fn bind_projection<'ctx, 'bind, 'parent, 'arena, T, A>(
-                scope: &mut ::kite_sql::orm::ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A>,
+            fn bind_projection<'ctx, 'bind, 'parent, 'arena, T, A, D>(
+                scope: &mut ::kite_sql::orm::ExprBindScope<'ctx, 'bind, 'parent, 'arena, T, A, D>,
                 relation: &str,
             ) -> ::std::result::Result<::std::vec::Vec<::kite_sql::planner::ExprRef>, ::kite_sql::errors::DatabaseError>
             where
                 T: ::kite_sql::storage::StorageTransaction,
                 A: AsRef<[(usize, ::kite_sql::types::LogicalType)]>,
+                D: ::kite_sql::dialect::SqlDialect,
             {
                 Ok(::std::vec![
                     #(#projection_exprs.into_scalar()),*

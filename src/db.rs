@@ -146,7 +146,7 @@ pub(crate) trait BindSource {
     where
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, Self::Transaction, A>,
+            &mut Binder<'bind, '_, Self::Transaction, A, Self::Dialect>,
             &mut PlanArena<'_>,
         ) -> Result<LogicalPlan, DatabaseError>;
 }
@@ -886,7 +886,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     ) -> Result<(LogicalPlan, PlanArena<'a>), DatabaseError>
     where
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, T, A>,
+            &mut Binder<'bind, '_, T, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -962,7 +962,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         S: 'txn,
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, S::TransactionType<'txn>, A>,
+            &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1114,7 +1114,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
     where
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'a, 'txn, 'bind> FnOnce(
-            &mut Binder<'bind, '_, S::TransactionType<'txn>, A>,
+            &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1131,7 +1131,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
     where
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'a, 'txn, 'bind> FnOnce(
-            &mut Binder<'bind, '_, S::TransactionType<'txn>, A>,
+            &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
         C: ConsumeMut<S>,
@@ -1383,7 +1383,7 @@ impl<'a, S: Storage, D: SqlDialect> BindSource for &'a Database<S, D> {
     where
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, Self::Transaction, A>,
+            &mut Binder<'bind, '_, Self::Transaction, A, Self::Dialect>,
             &mut PlanArena<'_>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
@@ -1842,7 +1842,7 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
     where
         A: AsRef<[(usize, LogicalType)]>,
         F: for<'bind> FnOnce(
-            &mut Binder<'bind, '_, Self::Transaction, A>,
+            &mut Binder<'bind, '_, Self::Transaction, A, Self::Dialect>,
             &mut PlanArena<'_>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {

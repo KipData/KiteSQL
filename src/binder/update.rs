@@ -14,6 +14,7 @@
 
 use crate::binder::Binder;
 use crate::catalog::ColumnRef;
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::update::UpdateOperator;
 use crate::planner::operator::Operator;
@@ -21,7 +22,9 @@ use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub(crate) fn bind_update(
         &mut self,
         table_name: &str,

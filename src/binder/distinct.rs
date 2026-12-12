@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::binder::{Binder, QueryBindStep};
+use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut};
 use crate::expression::ScalarExpression;
@@ -23,7 +24,9 @@ use crate::planner::{ExprRef, LogicalPlan};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>> Binder<'_, '_, T, A> {
+impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'_, '_, T, A, D>
+{
     pub fn bind_distinct(
         &mut self,
         children: LogicalPlan,
