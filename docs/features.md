@@ -393,13 +393,14 @@ After opening a database with `DynDialect`, use `db.switch_dialect(name)` with m
 
 #### Implementing a Custom Dialect
 
-Implement the `SqlDialect` trait to customize behavior. A dialect built on sqlparser can parse with `kite_sql::parser::generic::SqlParser`, map its own data types through `DataTypeMapper`, and rewrite the returned statements:
+Implement the `SqlDialect` trait to customize behavior. A dialect built on sqlparser can parse with `kite_sql::parser::generic::SqlParser`, and one built on SQLite's grammar with `kite_sql::parser::sqlite::SqliteParser`. Both take the mappers in `kite_sql::parser`, implemented for the parser's own syntax tree types: `DataTypeMapper` maps data types and `ColumnOptionMapper` accepts or rejects column options. The dialect may also rewrite the returned statements:
 
 ```rust
 use kite_sql::ast::Statement;
 use kite_sql::dialect::SqlDialect;
 use kite_sql::errors::DatabaseError;
-use kite_sql::parser::generic::{DataTypeMapper, SqlParser};
+use kite_sql::parser::generic::SqlParser;
+use kite_sql::parser::DataTypeMapper;
 use kite_sql::types::LogicalType;
 use sqlparser::ast::DataType;
 use sqlparser::dialect::GenericDialect;
@@ -408,7 +409,7 @@ use sqlparser::dialect::GenericDialect;
 struct MyDialect;
 
 // Optional: map custom data types
-impl DataTypeMapper for MyDialect {
+impl DataTypeMapper<DataType> for MyDialect {
     fn map_data_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
         match data_type {
             DataType::Custom(name, _) if name.to_string() == "MY_TYPE" => {
@@ -443,6 +444,6 @@ The `SqlDialect` trait methods:
 - `begin_commits_active_transaction()` — Optional hook to make `BEGIN` in a `Session` commit the open transaction and start a new one (default: rejected)
 - `type_visitor()` — Optional hook returning a `TypeDisplayVisitor` (`kite_sql::types::visitor`) that writes the type names `DESCRIBE` and `EXPLAIN` show; override only the `visit_*` methods of the types to rename (default: KiteSQL's own names, such as `Integer`). Result column names keep KiteSQL's names
 
-`DataTypeMapper::map_data_type()` maps types inside expressions (`CAST`, typed literals); `map_column_type()` maps the types of column definitions and defaults to `map_data_type()`.
+`DataTypeMapper::map_data_type()` maps types inside expressions (`CAST`, typed literals); `map_column_type()` maps the types of column definitions and defaults to `map_data_type()`. `ColumnOptionMapper::map_column_option()` gets each column option with its table, column and type, and returns whether to skip it or convert it as KiteSQL does; SQLite's `PRIMARY KEY AUTOINCREMENT` is rejected without reaching it.
 
 By default, the `GenericSqlDialect` is used, which provides standard SQL behavior with no custom transformations.

@@ -443,7 +443,7 @@ mod tests {
     use super::*;
     use crate::ast::{Expr, Value, ValueWithSpan};
     use crate::db::{DataBaseBuilder, Database};
-    use crate::parser::generic::DataTypeMapper;
+    use crate::parser::DataTypeMapper;
     use crate::storage::Storage;
     use crate::types::value::DataValue;
     use sqlparser::ast::DataType;
@@ -451,7 +451,7 @@ mod tests {
     #[derive(Debug)]
     struct TestDialect;
 
-    impl DataTypeMapper for TestDialect {
+    impl DataTypeMapper<DataType> for TestDialect {
         fn map_data_type(
             &self,
             data_type: &DataType,

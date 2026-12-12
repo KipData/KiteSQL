@@ -14,6 +14,10 @@
 
 //! SQL parsers that turn SQL text into KiteSQL's [`ast`](crate::ast).
 
+mod mapper;
+
+pub use mapper::{ColumnOptionContext, ColumnOptionMapper, ColumnOptionMapping, DataTypeMapper};
+
 #[cfg(feature = "parser")]
 pub mod generic;
 #[cfg(feature = "sqlite-parser")]

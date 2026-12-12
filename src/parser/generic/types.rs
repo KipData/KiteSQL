@@ -17,27 +17,6 @@ use crate::types::{CharLengthUnits, LogicalType};
 use sqlparser::ast::{BinaryLength, CharacterLength, DataType, ExactNumberInfo};
 use std::cmp;
 
-/// Maps sqlparser data types to KiteSQL types while statements are converted.
-///
-/// Return `Some(Ok(type))` to override the built-in mapping, `Some(Err(..))` to reject the
-/// type, or `None` to use the built-in mapping.
-pub trait DataTypeMapper {
-    /// Maps a type inside an expression, such as `CAST(.. AS type)` and typed string literals.
-    fn map_data_type(&self, _data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
-        None
-    }
-
-    /// Maps the type of a column definition, in `CREATE TABLE` and `ALTER TABLE`.
-    ///
-    /// The default implementation delegates to [`map_data_type`](Self::map_data_type).
-    fn map_column_type(&self, data_type: &DataType) -> Option<Result<LogicalType, DatabaseError>> {
-        self.map_data_type(data_type)
-    }
-}
-
-/// The built-in type mapping.
-impl DataTypeMapper for () {}
-
 fn char_length(
     length: Option<CharacterLength>,
     max_name: &str,
