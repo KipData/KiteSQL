@@ -1415,25 +1415,28 @@ fn sql_optional_table_alias(alias: Option<&TableAlias>) -> Option<TableAliasInpu
     alias.map(sql_table_alias)
 }
 
+
+fn number_literal_value(n: &str) -> Result<DataValue, DatabaseError> {
+    // use i32 to handle most cases
+    if let Ok(v) = n.parse::<i32>() {
+        Ok(v.into())
+    } else if let Ok(v) = n.parse::<i64>() {
+        Ok(v.into())
+    } else if let Ok(v) = n.parse::<f64>() {
+        Ok(v.into())
+    } else if let Ok(v) = n.parse::<f32>() {
+        Ok(v.into())
+    } else {
+        Err(DatabaseError::InvalidValue(n.to_string()))
+    }
+}
+
 impl TryFrom<&Value> for DataValue {
     type Error = DatabaseError;
 
     fn try_from(value: &Value) -> Result<Self, Self::Error> {
         Ok(match value {
-            Value::Number(n) => {
-                // use i32 to handle most cases
-                if let Ok(v) = n.parse::<i32>() {
-                    v.into()
-                } else if let Ok(v) = n.parse::<i64>() {
-                    v.into()
-                } else if let Ok(v) = n.parse::<f64>() {
-                    v.into()
-                } else if let Ok(v) = n.parse::<f32>() {
-                    v.into()
-                } else {
-                    return Err(DatabaseError::InvalidValue(n.to_string()));
-                }
-            }
+            Value::Number(n) => return number_literal_value(n),
             Value::String(s) => s.clone().into(),
             Value::HexString(hex) => {
                 if hex.len() % 2 != 0 {
@@ -1634,7 +1637,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
     fn number_value(&self, n: &str) -> Result<DataValue, DatabaseError> {
         match self.context.dialect.number_literal(n) {
             Some(value) => value,
-            None => DataValue::try_from(&Value::Number(n.to_string())),
+            None => number_literal_value(n),
         }
     }
 
