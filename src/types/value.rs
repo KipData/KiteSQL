@@ -1852,7 +1852,9 @@ impl DataValue {
     #[cfg(feature = "decimal")]
     pub(crate) fn decimal_round_i(option: &Option<u8>, decimal: &mut Decimal) {
         if let Some(scale) = option {
-            let new_decimal = decimal.trunc_with_scale(*scale as u32);
+            let mut new_decimal = decimal.trunc_with_scale(*scale as u32);
+            // Keep the declared scale, so DECIMAL(10, 2) holds 1.50 rather than 1.5.
+            new_decimal.rescale(*scale as u32);
             let _ = mem::replace(decimal, new_decimal);
         }
     }
@@ -1860,10 +1862,12 @@ impl DataValue {
     #[cfg(feature = "decimal")]
     pub(crate) fn decimal_round_f(option: &Option<u8>, decimal: &mut Decimal) {
         if let Some(scale) = option {
-            let new_decimal = decimal.round_dp_with_strategy(
+            let mut new_decimal = decimal.round_dp_with_strategy(
                 *scale as u32,
                 rust_decimal::RoundingStrategy::MidpointAwayFromZero,
             );
+            // Keep the declared scale, so DECIMAL(10, 6) holds 1.875000 rather than 1.875.
+            new_decimal.rescale(*scale as u32);
             let _ = mem::replace(decimal, new_decimal);
         }
     }
@@ -2905,6 +2909,14 @@ mod test {
         let mut float_decimal = Decimal::new(126, 2);
         DataValue::decimal_round_f(&Some(1), &mut float_decimal);
         assert_eq!(float_decimal, Decimal::new(13, 1));
+
+        // The declared scale is kept: 1.5 at scale 3 is 1.500.
+        let mut padded = Decimal::new(15, 1);
+        DataValue::decimal_round_f(&Some(3), &mut padded);
+        assert_eq!(padded.to_string(), "1.500");
+        let mut padded = Decimal::new(2, 0);
+        DataValue::decimal_round_i(&Some(2), &mut padded);
+        assert_eq!(padded.to_string(), "2.00");
 
         // `None` scale is a no-op: the decimal is left unchanged.
         DataValue::decimal_round_i(&None, &mut integer_decimal);
