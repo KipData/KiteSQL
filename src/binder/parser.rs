@@ -1415,7 +1415,6 @@ fn sql_optional_table_alias(alias: Option<&TableAlias>) -> Option<TableAliasInpu
     alias.map(sql_table_alias)
 }
 
-
 fn number_literal_value(n: &str) -> Result<DataValue, DatabaseError> {
     // use i32 to handle most cases
     if let Ok(v) = n.parse::<i32>() {
