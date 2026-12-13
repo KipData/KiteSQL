@@ -751,6 +751,7 @@ pub(crate) mod tests {
             Operator::Insert(InsertOperator {
                 table: crate::catalog::table::DmlTable::default(),
                 is_overwrite: false,
+                identity_zero_generates: false,
             }),
             Operator::Update(UpdateOperator {
                 table: crate::catalog::table::DmlTable::default(),
@@ -848,6 +849,7 @@ pub(crate) mod tests {
                 table_id: 0,
                 source: source.clone(),
                 schema_ref: vec![column_ref],
+                identity_zero_generates: false,
             }));
             with_copy_operators.push(Operator::CopyToFile(CopyToFileOperator { target: source }));
             with_copy_operators

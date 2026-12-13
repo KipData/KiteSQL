@@ -463,6 +463,9 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             if new_column.name() == old_column_name {
                 found = true;
                 new_column.set_name(new_column_name.to_string());
+                if new_column.is_identity() {
+                    ColumnCatalog::check_identity_type(new_column_name, new_data_type)?;
+                }
                 new_column.desc_mut().column_datatype = new_data_type.clone();
                 match default_change {
                     DefaultChange::NoChange => {
@@ -880,11 +883,40 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(true)
     }
 
+    async fn identity_counter(
+        &self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+    ) -> Result<Option<i64>, DatabaseError> {
+        table_codec
+            .with_identity_counter(table_id, async |key| {
+                self.get_borrowed(key)
+                    .await?
+                    .map(|bytes| TableCodec::decode_identity_counter(bytes.as_ref()))
+                    .transpose()
+            })
+            .await
+    }
+
+    async fn set_identity_counter(
+        &mut self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+        counter: i64,
+    ) -> Result<(), DatabaseError> {
+        table_codec
+            .with_identity_counter(table_id, async |key| self.set(key, &counter.to_le_bytes()))
+            .await
+    }
+
     async fn drop_data(
         &mut self,
         table_codec: &mut TableCodec,
         table_id: TableId,
     ) -> Result<(), DatabaseError> {
+        table_codec
+            .with_identity_counter(table_id, async |key| self.remove(key))
+            .await?;
         table_codec
             .with_tuple_bound(table_id, async |min, max, pool| {
                 self.remove_range(Bound::Included(min), Bound::Included(max), pool)

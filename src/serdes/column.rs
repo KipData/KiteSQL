@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation, SourceId, TableId};
+use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, ColumnRelation, SourceId, TableId};
 use crate::errors::DatabaseError;
-use crate::planner::MetaArena;
+use crate::planner::{ExprRef, MetaArena};
 use crate::serdes::{ReferenceDecodeContext, ReferenceSerialization};
 use crate::storage::StorageTransaction;
-use crate::types::ColumnId;
+use crate::types::{ColumnId, LogicalType};
 use std::io::{Read, Write};
 
 impl ReferenceSerialization for ColumnRef {
@@ -51,6 +51,60 @@ impl ReferenceSerialization for ColumnRef {
         }
 
         Ok(arena.alloc_column(column))
+    }
+}
+
+const COLUMN_UNIQUE: u8 = 1 << 0;
+const COLUMN_IDENTITY: u8 = 1 << 1;
+
+impl ReferenceSerialization for ColumnDesc {
+    fn encode<W: Write, A: MetaArena + ?Sized>(
+        &self,
+        writer: &mut W,
+        is_direct: bool,
+        arena: &A,
+    ) -> Result<(), DatabaseError> {
+        let ColumnDesc {
+            column_datatype,
+            primary,
+            is_unique,
+            default,
+            identity,
+        } = self;
+        let mut flags = 0u8;
+        if *is_unique {
+            flags |= COLUMN_UNIQUE;
+        }
+        if *identity {
+            flags |= COLUMN_IDENTITY;
+        }
+        column_datatype.encode(writer, is_direct, arena)?;
+        primary.encode(writer, is_direct, arena)?;
+        flags.encode(writer, is_direct, arena)?;
+        default.encode(writer, is_direct, arena)
+    }
+
+    fn decode<T: StorageTransaction, R: Read, A: MetaArena + ?Sized>(
+        reader: &mut R,
+        mut drive: Option<&mut ReferenceDecodeContext<'_, T>>,
+        arena: &mut A,
+    ) -> Result<Self, DatabaseError> {
+        let column_datatype = LogicalType::decode(reader, drive.as_deref_mut(), arena)?;
+        let primary = Option::<usize>::decode(reader, drive.as_deref_mut(), arena)?;
+        let flags = u8::decode(reader, drive.as_deref_mut(), arena)?;
+        if flags & !(COLUMN_UNIQUE | COLUMN_IDENTITY) != 0 {
+            return Err(DatabaseError::InvalidValue(format!(
+                "unknown column flags: {flags:#04x}"
+            )));
+        }
+        let default = Option::<ExprRef>::decode(reader, drive, arena)?;
+        Ok(ColumnDesc {
+            column_datatype,
+            primary,
+            is_unique: flags & COLUMN_UNIQUE != 0,
+            default,
+            identity: flags & COLUMN_IDENTITY != 0,
+        })
     }
 }
 

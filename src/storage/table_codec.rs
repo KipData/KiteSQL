@@ -96,6 +96,7 @@ enum CodecType {
     IndexMeta,
     Index,
     Statistics,
+    IdentityCounter,
     View,
     Tuple,
 }
@@ -252,6 +253,10 @@ impl TableCodec {
             CodecType::Statistics => {
                 out.extend_from_slice(&prefix);
                 out.push(b'3');
+            }
+            CodecType::IdentityCounter => {
+                out.extend_from_slice(&prefix);
+                out.push(b'5');
             }
             CodecType::Index => {
                 out.extend_from_slice(&prefix);
@@ -548,6 +553,25 @@ impl TableCodec {
         upper.push(BOUND_MAX_TAG);
 
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
+    }
+
+    pub async fn with_identity_counter<R>(
+        &mut self,
+        table_id: TableId,
+        f: impl AsyncFnOnce(&[u8]) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        let prefix = table_id.to_be_bytes();
+        let [key, _] = &mut self.buffers;
+        Self::write_key_prefix(key, CodecType::IdentityCounter, prefix);
+        f(key.as_slice()).await
+    }
+
+    pub fn decode_identity_counter(bytes: &[u8]) -> Result<i64, DatabaseError> {
+        let bytes: [u8; 8] = bytes
+            .try_into()
+            .map_err(|_| DatabaseError::InvalidValue("malformed identity counter".into()))?;
+        Ok(i64::from_le_bytes(bytes))
     }
 
     /// Range bounds covering all statistics keys for a table.
@@ -1537,6 +1561,83 @@ mod tests {
 
         assert_eq!(TableCodec::decode_index(&bytes)?, tuple_id);
 
+        Ok(())
+    }
+
+    const COLUMN_RECORD_WITHOUT_IDENTITY: [u8; 35] = [
+        2, 0, 0, 0, 99, 50, 1, 7, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 13, 1, 20, 0, 0,
+        0, 0, 0, 0, 0, 0,
+    ];
+
+    fn fixture_column() -> ColumnCatalog {
+        let mut col = ColumnCatalog::new(
+            "c2".to_string(),
+            false,
+            ColumnDesc::new(
+                LogicalType::Varchar(Some(20), CharLengthUnits::Characters),
+                None,
+                false,
+                None,
+            )
+            .unwrap(),
+        );
+        col.summary_mut().relation = ColumnRelation::Table {
+            table_id: 7,
+            column_id: 3,
+        };
+        col
+    }
+
+    #[test]
+    fn column_records_stay_compatible() -> Result<(), DatabaseError> {
+        let table_arena = TableArenaCell::default();
+        let mut plan_arena = PlanArena::new(&table_arena);
+        let encode = |col: &ColumnCatalog, plan_arena: &PlanArena<'_>| {
+            TableCodec::default()
+                .with_column(7, col, true, plan_arena, |_, value| {
+                    Ok::<_, DatabaseError>(value.to_vec())
+                })
+                .unwrap()
+        };
+        let decode = |bytes: &[u8], plan_arena: &mut PlanArena<'_>| {
+            TableCodec::decode_column::<TestTransaction, _>(
+                &mut Cursor::new(bytes),
+                plan_arena,
+                &mut Default::default(),
+            )
+        };
+
+        let old = decode(&COLUMN_RECORD_WITHOUT_IDENTITY, &mut plan_arena)?;
+        assert_eq!(old, fixture_column());
+        assert!(!old.is_identity());
+
+        assert_eq!(
+            encode(&fixture_column(), &plan_arena),
+            COLUMN_RECORD_WITHOUT_IDENTITY
+        );
+
+        let mut identity = fixture_column();
+        identity.desc_mut().identity = true;
+        let bytes = encode(&identity, &plan_arena);
+        let changed = bytes
+            .iter()
+            .zip(COLUMN_RECORD_WITHOUT_IDENTITY)
+            .enumerate()
+            .filter(|(_, (new, old))| **new != *old)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        let [flags] = changed.as_slice() else {
+            panic!("expected one changed byte, got {changed:?}");
+        };
+        assert_eq!(bytes.len(), COLUMN_RECORD_WITHOUT_IDENTITY.len());
+        assert_eq!(bytes[*flags], 0b10);
+        let decoded = decode(&bytes, &mut plan_arena)?;
+        assert!(decoded.is_identity());
+        assert_eq!(decoded, identity);
+
+        let mut later = bytes.clone();
+        later[*flags] |= 0b100;
+        assert!(decode(&later, &mut plan_arena).is_err());
         Ok(())
     }
 

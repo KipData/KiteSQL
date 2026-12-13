@@ -15,14 +15,18 @@
 use super::{span, unsupported, Lower};
 use crate::ast;
 use crate::errors::DatabaseError;
+use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, ColumnDef,
     ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex, CreateTable,
-    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, Ident,
-    IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart, ObjectType,
-    OnInsert, Set, Spanned, SqliteOnConflict, Statement, TableConstraint, TableFactor, TableObject,
-    TableWithJoins, Value,
+    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs,
+    Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart,
+    ObjectType, OnInsert, Set, Spanned, SqliteOnConflict, Statement, TableConstraint, TableFactor,
+    TableObject, TableWithJoins, Value,
 };
+
+use sqlparser::keywords::Keyword;
+use sqlparser::tokenizer::Token;
 
 impl Lower<'_> {
     pub(super) fn statement(&self, statement: Statement) -> Result<ast::Statement, DatabaseError> {
@@ -75,10 +79,9 @@ impl Lower<'_> {
                     ));
                 }
                 let operation = alter.operations.into_iter().next().unwrap();
-                ast::Statement::AlterTable(Box::new(ast::AlterTable {
-                    name: self.object_name(alter.name)?,
-                    operation: self.alter_table_operation(operation)?,
-                }))
+                let name = self.object_name(alter.name)?;
+                let operation = self.alter_table_operation(&name, operation)?;
+                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operation }))
             }
             Statement::Drop {
                 object_type,
@@ -265,10 +268,11 @@ impl Lower<'_> {
     }
 
     fn create_table(&self, create: CreateTable) -> Result<ast::CreateTable, DatabaseError> {
+        let name = self.object_name(create.name)?;
         let columns = create
             .columns
             .into_iter()
-            .map(|column| self.column_def(column))
+            .map(|column| self.column_def(column, &name))
             .collect::<Result<_, _>>()?;
         let constraints = create
             .constraints
@@ -289,40 +293,82 @@ impl Lower<'_> {
             .collect::<Result<_, _>>()?;
 
         Ok(ast::CreateTable {
-            name: self.object_name(create.name)?,
+            name,
             columns,
             constraints,
             if_not_exists: create.if_not_exists,
         })
     }
 
-    fn column_def(&self, column: ColumnDef) -> Result<ast::ColumnDef, DatabaseError> {
+    /// What the column option mapper does with `option`.
+    fn column_option_mapping(
+        &self,
+        context: &ColumnOptionContext<'_>,
+        option: &ColumnOption,
+    ) -> Result<ColumnOptionMapping, DatabaseError> {
+        match self.options {
+            Some(options) => options.map_column_option(context, option),
+            None => Ok(ColumnOptionMapping::BuiltIn),
+        }
+    }
+
+    fn column_def(
+        &self,
+        column: ColumnDef,
+        table: &ast::ObjectName,
+    ) -> Result<ast::ColumnDef, DatabaseError> {
         let column_span = span(column.span());
-        let options = column
-            .options
-            .into_iter()
-            .map(|option| {
-                Ok(match option.option {
-                    ColumnOption::Null => ast::ColumnOption::Null,
-                    ColumnOption::NotNull => ast::ColumnOption::NotNull,
-                    ColumnOption::PrimaryKey(_) => ast::ColumnOption::PrimaryKey,
-                    ColumnOption::Unique(unique) => {
-                        check_unique_nulls(unique.nulls_distinct)?;
-                        ast::ColumnOption::Unique
-                    }
-                    ColumnOption::Default(expr) => ast::ColumnOption::Default(self.expr(expr)?),
-                    option => {
-                        return Err(unsupported(format!(
-                            "`Column` does not currently support this option: {option:?}"
-                        )))
-                    }
-                })
-            })
-            .collect::<Result<_, DatabaseError>>()?;
+        let name = self.ident(column.name);
+        let data_type = self.column_type(column.data_type)?;
+        let context = ColumnOptionContext {
+            table,
+            column: &name,
+            data_type: &data_type,
+        };
+        let mut options = Vec::with_capacity(column.options.len());
+        for option in column.options {
+            options.push(
+                match self.column_option_mapping(&context, &option.option)? {
+                    ColumnOptionMapping::Skip => continue,
+                    ColumnOptionMapping::Map(option) => option,
+                    ColumnOptionMapping::BuiltIn => match option.option {
+                        ColumnOption::Null => ast::ColumnOption::Null,
+                        ColumnOption::NotNull => ast::ColumnOption::NotNull,
+                        ColumnOption::PrimaryKey(_) => ast::ColumnOption::PrimaryKey,
+                        ColumnOption::Unique(unique) => {
+                            check_unique_nulls(unique.nulls_distinct)?;
+                            ast::ColumnOption::Unique
+                        }
+                        ColumnOption::Default(expr) => ast::ColumnOption::Default(self.expr(expr)?),
+                        ColumnOption::DialectSpecific(tokens)
+                            if matches!(
+                                tokens.as_slice(),
+                                [Token::Word(word)] if word.keyword == Keyword::AUTO_INCREMENT
+                            ) =>
+                        {
+                            ast::ColumnOption::Identity
+                        }
+                        ColumnOption::Generated {
+                            generated_as: GeneratedAs::ByDefault,
+                            sequence_options,
+                            generation_expr: None,
+                            ..
+                        } if sequence_options.as_ref().is_none_or(Vec::is_empty) => {
+                            ast::ColumnOption::Identity
+                        }
+                        option => {
+                            return Err(unsupported(format!(
+                                "`Column` does not currently support this option: {option:?}"
+                            )))
+                        }
+                    },
+                },
+            );
+        }
 
         Ok(ast::ColumnDef {
-            name: self.ident(column.name),
-            data_type: self.column_type(column.data_type)?,
+            name,
+            data_type,
             options,
             span: column_span,
         })
@@ -330,12 +376,15 @@ impl Lower<'_> {
 
     fn change_column_options(
         &self,
+        context: &ColumnOptionContext<'_>,
         options: Vec<ColumnOption>,
     ) -> Result<Vec<ast::ChangeColumnOption>, DatabaseError> {
-        options
-            .into_iter()
-            .map(|option| {
-                Ok(match option {
+        let mut changes = Vec::with_capacity(options.len());
+        for option in options {
+            changes.push(match self.column_option_mapping(context, &option)? {
+                ColumnOptionMapping::Skip => continue,
+                ColumnOptionMapping::Map(option) => change_column_option(option)?,
+                ColumnOptionMapping::BuiltIn => match option {
                     ColumnOption::Null => ast::ChangeColumnOption::Null,
                     ColumnOption::NotNull => ast::ChangeColumnOption::NotNull,
                     ColumnOption::Default(expr) => {
@@ -346,13 +395,15 @@ impl Lower<'_> {
                         "CHANGE/MODIFY COLUMN does not currently support this option: {option:?}"
                     )))
                     }
-                })
-            })
-            .collect()
+                },
+            });
+        }
+        Ok(changes)
     }
 
     fn alter_table_operation(
         &self,
+        table: &ast::ObjectName,
         operation: AlterTableOperation,
     ) -> Result<ast::AlterTableOperation, DatabaseError> {
         Ok(match operation {
@@ -362,7 +413,7 @@ impl Lower<'_> {
                 ..
             } => ast::AlterTableOperation::AddColumn {
                 if_not_exists,
-                column_def: self.column_def(column_def)?,
+                column_def: self.column_def(column_def, table)?,
             },
             AlterTableOperation::DropColumn {
                 column_names,
@@ -421,10 +472,18 @@ impl Lower<'_> {
                         "MODIFY COLUMN does not currently support column positions",
                     ));
                 }
+                let column_name = self.ident(col_name);
+                let data_type = self.column_type(data_type)?;
+                let context = ColumnOptionContext {
+                    table,
+                    column: &column_name,
+                    data_type: &data_type,
+                };
+                let options = self.change_column_options(&context, options)?;
                 ast::AlterTableOperation::ModifyColumn {
-                    column_name: self.ident(col_name),
-                    data_type: self.column_type(data_type)?,
-                    options: self.change_column_options(options)?,
+                    column_name,
+                    data_type,
+                    options,
                 }
             }
             AlterTableOperation::ChangeColumn {
@@ -439,11 +498,19 @@ impl Lower<'_> {
                         "CHANGE COLUMN does not currently support column positions",
                     ));
                 }
+                let new_name = self.ident(new_name);
+                let data_type = self.column_type(data_type)?;
+                let context = ColumnOptionContext {
+                    table,
+                    column: &new_name,
+                    data_type: &data_type,
+                };
+                let options = self.change_column_options(&context, options)?;
                 ast::AlterTableOperation::ChangeColumn {
                     old_name: self.ident(old_name),
-                    new_name: self.ident(new_name),
-                    data_type: self.column_type(data_type)?,
-                    options: self.change_column_options(options)?,
+                    new_name,
+                    data_type,
+                    options,
                 }
             }
             op => return Err(unsupported(format!("AlertOperation: {op:?}"))),
@@ -597,6 +664,22 @@ fn autocommit_value(values: &[Expr]) -> Result<bool, DatabaseError> {
     .ok_or_else(|| unsupported("autocommit must be 0, 1, ON or OFF"))
 }
 
+/// A mapped column option as a `MODIFY COLUMN` or `CHANGE COLUMN` option.
+fn change_column_option(
+    option: ast::ColumnOption,
+) -> Result<ast::ChangeColumnOption, DatabaseError> {
+    Ok(match option {
+        ast::ColumnOption::Null => ast::ChangeColumnOption::Null,
+        ast::ColumnOption::NotNull => ast::ChangeColumnOption::NotNull,
+        ast::ColumnOption::Default(expr) => ast::ChangeColumnOption::Default(expr),
+        option => {
+            return Err(unsupported(format!(
+                "CHANGE/MODIFY COLUMN does not currently support this option: {option:?}"
+            )))
+        }
+    })
+}
+
 // GRCOV_EXCL_START
 #[cfg(test)]
 mod tests {
@@ -649,10 +732,11 @@ mod tests {
         };
         assert_unsupported(
             Lower {
-                types: &(),
+                types: None,
+                options: None,
                 set_autocommit: false,
             }
-            .alter_table_operation(operation)
+            .alter_table_operation(&ast::ObjectName(vec![ast::Ident::new("t1")]), operation)
             .unwrap_err(),
             "only dropping a single column",
         );

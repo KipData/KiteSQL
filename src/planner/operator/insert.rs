@@ -21,6 +21,7 @@ use kite_sql_serde_macros::ReferenceSerialization;
 pub struct InsertOperator {
     pub(crate) table: DmlTable,
     pub is_overwrite: bool,
+    pub identity_zero_generates: bool,
 }
 
 impl Explain for InsertOperator {

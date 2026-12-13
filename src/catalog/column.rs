@@ -215,6 +215,22 @@ impl ColumnCatalog {
         &self.desc.column_datatype
     }
 
+    pub fn is_identity(&self) -> bool {
+        self.desc.identity
+    }
+
+    pub(crate) fn check_identity_type(
+        column_name: &str,
+        ty: &LogicalType,
+    ) -> Result<(), DatabaseError> {
+        if ty.is_signed_numeric() {
+            return Ok(());
+        }
+        Err(DatabaseError::UnsupportedStmt(format!(
+            "identity column `{column_name}` must have a signed integer type"
+        )))
+    }
+
     pub(crate) fn default_value(
         &self,
         arena: &(dyn MetaArena + '_),
@@ -280,12 +296,13 @@ mod tests {
 // GRCOV_EXCL_STOP
 
 /// The descriptor of a column.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ColumnDesc {
     pub(crate) column_datatype: LogicalType,
-    primary: Option<usize>,
-    is_unique: bool,
+    pub(crate) primary: Option<usize>,
+    pub(crate) is_unique: bool,
     pub(crate) default: Option<ExprRef>,
+    pub(crate) identity: bool,
 }
 
 impl ColumnDesc {
@@ -300,6 +317,7 @@ impl ColumnDesc {
             primary,
             is_unique,
             default,
+            identity: false,
         })
     }
 

@@ -22,12 +22,11 @@ mod query;
 mod statement;
 mod types;
 
-pub use types::DataTypeMapper;
-
 use crate::ast::{self, Statement};
 use crate::errors::DatabaseError;
+use crate::parser::{ColumnOptionMapper, DataTypeMapper};
 use crate::types::LogicalType;
-use sqlparser::ast::DataType;
+use sqlparser::ast::{ColumnOption, DataType};
 use sqlparser::dialect::{Dialect as SqlParserDialect, GenericDialect};
 use sqlparser::parser::Parser;
 use sqlparser::tokenizer;
@@ -36,7 +35,8 @@ use sqlparser::tokenizer;
 pub struct SqlParser<'a> {
     dialect: &'a dyn SqlParserDialect,
     recursion_limit: Option<usize>,
-    types: &'a dyn DataTypeMapper,
+    types: Option<&'a dyn DataTypeMapper<DataType>>,
+    options: Option<&'a dyn ColumnOptionMapper<ColumnOption>>,
     set_autocommit: bool,
 }
 
@@ -46,7 +46,8 @@ impl<'a> SqlParser<'a> {
         Self {
             dialect,
             recursion_limit: None,
-            types: &(),
+            types: None,
+            options: None,
             set_autocommit: false,
         }
     }
@@ -58,8 +59,17 @@ impl<'a> SqlParser<'a> {
     }
 
     /// Maps data types with `types` before the built-in mapping.
-    pub fn with_type_mapper(mut self, types: &'a dyn DataTypeMapper) -> Self {
-        self.types = types;
+    pub fn with_type_mapper(mut self, types: &'a dyn DataTypeMapper<DataType>) -> Self {
+        self.types = Some(types);
+        self
+    }
+
+    /// Passes column options through `options` before the built-in conversion.
+    pub fn with_column_option_mapper(
+        mut self,
+        options: &'a dyn ColumnOptionMapper<ColumnOption>,
+    ) -> Self {
+        self.options = Some(options);
         self
     }
 
@@ -77,6 +87,7 @@ impl<'a> SqlParser<'a> {
         }
         let lower = Lower {
             types: self.types,
+            options: self.options,
             set_autocommit: self.set_autocommit,
         };
         parser
@@ -106,23 +117,27 @@ pub fn parse_sql<S: AsRef<str>>(sql: S) -> Result<Vec<Statement>, DatabaseError>
 
 /// Converts sqlparser statements into KiteSQL statements.
 struct Lower<'a> {
-    types: &'a dyn DataTypeMapper,
+    types: Option<&'a dyn DataTypeMapper<DataType>>,
+    options: Option<&'a dyn ColumnOptionMapper<ColumnOption>>,
     set_autocommit: bool,
 }
 
 impl Lower<'_> {
     fn data_type(&self, data_type: DataType) -> Result<LogicalType, DatabaseError> {
-        match self.types.map_data_type(&data_type) {
-            Some(result) => result,
-            None => types::logical_type(data_type),
+        if let Some(result) = self.types.and_then(|types| types.map_data_type(&data_type)) {
+            return result;
         }
+        types::logical_type(data_type)
     }
 
     fn column_type(&self, data_type: DataType) -> Result<LogicalType, DatabaseError> {
-        match self.types.map_column_type(&data_type) {
-            Some(result) => result,
-            None => types::logical_type(data_type),
+        if let Some(result) = self
+            .types
+            .and_then(|types| types.map_column_type(&data_type))
+        {
+            return result;
         }
+        types::logical_type(data_type)
     }
 }
 

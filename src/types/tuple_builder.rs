@@ -21,6 +21,7 @@ use crate::types::LogicalType;
 pub struct TupleBuilder<'a> {
     column_types: Vec<LogicalType>,
     pk_indices: Option<&'a [usize]>,
+    empty_as_null: Option<usize>,
 }
 
 impl<'a> TupleBuilder<'a> {
@@ -28,7 +29,14 @@ impl<'a> TupleBuilder<'a> {
         TupleBuilder {
             column_types,
             pk_indices,
+            empty_as_null: None,
         }
+    }
+
+    /// Reads an empty field of column `column` as NULL instead of casting it.
+    pub fn with_empty_as_null(mut self, column: Option<usize>) -> Self {
+        self.empty_as_null = column;
+        self
     }
 
     pub fn build_result(message: String) -> Tuple {
@@ -60,6 +68,10 @@ impl<'a> TupleBuilder<'a> {
         tuple.values.clear();
 
         for (i, value) in row.into_iter().enumerate() {
+            if value.is_empty() && self.empty_as_null == Some(i) {
+                tuple.values.push(DataValue::Null);
+                continue;
+            }
             tuple.values.push(
                 DataValue::Utf8 {
                     value: value.to_string().into(),

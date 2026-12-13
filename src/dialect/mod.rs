@@ -141,6 +141,14 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
         &DefaultTypeVisitor
     }
+
+    /// Whether inserting 0 into an identity column generates the next value, as NULL does
+    /// (as in MySQL without `NO_AUTO_VALUE_ON_ZERO`).
+    ///
+    /// The default implementation returns `false`, which stores the 0.
+    fn identity_zero_generates(&self) -> bool {
+        false
+    }
 }
 
 /// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
@@ -244,6 +252,7 @@ pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
     fn erased_modulo_types(&self, left: &LogicalType, right: &LogicalType) -> ComputeTypes;
     fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes;
     fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor;
+    fn erased_identity_zero_generates(&self) -> bool;
 }
 
 impl<D: SqlDialect> ErasedSqlDialect for D {
@@ -301,6 +310,10 @@ impl<D: SqlDialect> ErasedSqlDialect for D {
 
     fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
         self.type_visitor()
+    }
+
+    fn erased_identity_zero_generates(&self) -> bool {
+        self.identity_zero_generates()
     }
 }
 
@@ -418,6 +431,10 @@ impl SqlDialect for DynDialect {
     fn type_visitor(&self) -> &'static dyn TypeDisplayVisitor {
         self.current().erased_type_visitor()
     }
+
+    fn identity_zero_generates(&self) -> bool {
+        self.current().erased_identity_zero_generates()
+    }
 }
 
 #[cfg(all(test, feature = "parser", not(target_arch = "wasm32")))]
@@ -426,7 +443,7 @@ mod tests {
     use super::*;
     use crate::ast::{Expr, Value, ValueWithSpan};
     use crate::db::{DataBaseBuilder, Database};
-    use crate::parser::generic::DataTypeMapper;
+    use crate::parser::DataTypeMapper;
     use crate::storage::Storage;
     use crate::types::value::DataValue;
     use sqlparser::ast::DataType;
@@ -434,7 +451,7 @@ mod tests {
     #[derive(Debug)]
     struct TestDialect;
 
-    impl DataTypeMapper for TestDialect {
+    impl DataTypeMapper<DataType> for TestDialect {
         fn map_data_type(
             &self,
             data_type: &DataType,
@@ -504,6 +521,58 @@ mod tests {
         iter.done().await?;
         assert_eq!(query(&db, "select id from t1 limit 10").await?.len(), 1);
 
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct ZeroGeneratesDialect;
+
+    impl SqlDialect for ZeroGeneratesDialect {
+        fn name(&self) -> &str {
+            "zero_generates"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn identity_zero_generates(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    async fn identity_zero_generates_and_the_counter_persists() -> Result<(), DatabaseError> {
+        let storage = crate::storage::new_test_storage().await;
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(ZeroGeneratesDialect)
+            .build_with_storage(storage.clone())?;
+        db.ddl("create table t (id int primary key auto_increment, v int)")
+            .await?;
+        db.run("insert into t values (0, 1), (0, 2)")
+            .await?
+            .done()
+            .await?;
+        db.run("delete from t where id = 2").await?.done().await?;
+
+        let mut reopened = DataBaseBuilder::path(".")
+            .dialect(ZeroGeneratesDialect)
+            .build_with_storage(storage)?;
+        reopened
+            .load(crate::db::CatalogKind::Table("t".into()))
+            .await?;
+        reopened
+            .run("insert into t values (0, 3)")
+            .await?
+            .done()
+            .await?;
+        assert_eq!(
+            query(&reopened, "select id, v from t order by id").await?,
+            vec![
+                vec![DataValue::Int32(1), DataValue::Int32(1)],
+                vec![DataValue::Int32(3), DataValue::Int32(3)],
+            ]
+        );
         Ok(())
     }
 
@@ -1054,6 +1123,13 @@ mod tests {
         ("alter table t drop column k", ""),
         ("delete from t where id = 2", ""),
         ("select * from t order by id", ""),
+        (
+            "create table ai (id integer primary key autoincrement, v varchar(10))",
+            "create table ai (id integer primary key auto_increment, v varchar(10))",
+        ),
+        ("insert into ai (v) values ('a'), ('b')", ""),
+        ("insert into ai values (null, 'c')", ""),
+        ("select id, v from ai order by id", ""),
     ];
 
     #[cfg(feature = "sqlite-parser")]
@@ -1090,6 +1166,13 @@ mod tests {
             "select group_concat(v order by id) over () from t",
         ] {
             assert!(sqlite.run(sql).await.is_err(), "{sql}");
+        }
+        // As in SQLite, AUTOINCREMENT needs an INTEGER PRIMARY KEY.
+        for sql in [
+            "create table bad (id int primary key autoincrement)",
+            "create table bad (id integer primary key on conflict replace autoincrement)",
+        ] {
+            assert!(sqlite.ddl(sql).await.is_err(), "{sql}");
         }
         Ok(())
     }

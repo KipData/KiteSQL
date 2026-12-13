@@ -114,6 +114,7 @@ pub enum ColumnOption {
     PrimaryKey,
     Unique,
     Default(Expr),
+    Identity,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -98,6 +98,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                         source: ext_source,
                         schema_ref,
                         table_id: table.id(),
+                        identity_zero_generates: self.context.dialect.identity_zero_generates(),
                     }),
                     Childrens::None,
                 ))

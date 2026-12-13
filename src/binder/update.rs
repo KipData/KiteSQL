@@ -43,6 +43,12 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 .id()
                 .and_then(|column_id| table_catalog.get_column_by_id(&column_id))
                 .ok_or_else(|| DatabaseError::column_not_found(column.name().to_string()))?;
+            if column.is_identity() {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "cannot update identity column `{}`",
+                    column.name()
+                )));
+            }
             if value_exprs.iter().any(|(updated, _)| *updated == position) {
                 return Err(DatabaseError::UnsupportedStmt(format!(
                     "multiple assignments to the same column `{}`",

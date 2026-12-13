@@ -1816,6 +1816,7 @@ mod tests {
                 Operator::Insert(InsertOperator {
                     table: crate::catalog::table::DmlTable::default(),
                     is_overwrite: true,
+                    identity_zero_generates: false,
                 }),
                 "Insert users, Is Overwrite: true",
             ),
@@ -2060,6 +2061,7 @@ mod tests {
                 },
             },
             schema_ref: vec![id, name],
+            identity_zero_generates: false,
         });
 
         assert_eq!(

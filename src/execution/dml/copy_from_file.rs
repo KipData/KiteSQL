@@ -14,6 +14,7 @@
 
 use crate::binder::copy::FileFormat;
 use crate::errors::DatabaseError;
+use crate::execution::dml::insert::Identity;
 use crate::execution::{ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::copy_from_file::CopyFromFileOperator;
@@ -87,7 +88,16 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CopyFromFile<'a> {
         };
 
         let column_count = op.schema_ref.len();
-        let tuple_builder = TupleBuilder::new(column_types, Some(table.primary_key_indices()));
+        let mut identity = Identity::load(
+            arena,
+            plan_arena,
+            table.id(),
+            &op.schema_ref,
+            op.identity_zero_generates,
+        )
+        .await?;
+        let tuple_builder = TupleBuilder::new(column_types, None)
+            .with_empty_as_null(identity.as_ref().map(Identity::position));
 
         let mut record = csv::StringRecord::new();
         let mut chunk = TupleImpl::from(Tuple::new(None, Vec::with_capacity(column_count)));
@@ -99,12 +109,20 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CopyFromFile<'a> {
             }
 
             tuple_builder.build_with_row(chunk.output_mut(), record.iter().take(column_count))?;
+            if let Some(identity) = identity.as_mut() {
+                identity.fill_row(&mut chunk)?;
+            }
+            chunk.set_pk(Some(Tuple::primary_projection(
+                table.primary_key_indices(),
+                &chunk,
+            )));
             let mut state = arena.local_state(plan_arena);
             let (transaction, table_codec) = state.transaction_codec_mut();
             transaction
                 .append_tuple(table_codec, table.id(), &chunk, &serializers, false)
                 .await?;
         }
+        Identity::save(identity, arena, plan_arena).await?;
 
         arena.finish();
         Ok(())
@@ -178,6 +196,7 @@ mod tests {
                 },
             },
             schema_ref: columns,
+            identity_zero_generates: false,
         };
 
         let transaction = db.storage.transaction()?;
