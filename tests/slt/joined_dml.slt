@@ -233,6 +233,29 @@ select count(*) from joined_dml_target where v = 1005
 ----
 0
 
+# A qualified SET target names the target table apart from a joined column of the same name.
+statement ok
+update joined_dml_target inner join joined_dml_source on joined_dml_target.id = joined_dml_source.id
+set joined_dml_target.v = joined_dml_source.v + 2
+where joined_dml_source.id = 5;
+
+query II
+select id, v from joined_dml_target where id = 5
+----
+5 502
+
+statement error
+update joined_dml_target inner join joined_dml_source on joined_dml_target.id = joined_dml_source.id
+set joined_dml_source.v = 1
+
+statement ok
+update joined_dml_target set joined_dml_target.v = 7 where id = 5
+
+query II
+select id, v from joined_dml_target where id = 5
+----
+5 7
+
 statement ok
 drop table joined_dml_target
 

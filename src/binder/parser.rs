@@ -1049,7 +1049,7 @@ where
                                            name: &ObjectName,
                                            expression: ScalarExpression|
                  -> Result<(), DatabaseError> {
-                    let ident = single_ident_from_object_name(name)?;
+                    let ident = assignment_target_ident(name, &table_name)?;
 
                     let column = {
                         let expr = binder.bind_column_ref_from_identifiers(
@@ -1496,6 +1496,18 @@ fn single_ident_from_object_name(name: &ObjectName) -> Result<&Ident, DatabaseEr
             DatabaseError::invalid_column(name.to_string()),
             name.span(),
         )),
+    }
+}
+
+/// The column an UPDATE assignment targets: `col`, or `t.col` where `t` is the target table,
+/// as a joined UPDATE needs to tell the target column from a joined column of the same name.
+fn assignment_target_ident<'n>(
+    name: &'n ObjectName,
+    target_qualifier: &str,
+) -> Result<&'n Ident, DatabaseError> {
+    match name.0.as_slice() {
+        [qualifier, ident] if lower_ident(qualifier) == target_qualifier => Ok(ident),
+        _ => single_ident_from_object_name(name),
     }
 }
 
