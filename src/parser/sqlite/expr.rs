@@ -110,6 +110,7 @@ impl Lower<'_> {
                     Some(ty) => self.data_type(ty)?,
                     None => return Err(unsupported("CAST without a type")),
                 },
+                is_try: false,
             },
             Expr::Exists(subquery) => ast::Expr::Exists {
                 subquery: self.select(subquery).map(Box::new)?,

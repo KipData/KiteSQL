@@ -147,6 +147,7 @@ pub trait ExprVisitorMut<A: MetaArena + ?Sized>: Sized {
         expr: &mut ExprRef,
         _ty: &mut LogicalType,
         _evaluator: &mut Option<CastEvaluatorRef>,
+        _is_try: bool,
         arena: &mut A,
     ) -> Result<(), DatabaseError> {
         self.visit(expr, arena)
@@ -420,7 +421,8 @@ pub fn walk_mut_expr<V: ExprVisitorMut<A>, A: MetaArena + ?Sized>(
             expr,
             ty,
             evaluator,
-        } => visitor.visit_type_cast(expr, ty, evaluator, arena),
+            is_try,
+        } => visitor.visit_type_cast(expr, ty, evaluator, *is_try, arena),
         ScalarExpression::IsNull { negated, expr } => visitor.visit_is_null(*negated, expr, arena),
         ScalarExpression::Unary {
             op,

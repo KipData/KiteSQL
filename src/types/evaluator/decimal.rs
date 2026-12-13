@@ -24,7 +24,10 @@ macro_rules! decimal_binary {
     ($name:ident, $body:expr) => {
         pub fn $name(left: &DataValue, right: &DataValue) -> Result<DataValue, DatabaseError> {
             Ok(match (left, right) {
-                (DataValue::Decimal(v1), DataValue::Decimal(v2)) => $body(v1, v2),
+                (DataValue::Decimal(v1), DataValue::Decimal(v2)) => {
+                    let value: Result<DataValue, DatabaseError> = $body(v1, v2);
+                    value?
+                }
                 (DataValue::Decimal(_), DataValue::Null)
                 | (DataValue::Null, DataValue::Decimal(_))
                 | (DataValue::Null, DataValue::Null) => DataValue::Null,
@@ -36,11 +39,17 @@ macro_rules! decimal_binary {
 
 decimal_binary!(
     decimal_plus_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Decimal(v1 + v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| v1
+        .checked_add(*v2)
+        .map(DataValue::Decimal)
+        .ok_or(DatabaseError::OverFlow)
 );
 decimal_binary!(
     decimal_minus_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Decimal(v1 - v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| v1
+        .checked_sub(*v2)
+        .map(DataValue::Decimal)
+        .ok_or(DatabaseError::OverFlow)
 );
 
 crate::define_cast_evaluator!(decimal_to_float_cast_eval, DataValue::Decimal(value) => {
@@ -112,39 +121,57 @@ crate::define_cast_evaluator!(decimal_to_ubigint_cast_eval, DataValue::Decimal(v
 });
 decimal_binary!(
     decimal_multiply_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Decimal(v1 * v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| v1
+        .checked_mul(*v2)
+        .map(DataValue::Decimal)
+        .ok_or(DatabaseError::OverFlow)
 );
 decimal_binary!(
     decimal_divide_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Decimal(v1 / v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| {
+        if v2.is_zero() {
+            return Err(DatabaseError::InvalidValue("division by zero".into()));
+        }
+        v1.checked_div(*v2)
+            .map(DataValue::Decimal)
+            .ok_or(DatabaseError::OverFlow)
+    }
 );
 decimal_binary!(
     decimal_gt_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 > v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 > v2))
 );
 decimal_binary!(
     decimal_gt_eq_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 >= v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 >= v2))
 );
 decimal_binary!(
     decimal_lt_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 < v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 < v2))
 );
 decimal_binary!(
     decimal_lt_eq_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 <= v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 <= v2))
 );
 decimal_binary!(
     decimal_eq_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 == v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 == v2))
 );
 decimal_binary!(
     decimal_not_eq_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Boolean(v1 != v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| Ok(DataValue::Boolean(v1 != v2))
 );
 decimal_binary!(
     decimal_mod_binary_eval,
-    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| DataValue::Decimal(v1 % v2)
+    |v1: &rust_decimal::Decimal, v2: &rust_decimal::Decimal| {
+        // Remainder by zero is NULL, as for integers.
+        if v2.is_zero() {
+            return Ok(DataValue::Null);
+        }
+        v1.checked_rem(*v2)
+            .map(DataValue::Decimal)
+            .ok_or(DatabaseError::OverFlow)
+    }
 );
 
 // GRCOV_EXCL_START
@@ -303,6 +330,26 @@ mod test {
             decimal_plus_binary_eval(&DataValue::Null, &DataValue::Null).unwrap(),
             DataValue::Null
         );
+
+        // A zero divisor or an out-of-range result is reported instead of panicking.
+        let zero = DataValue::Decimal(Decimal::ZERO);
+        let max = DataValue::Decimal(Decimal::MAX);
+        assert!(matches!(
+            decimal_divide_binary_eval(&left, &zero),
+            Err(DatabaseError::InvalidValue(message)) if message == "division by zero"
+        ));
+        assert_eq!(
+            decimal_mod_binary_eval(&left, &zero).unwrap(),
+            DataValue::Null
+        );
+        for result in [
+            decimal_plus_binary_eval(&max, &max),
+            decimal_minus_binary_eval(&DataValue::Decimal(Decimal::MIN), &max),
+            decimal_multiply_binary_eval(&max, &right),
+            decimal_divide_binary_eval(&max, &DataValue::Decimal(Decimal::new(1, 1))),
+        ] {
+            assert!(matches!(result, Err(DatabaseError::OverFlow)));
+        }
     }
 }
 // GRCOV_EXCL_STOP

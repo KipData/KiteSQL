@@ -92,6 +92,8 @@ pub enum ScalarExpression {
         expr: ExprRef,
         ty: LogicalType,
         evaluator: Option<CastEvaluatorRef>,
+        /// `TRY_CAST`: a failed conversion yields NULL.
+        is_try: bool,
     },
     IsNull {
         negated: bool,
@@ -303,6 +305,7 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
         expr: &mut ExprRef,
         ty: &mut LogicalType,
         evaluator: &mut Option<CastEvaluatorRef>,
+        _is_try: bool,
         arena: &mut A,
     ) -> Result<(), DatabaseError> {
         self.visit(expr, arena)?;
@@ -327,7 +330,7 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
         self.visit(expr, arena)?;
 
         if let Some(target_ty) = expr.return_type(arena).unsigned_negation_type() {
-            *expr = (*expr).type_cast(Cow::Owned(target_ty), arena)?;
+            *expr = (*expr).type_cast(Cow::Owned(target_ty), false, arena)?;
         }
         *evaluator = Some(unary_create(expr.return_type(arena), *op)?);
 
@@ -349,8 +352,8 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
         let left_ty = left_expr.return_type(arena).into_owned();
         let right_ty = right_expr.return_type(arena).into_owned();
         let ty = LogicalType::max_logical_type(&left_ty, &right_ty)?.into_owned();
-        *left_expr = left_expr.type_cast(Cow::Borrowed(&ty), arena)?;
-        *right_expr = right_expr.type_cast(Cow::Borrowed(&ty), arena)?;
+        *left_expr = left_expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
+        *right_expr = right_expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
 
         *evaluator = Some(binary_create(Cow::Owned(ty), *op)?);
 
@@ -371,9 +374,9 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
             self.visit(arg, arena)?;
             ty = LogicalType::max_logical_type(&ty, &arg.return_type(arena))?.into_owned();
         }
-        *expr = expr.type_cast(Cow::Borrowed(&ty), arena)?;
+        *expr = expr.type_cast(Cow::Borrowed(&ty), false, arena)?;
         for arg in args.iter_mut() {
-            *arg = arg.type_cast(Cow::Borrowed(&ty), arena)?;
+            *arg = arg.type_cast(Cow::Borrowed(&ty), false, arena)?;
         }
         *evaluator = Some(binary_create(Cow::Owned(ty), BinaryOperator::Eq)?);
 
@@ -399,7 +402,7 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for BindEvaluator {
                 .into_owned();
         let ty = LogicalType::max_logical_type(&ty, &right_expr.return_type(arena))?.into_owned();
         for operand in [&mut *expr, &mut *left_expr, &mut *right_expr] {
-            *operand = operand.type_cast(Cow::Borrowed(&ty), arena)?;
+            *operand = operand.type_cast(Cow::Borrowed(&ty), false, arena)?;
         }
         *left_evaluator = Some(binary_create(Cow::Borrowed(&ty), BinaryOperator::GtEq)?);
         *right_evaluator = Some(binary_create(Cow::Owned(ty), BinaryOperator::LtEq)?);
@@ -446,12 +449,14 @@ pub trait TypeCast: Sized {
         self,
         ty: LogicalType,
         evaluator: CastEvaluatorRef,
+        is_try: bool,
         arena: &mut A,
     ) -> Self;
 
     fn type_cast<A: MetaArena + ?Sized>(
         self,
         ty: Cow<'_, LogicalType>,
+        is_try: bool,
         arena: &mut A,
     ) -> Result<Self, DatabaseError> {
         let from = self.return_type(arena);
@@ -459,7 +464,7 @@ pub trait TypeCast: Sized {
             return Ok(self);
         }
         let evaluator = cast_create(from.as_ref(), ty.as_ref())?;
-        Ok(self.into_expr(ty.into_owned(), evaluator, arena))
+        Ok(self.into_expr(ty.into_owned(), evaluator, is_try, arena))
     }
 }
 
@@ -511,12 +516,14 @@ impl TypeCast for ScalarExpression {
         self,
         ty: LogicalType,
         evaluator: CastEvaluatorRef,
+        is_try: bool,
         arena: &mut A,
     ) -> Self {
         ScalarExpression::TypeCast {
             expr: arena.alloc_expression(self),
             ty,
             evaluator: Some(evaluator),
+            is_try,
         }
     }
 }
@@ -530,12 +537,14 @@ impl TypeCast for ExprRef {
         self,
         ty: LogicalType,
         evaluator: CastEvaluatorRef,
+        is_try: bool,
         arena: &mut A,
     ) -> Self {
         arena.alloc_expression(ScalarExpression::TypeCast {
             expr: self,
             ty,
             evaluator: Some(evaluator),
+            is_try,
         })
     }
 }
@@ -584,10 +593,13 @@ impl Explain for ExprRef {
                     f.write_str(")")
                 }
             },
-            ScalarExpression::TypeCast { expr, ty, .. } => {
+            ScalarExpression::TypeCast {
+                expr, ty, is_try, ..
+            } => {
                 write!(
                     f,
-                    "cast ({} as {})",
+                    "{} ({} as {})",
+                    if *is_try { "try_cast" } else { "cast" },
                     expr.explain(arena, type_visitor),
                     ty.display_with(type_visitor)
                 )
@@ -1268,6 +1280,18 @@ mod test {
                 expr: empty,
                 ty: LogicalType::Integer,
                 evaluator: Some(cast_create(&LogicalType::Integer, &LogicalType::Integer)?),
+                is_try: false,
+            },
+            Some(&mut context),
+            &mut plan_arena,
+        )?;
+        fn_assert(
+            &mut cursor,
+            ScalarExpression::TypeCast {
+                expr: empty,
+                ty: LogicalType::Integer,
+                evaluator: Some(cast_create(&LogicalType::Integer, &LogicalType::Integer)?),
+                is_try: true,
             },
             Some(&mut context),
             &mut plan_arena,
