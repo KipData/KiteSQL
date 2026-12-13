@@ -19,10 +19,10 @@
 //! With the `slatedb-s3` feature, [`SlateDbStorage::open_s3`] opens it on Amazon S3 or an
 //! S3-compatible store described by an [`S3Config`].
 //!
-//! Scans read their SSTs as [`SlateDbScanOptions`] set, and [`SlateDbCacheOptions`] sizes the
-//! block cache [`SlateDbStorage::open`] builds and can add a local disk tier to it. For other
-//! SlateDB settings, build the [`Db`] with [`Db::builder`] and wrap it with
-//! [`SlateDbStorage::new`].
+//! Scans read their SSTs as [`SlateDbScanOptions`] set. [`SlateDbOptions`] holds what
+//! [`SlateDbStorage::open`] sets up: the block cache, which [`SlateDbCacheOptions`] sizes and can
+//! give a local disk tier, and the interval of the WAL writes. For other SlateDB settings, build
+//! the [`Db`] with [`Db::builder`] and wrap it with [`SlateDbStorage::new`].
 //!
 //! Each KiteSQL transaction is a SlateDB snapshot-isolation transaction. Reads see the snapshot
 //! taken when it began plus its own writes; a commit that conflicts with a write committed since
@@ -35,7 +35,7 @@ use crate::storage::{
 };
 use crate::types::serialize::BytesPool;
 use slatedb::bytes::Bytes;
-use slatedb::config::ScanOptions;
+use slatedb::config::{ScanOptions, Settings};
 use slatedb::db_cache::foyer::{FoyerCache, FoyerCacheOptions};
 use slatedb::db_cache::foyer_hybrid::FoyerHybridCache;
 use slatedb::db_cache::{
@@ -50,6 +50,7 @@ use slatedb::{
 use std::collections::Bound;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone)]
 pub struct SlateDbStorage {
@@ -57,6 +58,17 @@ pub struct SlateDbStorage {
     await_durable: bool,
     scan_options: SlateDbScanOptions,
     cache: Option<Arc<dyn DbCache>>,
+}
+
+/// What [`SlateDbStorage::open`] sets up for the database it opens.
+#[derive(Clone, Debug, Default)]
+pub struct SlateDbOptions {
+    /// The block cache; see [`SlateDbCacheOptions`].
+    pub cache: SlateDbCacheOptions,
+    /// How long writes gather in memory before they go to object storage in one WAL write; 100ms
+    /// when unset. A commit that awaits durability waits for that write, so a shorter interval
+    /// lowers commit latency and a longer one saves PUT requests.
+    pub flush_interval: Option<Duration>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -143,8 +155,12 @@ impl SlateDbStorage {
     pub async fn open(
         path: impl Into<Path>,
         object_store: Arc<dyn ObjectStore>,
-        cache: SlateDbCacheOptions,
+        options: SlateDbOptions,
     ) -> Result<Self, DatabaseError> {
+        let SlateDbOptions {
+            cache,
+            flush_interval,
+        } = options;
         let in_memory = |max_capacity| -> Arc<dyn DbCache> {
             Arc::new(FoyerCache::new_with_opts(FoyerCacheOptions {
                 max_capacity,
@@ -192,6 +208,12 @@ impl SlateDbStorage {
         });
 
         let mut builder = Db::builder(path, object_store);
+        if let Some(flush_interval) = flush_interval {
+            builder = builder.with_settings(Settings {
+                flush_interval: Some(flush_interval),
+                ..Settings::default()
+            });
+        }
         if let Some(db_cache) = &db_cache {
             builder = builder.with_db_cache(db_cache.clone(), 0);
         }
@@ -214,9 +236,9 @@ impl SlateDbStorage {
     pub async fn open_s3(
         path: impl Into<Path>,
         config: &S3Config,
-        cache: SlateDbCacheOptions,
+        options: SlateDbOptions,
     ) -> Result<Self, DatabaseError> {
-        Self::open(path, config.object_store()?, cache).await
+        Self::open(path, config.object_store()?, options).await
     }
 }
 
@@ -536,16 +558,19 @@ mod tests {
     #[tokio::test]
     async fn opens_with_a_disk_cache() -> Result<(), DatabaseError> {
         let dir = tempfile::tempdir()?;
-        let cache = SlateDbCacheOptions {
-            memory_bytes: Some(1 << 20),
-            disk: Some(SlateDbDiskCache {
-                dir: dir.path().join("cache"),
-                capacity_bytes: 64 << 20,
-            }),
-            cache_compaction_output: true,
+        let options = SlateDbOptions {
+            cache: SlateDbCacheOptions {
+                memory_bytes: Some(1 << 20),
+                disk: Some(SlateDbDiskCache {
+                    dir: dir.path().join("cache"),
+                    capacity_bytes: 64 << 20,
+                }),
+                cache_compaction_output: true,
+            },
+            ..SlateDbOptions::default()
         };
         let storage =
-            SlateDbStorage::open("kitesql-test", Arc::new(InMemory::new()), cache).await?;
+            SlateDbStorage::open("kitesql-test", Arc::new(InMemory::new()), options).await?;
         let mut txn = storage.transaction()?;
         txn.set(b"k", b"v")?;
         txn.commit().await?;
@@ -560,6 +585,32 @@ mod tests {
         drop(txn);
         storage.close().await?;
         assert!(dir.path().join("cache").read_dir()?.next().is_some());
+        Ok(())
+    }
+
+    // A commit that awaits durability returns once the WAL write the flush interval schedules is
+    // done, and not before.
+    #[tokio::test]
+    async fn flush_interval_schedules_the_wal_writes() -> Result<(), DatabaseError> {
+        async fn commits_within(
+            flush_interval: Duration,
+            wait: Duration,
+        ) -> Result<bool, DatabaseError> {
+            let options = SlateDbOptions {
+                flush_interval: Some(flush_interval),
+                ..SlateDbOptions::default()
+            };
+            let storage =
+                SlateDbStorage::open("kitesql-test", Arc::new(InMemory::new()), options).await?;
+            let mut txn = storage.transaction()?;
+            txn.set(b"k", b"v")?;
+            match tokio::time::timeout(wait, txn.commit()).await {
+                Ok(committed) => committed.map(|()| true),
+                Err(_) => Ok(false),
+            }
+        }
+        assert!(commits_within(Duration::from_millis(10), Duration::from_secs(10)).await?);
+        assert!(!commits_within(Duration::from_secs(3600), Duration::from_millis(500)).await?);
         Ok(())
     }
 

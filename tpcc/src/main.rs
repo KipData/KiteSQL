@@ -29,7 +29,7 @@ use clap::{Parser, ValueEnum};
 use indicatif::{ProgressBar, ProgressStyle};
 use kite_sql::errors::DatabaseError;
 #[cfg(feature = "slatedb-s3")]
-use kite_sql::storage::slatedb::{SlateDbCacheOptions, SlateDbDiskCache};
+use kite_sql::storage::slatedb::{SlateDbCacheOptions, SlateDbDiskCache, SlateDbOptions};
 use kite_sql::types::LogicalType;
 #[cfg(all(unix, feature = "pprof"))]
 use pprof::ProfilerGuard;
@@ -219,12 +219,15 @@ fn main() -> Result<(), TpccError> {
                 .as_millis();
             let path = format!("{}/{run}", args.path);
             println!("[SlateDB] s3://{}/{path}", config.bucket);
-            let cache = slatedb_cache_options(&args)?;
+            let options = SlateDbOptions {
+                cache: slatedb_cache_options(&args)?,
+                ..SlateDbOptions::default()
+            };
             let storage = runtime
                 .block_on(kite_sql::storage::slatedb::SlateDbStorage::open_s3(
                     path.as_str(),
                     &config,
-                    cache,
+                    options,
                 ))?
                 .await_durable(args.sync);
             let mut backend = KiteSqlBackend::with_storage(storage.clone())?;
