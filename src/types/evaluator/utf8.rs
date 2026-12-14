@@ -163,39 +163,21 @@ mod chrono_cast {
             let fmt = match (precision, this.zone) {
                 (0, false) => crate::types::value::DATE_TIME_FMT,
                 (0, true) => crate::types::value::TIME_STAMP_FMT_WITHOUT_PRECISION,
-                (3 | 6 | 9, false) => crate::types::value::TIME_STAMP_FMT_WITHOUT_ZONE,
-                _ => crate::types::value::TIME_STAMP_FMT_WITH_ZONE,
+                (_, false) => crate::types::value::TIME_STAMP_FMT_WITHOUT_ZONE,
+                (_, true) => crate::types::value::TIME_STAMP_FMT_WITH_ZONE,
             };
             let mut complete_value = value.into_string();
             if this.zone && !complete_value.contains('+') {
                 complete_value.push_str("+00:00");
             }
 
-            if !this.zone {
-                let value = NaiveDateTime::parse_from_str(&complete_value, fmt)?.and_utc();
-                let value = match precision {
-                    3 => value.timestamp_millis(),
-                    6 => value.timestamp_micros(),
-                    9 => value
-                        .timestamp_nanos_opt()
-                        .ok_or_else(|| cast_fail(target_type(), target_type()))?,
-                    0 => value.timestamp(),
-                    _ => unreachable!(),
-                };
-
-                return Ok(DataValue::Time64(value, precision, false));
-            }
-
-            let value = DateTime::parse_from_str(&complete_value, fmt);
-            let value = match precision {
-                3 => value.map(|date_time| date_time.timestamp_millis())?,
-                6 => value.map(|date_time| date_time.timestamp_micros())?,
-                9 => value
-                    .map(|date_time| date_time.timestamp_nanos_opt())?
-                    .ok_or_else(|| cast_fail(target_type(), target_type()))?,
-                0 => value.map(|date_time| date_time.timestamp())?,
-                _ => unreachable!(),
+            let value = if this.zone {
+                DateTime::parse_from_str(&complete_value, fmt)?.to_utc()
+            } else {
+                NaiveDateTime::parse_from_str(&complete_value, fmt)?.and_utc()
             };
+            let value = DataValue::checked_timestamp_precision(value, precision)
+                .ok_or_else(|| cast_fail(target_type(), target_type()))?;
 
             Ok(DataValue::Time64(value, precision, this.zone))
         }
@@ -728,12 +710,12 @@ mod test {
         );
 
         assert_panics(|| {
-            let _ = utf8_to_timestamp_cast_eval(Some(4), false, utf8("2024-01-02 03:04:05.1234"))
+            let _ = utf8_to_timestamp_cast_eval(Some(10), false, utf8("2024-01-02 03:04:05.1234"))
                 .unwrap();
         });
         assert_panics(|| {
             let _ =
-                utf8_to_timestamp_cast_eval(Some(4), true, utf8("2024-01-02 03:04:05.1234+00:00"))
+                utf8_to_timestamp_cast_eval(Some(10), true, utf8("2024-01-02 03:04:05.1234+00:00"))
                     .unwrap();
         });
     }

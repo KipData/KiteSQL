@@ -14,6 +14,8 @@
 
 use crate::errors::DatabaseError;
 use crate::types::{CharLengthUnits, LogicalType};
+#[cfg(feature = "time")]
+use sqlparser::ast::TimezoneInfo;
 use sqlparser::ast::{BinaryLength, CharacterLength, DataType, ExactNumberInfo};
 use std::cmp;
 
@@ -36,6 +38,16 @@ fn char_length(
     }
 }
 
+#[cfg(feature = "time")]
+fn timestamp_precision(precision: u64) -> Result<u64, DatabaseError> {
+    if precision > 9 {
+        return Err(DatabaseError::UnsupportedStmt(
+            "timestamp's precision must be at most 9".to_string(),
+        ));
+    }
+    Ok(precision)
+}
+
 #[cfg(not(feature = "time"))]
 fn time_feature() -> Result<LogicalType, DatabaseError> {
     Err(DatabaseError::UnsupportedStmt(
@@ -52,7 +64,8 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         }
         DataType::CharVarying(length)
         | DataType::CharacterVarying(length)
-        | DataType::Varchar(length) => {
+        | DataType::Varchar(length)
+        | DataType::Nvarchar(length) => {
             let (len, unit) = match length {
                 Some(CharacterLength::Max) => (None, CharLengthUnits::Characters),
                 length => char_length(length, "VARCHAR")?,
@@ -66,10 +79,14 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         DataType::Blob(length) | DataType::Bytes(length) => {
             LogicalType::Varbinary(length.map(u32::try_from).transpose()?)
         }
-        DataType::Bytea => LogicalType::Varbinary(None),
-        DataType::String(_) | DataType::Text => {
-            LogicalType::Varchar(None, CharLengthUnits::Characters)
+        DataType::Bytea | DataType::TinyBlob | DataType::MediumBlob | DataType::LongBlob => {
+            LogicalType::Varbinary(None)
         }
+        DataType::String(_)
+        | DataType::Text
+        | DataType::TinyText
+        | DataType::MediumText
+        | DataType::LongText => LogicalType::Varchar(None, CharLengthUnits::Characters),
         DataType::Float(_) | DataType::Float4 | DataType::Float32 | DataType::Real => {
             LogicalType::Float
         }
@@ -82,10 +99,13 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         DataType::SmallIntUnsigned(_) | DataType::Int2Unsigned(_) | DataType::USmallInt => {
             LogicalType::USmallint
         }
-        DataType::Int(_) | DataType::Integer(_) | DataType::Int4(_) | DataType::Int32 => {
-            LogicalType::Integer
-        }
+        DataType::Int(_)
+        | DataType::Integer(_)
+        | DataType::Int4(_)
+        | DataType::Int32
+        | DataType::MediumInt(_) => LogicalType::Integer,
         DataType::IntUnsigned(_)
+        | DataType::MediumIntUnsigned(_)
         | DataType::IntegerUnsigned(_)
         | DataType::Int4Unsigned(_)
         | DataType::Unsigned
@@ -96,26 +116,26 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         | DataType::Int8Unsigned(_)
         | DataType::UBigInt
         | DataType::UInt64 => LogicalType::UBigint,
-        DataType::Boolean => LogicalType::Boolean,
+        DataType::Boolean | DataType::Bool => LogicalType::Boolean,
         #[cfg(feature = "time")]
         DataType::Date => LogicalType::Date,
+        // A DATETIME has no fractional seconds, so DATETIME(p) with p > 0 is the zoneless
+        // TIMESTAMP(p), which keeps p digits.
         #[cfg(feature = "time")]
-        DataType::Datetime(precision) => {
-            if precision.is_some() {
-                return Err(DatabaseError::UnsupportedStmt(
-                    "time's precision".to_string(),
-                ));
-            }
-            LogicalType::DateTime
+        DataType::Datetime(None | Some(0)) => LogicalType::DateTime,
+        #[cfg(feature = "time")]
+        DataType::Datetime(Some(precision)) => {
+            LogicalType::TimeStamp(Some(timestamp_precision(precision)?), false)
         }
         #[cfg(feature = "time")]
         DataType::Time(precision, info) => {
-            if !matches!(precision, Some(0..5) | None) {
+            // A TIME is packed into 32 bits, which holds at most 4 fractional digits.
+            if !matches!(precision, Some(0..=4) | None) {
                 return Err(DatabaseError::UnsupportedStmt(
-                    "time's precision must be less than 5".to_string(),
+                    "time's precision must be at most 4".to_string(),
                 ));
             }
-            if !matches!(info, sqlparser::ast::TimezoneInfo::None) {
+            if !matches!(info, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) {
                 return Err(DatabaseError::UnsupportedStmt(
                     "time's zone is not supported".to_string(),
                 ));
@@ -124,12 +144,8 @@ pub(crate) fn logical_type(data_type: DataType) -> Result<LogicalType, DatabaseE
         }
         #[cfg(feature = "time")]
         DataType::Timestamp(precision, info) => {
-            if !matches!(precision, Some(3 | 6 | 9) | None) {
-                return Err(DatabaseError::UnsupportedStmt(
-                    "timestamp's precision must be 3,6,9".to_string(),
-                ));
-            }
-            let zone = matches!(info, sqlparser::ast::TimezoneInfo::WithTimeZone);
+            let precision = precision.map(timestamp_precision).transpose()?;
+            let zone = matches!(info, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz);
             LogicalType::TimeStamp(precision, zone)
         }
         #[cfg(not(feature = "time"))]
@@ -197,6 +213,32 @@ mod tests {
             logical_type(DataType::Char(Some(CharacterLength::Max))),
             Err(DatabaseError::UnsupportedStmt(_))
         ));
+        for (sql, expected) in [
+            (DataType::Bool, LogicalType::Boolean),
+            (DataType::MediumInt(Some(8)), LogicalType::Integer),
+            (DataType::MediumIntUnsigned(None), LogicalType::UInteger),
+            (
+                DataType::TinyText,
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            ),
+            (
+                DataType::MediumText,
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            ),
+            (
+                DataType::LongText,
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            ),
+            (DataType::TinyBlob, LogicalType::Varbinary(None)),
+            (DataType::MediumBlob, LogicalType::Varbinary(None)),
+            (DataType::LongBlob, LogicalType::Varbinary(None)),
+            (
+                DataType::Nvarchar(Some(CharacterLength::Max)),
+                LogicalType::Varchar(None, CharLengthUnits::Characters),
+            ),
+        ] {
+            assert_eq!(logical_type(sql)?, expected);
+        }
         #[cfg(feature = "time")]
         {
             assert_eq!(
@@ -207,11 +249,42 @@ mod tests {
                 logical_type(DataType::Timestamp(Some(6), TimezoneInfo::WithTimeZone))?,
                 LogicalType::TimeStamp(Some(6), true)
             );
+            for (sql, expected) in [
+                (
+                    DataType::Time(Some(2), TimezoneInfo::WithoutTimeZone),
+                    LogicalType::Time(Some(2)),
+                ),
+                (DataType::Datetime(None), LogicalType::DateTime),
+                (DataType::Datetime(Some(0)), LogicalType::DateTime),
+                (
+                    DataType::Datetime(Some(6)),
+                    LogicalType::TimeStamp(Some(6), false),
+                ),
+                (
+                    DataType::Timestamp(Some(0), TimezoneInfo::None),
+                    LogicalType::TimeStamp(Some(0), false),
+                ),
+                (
+                    DataType::Timestamp(Some(2), TimezoneInfo::None),
+                    LogicalType::TimeStamp(Some(2), false),
+                ),
+                (
+                    DataType::Timestamp(Some(9), TimezoneInfo::Tz),
+                    LogicalType::TimeStamp(Some(9), true),
+                ),
+                (
+                    DataType::Timestamp(None, TimezoneInfo::WithoutTimeZone),
+                    LogicalType::TimeStamp(None, false),
+                ),
+            ] {
+                assert_eq!(logical_type(sql)?, expected);
+            }
             for sql in [
                 DataType::Time(Some(5), TimezoneInfo::None),
                 DataType::Time(None, TimezoneInfo::WithTimeZone),
-                DataType::Timestamp(Some(2), TimezoneInfo::None),
-                DataType::Datetime(Some(3)),
+                DataType::Time(None, TimezoneInfo::Tz),
+                DataType::Timestamp(Some(10), TimezoneInfo::None),
+                DataType::Datetime(Some(10)),
             ] {
                 assert!(matches!(
                     logical_type(sql),

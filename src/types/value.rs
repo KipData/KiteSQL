@@ -1112,23 +1112,12 @@ impl DataValue {
             LogicalType::TimeStamp(precision, zone) => {
                 #[cfg(feature = "time")]
                 {
-                    match precision {
-                        Some(3) => {
-                            DataValue::Time64(UNIX_DATETIME.and_utc().timestamp_millis(), 3, *zone)
-                        }
-                        Some(6) => {
-                            DataValue::Time64(UNIX_DATETIME.and_utc().timestamp_micros(), 6, *zone)
-                        }
-                        Some(9) => {
-                            if let Some(value) = UNIX_DATETIME.and_utc().timestamp_nanos_opt() {
-                                DataValue::Time64(value, 9, *zone)
-                            } else {
-                                unreachable!()
-                            }
-                        }
-                        None => DataValue::Time64(UNIX_DATETIME.and_utc().timestamp(), 0, *zone),
-                        _ => unreachable!(),
-                    }
+                    let precision = precision.unwrap_or_default();
+                    DataValue::Time64(
+                        DataValue::timestamp_precision(UNIX_DATETIME.and_utc(), precision),
+                        precision,
+                        *zone,
+                    )
                 }
                 #[cfg(not(feature = "time"))]
                 {
@@ -1943,27 +1932,33 @@ impl DataValue {
             .map(|date_time| date_time.format(TIME_STAMP_FMT_WITHOUT_ZONE))
     }
 
+    /// A timestamp is stored as a count of 10^-precision seconds since the epoch, for a
+    /// precision of 0 to 9 fractional digits. Finer digits are truncated.
     pub fn timestamp_precision(v: DateTime<Utc>, precision: u64) -> i64 {
-        match precision {
-            3 => v.timestamp_millis(),
-            6 => v.timestamp_micros(),
-            9 => v.timestamp_nanos_opt().unwrap_or(0),
-            0 => v.timestamp(),
-            _ => unreachable!(),
-        }
+        Self::checked_timestamp_precision(v, precision).unwrap_or(0)
+    }
+
+    /// Like `timestamp_precision`, but `None` when the count does not fit in an i64.
+    pub(crate) fn checked_timestamp_precision(v: DateTime<Utc>, precision: u64) -> Option<i64> {
+        let digits = Self::timestamp_digits(precision);
+        v.timestamp()
+            .checked_mul(10_i64.pow(digits))?
+            .checked_add(i64::from(v.timestamp_subsec_nanos()) / 10_i64.pow(9 - digits))
     }
 
     pub fn from_timestamp_precision(v: i64, precision: u64) -> Option<DateTime<chrono::Utc>> {
-        match precision {
-            0 => DateTime::from_timestamp(v, 0),
-            3 => DateTime::from_timestamp_millis(v),
-            6 => DateTime::from_timestamp_micros(v),
-            9 => {
-                let secs = v.div_euclid(ONE_SEC_TO_NANO as i64);
-                let nsecs = v.rem_euclid(ONE_SEC_TO_NANO as i64) as u32;
-                DateTime::from_timestamp(secs, nsecs)
-            }
-            _ => unreachable!(),
+        let digits = Self::timestamp_digits(precision);
+        let unit = 10_i64.pow(digits);
+        DateTime::from_timestamp(
+            v.div_euclid(unit),
+            v.rem_euclid(unit) as u32 * 10_u32.pow(9 - digits),
+        )
+    }
+
+    fn timestamp_digits(precision: u64) -> u32 {
+        match u32::try_from(precision) {
+            Ok(digits @ 0..=9) => digits,
+            _ => unreachable!("timestamp precision must be 0 to 9"),
         }
     }
 }
@@ -2258,7 +2253,7 @@ mod test {
     use crate::types::LogicalType;
     use bumpalo::Bump;
     #[cfg(feature = "time")]
-    use chrono::{Datelike, Timelike};
+    use chrono::{DateTime, Datelike, Timelike, Utc};
     use ordered_float::OrderedFloat;
     use rust_decimal::Decimal;
     use std::cmp::Ordering;
@@ -2627,8 +2622,12 @@ mod test {
             DataValue::init(&LogicalType::TimeStamp(Some(9), false)).logical_type(),
             LogicalType::TimeStamp(None, false)
         );
+        assert!(matches!(
+            DataValue::init(&LogicalType::TimeStamp(Some(5), false)),
+            DataValue::Time64(0, 5, false)
+        ));
         assert_panics(|| {
-            let _ = DataValue::init(&LogicalType::TimeStamp(Some(5), false));
+            let _ = DataValue::init(&LogicalType::TimeStamp(Some(10), false));
         });
 
         let logical_type_cases = vec![
@@ -3189,12 +3188,28 @@ mod test {
             DataValue::init(&LogicalType::TimeStamp(Some(9), true)),
             DataValue::Time64(_, 9, true)
         ));
+        for precision in 0..=9 {
+            // 1969-12-31 23:59:59.987654321, before the epoch
+            let before_epoch = DateTime::from_timestamp(-1, 987_654_321).unwrap();
+            let digits = DataValue::timestamp_precision(before_epoch, precision);
+            let truncated =
+                987_654_321 / 10_u32.pow(9 - precision as u32) * 10_u32.pow(9 - precision as u32);
+            assert_eq!(
+                DataValue::from_timestamp_precision(digits, precision),
+                DateTime::from_timestamp(-1, truncated)
+            );
+        }
+        assert_eq!(
+            DataValue::timestamp_precision(utc.with_nanosecond(123_456_789).unwrap(), 2) % 100,
+            12
+        );
+        assert!(DataValue::checked_timestamp_precision(DateTime::<Utc>::MAX_UTC, 9).is_none());
         assert!(DataValue::from_timestamp_precision(i64::MAX, 0).is_none());
         assert_panics(|| {
-            let _ = DataValue::timestamp_precision(utc, 5);
+            let _ = DataValue::timestamp_precision(utc, 10);
         });
         assert_panics(|| {
-            let _ = DataValue::from_timestamp_precision(0, 5);
+            let _ = DataValue::from_timestamp_precision(0, 10);
         });
     }
 
