@@ -1527,6 +1527,7 @@ mod tests {
                 )?,
             )],
             composite_unique_keys: Vec::new(),
+            checks: Vec::new(),
             if_not_exists: false,
         });
         assert!(referenced_columns(&create_table, &mut arena)?.is_empty());
@@ -1718,6 +1719,7 @@ mod tests {
                     table_name: "users".into(),
                     columns: vec![column_catalog("id"), column_catalog("name")],
                     composite_unique_keys: Vec::new(),
+                    checks: Vec::new(),
                     if_not_exists: true,
                 }),
                 "Create users -> [id, name], If Not Exists: true",
@@ -2064,6 +2066,7 @@ mod tests {
 
         let operator = Operator::CopyFromFile(CopyFromFileOperator {
             table_id: 0,
+            checks: Vec::new(),
             source: ExtSource {
                 path: PathBuf::from("/tmp/users.csv"),
                 format: FileFormat::Csv {

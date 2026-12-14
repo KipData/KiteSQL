@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::table::DmlTable;
+use crate::catalog::table::{BoundCheck, DmlTable};
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
 #[cfg(feature = "spill")]
@@ -140,6 +140,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 }
                 tuple[i] = value;
             }
+            BoundCheck::check_row(&table.checks, plan_arena, &*tuple)?;
             tuple.set_pk(Some(Tuple::primary_projection(
                 &table.primary_key_indices,
                 &*tuple,

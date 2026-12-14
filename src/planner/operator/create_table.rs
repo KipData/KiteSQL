@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{ColumnCatalog, TableName};
+use crate::catalog::{BoundCheck, ColumnCatalog, TableName};
 use crate::iter_ext::Itertools;
 use crate::types::index::IndexValType;
 use kite_sql_serde_macros::ReferenceSerialization;
@@ -33,6 +33,8 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
+    /// `CHECK` constraints, bound against `columns` in order.
+    pub checks: Vec<BoundCheck>,
     pub if_not_exists: bool,
 }
 

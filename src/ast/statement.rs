@@ -117,12 +117,22 @@ pub enum ColumnOption {
     Unique,
     Default(Expr),
     Identity,
+    /// `[CONSTRAINT name] CHECK (expr)` on a column; it may read any column of the table.
+    Check(Box<CheckConstraint>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint {
     PrimaryKey(Vec<KeyColumn>),
     Unique(Vec<KeyColumn>),
+    Check(Box<CheckConstraint>),
+}
+
+/// `[CONSTRAINT name] CHECK (expr)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckConstraint {
+    pub name: Option<Ident>,
+    pub expr: Expr,
 }
 
 /// A column of a key constraint, with the prefix length of `col(n)`.

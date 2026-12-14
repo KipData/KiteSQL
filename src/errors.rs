@@ -68,6 +68,8 @@ pub enum DatabaseError {
         span: Option<SqlErrorSpan>,
     },
     ChannelClose,
+    /// A written row makes the named `CHECK` constraint FALSE.
+    CheckViolation(String),
     ColumnsEmpty,
     ColumnIdNotFound(String),
     ColumnNotFound {
@@ -167,6 +169,7 @@ impl fmt::Display for DatabaseError {
                 write!(f, "cast fail: {from} -> {to}{}", format_sql_error_loc(span))
             }
             Self::ChannelClose => f.write_str("channel close"),
+            Self::CheckViolation(name) => write!(f, "check constraint: `{name}` is violated"),
             Self::ColumnsEmpty => f.write_str("columns empty"),
             Self::ColumnIdNotFound(value) => write!(f, "column id: `{value}` not found"),
             Self::ColumnNotFound { name, span } => {

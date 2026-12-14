@@ -14,15 +14,20 @@
 
 use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation};
 use crate::errors::DatabaseError;
-use crate::expression::ScalarExpression;
+use crate::expression::visitor_mut::ExprVisitorMut;
+use crate::expression::{BindEvaluator, ScalarExpression};
 use crate::iter_ext::Itertools;
 use crate::planner::{ExprRef, MetaArena, PlanArena};
+use crate::serdes::{ReferenceDecodeContext, ReferenceSerialization};
+use crate::storage::StorageTransaction;
 use crate::types::index::{IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::serialize::TupleValueSerializableImpl;
-use crate::types::tuple::Schema;
+use crate::types::tuple::{Input, Schema};
+use crate::types::value::DataValue;
 use crate::types::{ColumnId, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::{slice, vec};
 
 pub type TableName = String;
@@ -42,6 +47,142 @@ pub struct TableCatalog {
     primary_keys: Vec<(usize, ColumnRef)>,
     primary_key_indices: Vec<usize>,
     primary_key_type: LogicalType,
+    checks: Vec<CheckConstraint>,
+}
+
+/// A `CHECK` constraint as the catalog stores it.
+///
+/// The expression is kept encoded: its column references carry column ids, which stay valid
+/// when columns are renamed, added or dropped, while their positions do not. A statement that
+/// writes the table decodes it and resolves the columns by id; see `Binder::bind_checks`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
+pub struct CheckConstraint {
+    pub(crate) name: String,
+    /// The columns the expression reads.
+    pub(crate) column_ids: Vec<ColumnId>,
+    pub(crate) expr: Vec<u8>,
+}
+
+impl CheckConstraint {
+    /// `expr` is bound against the columns of `table` in order, as `CREATE TABLE` lists them.
+    pub(crate) fn new(
+        name: String,
+        expr: ExprRef,
+        table: &TableCatalog,
+        arena: &mut (dyn MetaArena + '_),
+    ) -> Result<Self, DatabaseError> {
+        struct ToTableColumns<'a> {
+            table: &'a TableCatalog,
+            column_ids: Vec<ColumnId>,
+        }
+
+        impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for ToTableColumns<'_> {
+            fn visit_column_ref(
+                &mut self,
+                column: &mut ColumnRef,
+                position: &mut usize,
+                arena: &mut A,
+            ) -> Result<(), DatabaseError> {
+                let table_column = self
+                    .table
+                    .column_ref(*position)
+                    .ok_or_else(|| DatabaseError::column_not_found(position.to_string()))?;
+                let column_id = arena
+                    .column(table_column)
+                    .id()
+                    .ok_or_else(|| DatabaseError::column_not_found(position.to_string()))?;
+                if !self.column_ids.contains(&column_id) {
+                    self.column_ids.push(column_id);
+                }
+                *column = table_column;
+                Ok(())
+            }
+        }
+
+        let mut expr = expr.clone_expression(arena)?;
+        let mut visitor = ToTableColumns {
+            table,
+            column_ids: Vec::new(),
+        };
+        visitor.visit(&mut expr, arena)?;
+        let mut bytes = Vec::new();
+        expr.encode(&mut bytes, true, arena)?;
+
+        Ok(CheckConstraint {
+            name,
+            column_ids: visitor.column_ids,
+            expr: bytes,
+        })
+    }
+
+    /// Decodes the expression against the current positions of the columns of `table`.
+    pub(crate) fn bind<T: StorageTransaction>(
+        &self,
+        table: &TableCatalog,
+        context: &mut ReferenceDecodeContext<'_, T>,
+        arena: &mut (dyn MetaArena + '_),
+    ) -> Result<BoundCheck, DatabaseError> {
+        struct ById<'a>(&'a TableCatalog);
+
+        impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for ById<'_> {
+            fn visit_column_ref(
+                &mut self,
+                column: &mut ColumnRef,
+                position: &mut usize,
+                arena: &mut A,
+            ) -> Result<(), DatabaseError> {
+                let catalog = arena.column(*column);
+                let (table_position, table_column) = catalog
+                    .id()
+                    .and_then(|column_id| self.0.get_column_by_id(&column_id))
+                    .ok_or_else(|| DatabaseError::column_not_found(catalog.name().to_string()))?;
+                *column = table_column;
+                *position = table_position;
+                Ok(())
+            }
+        }
+
+        let mut expr =
+            ExprRef::decode(&mut Cursor::new(self.expr.as_slice()), Some(context), arena)?;
+        ById(table).visit(&mut expr, arena)?;
+        BindEvaluator.visit(&mut expr, arena)?;
+        Ok(BoundCheck {
+            name: self.name.clone(),
+            expr,
+        })
+    }
+}
+
+/// A `CHECK` constraint bound against the row a write produces.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
+pub struct BoundCheck {
+    pub(crate) name: String,
+    pub(crate) expr: ExprRef,
+}
+
+impl BoundCheck {
+    /// Rejects `row` when a check evaluates to FALSE; TRUE and NULL (unknown) pass.
+    pub(crate) fn check_row<T: Input + ?Sized>(
+        checks: &[BoundCheck],
+        arena: &(dyn MetaArena + '_),
+        row: &T,
+    ) -> Result<(), DatabaseError> {
+        for check in checks {
+            let value = arena.expression(check.expr).eval(arena, Some(row))?;
+            let passed = match value.as_ref() {
+                DataValue::Null => true,
+                DataValue::Boolean(passed) => *passed,
+                value => !matches!(
+                    value.clone().cast(&LogicalType::Boolean)?,
+                    DataValue::Boolean(false)
+                ),
+            };
+            if !passed {
+                return Err(DatabaseError::CheckViolation(check.name.clone()));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a write needs of its table, worked out once when the statement is bound.
@@ -53,6 +194,7 @@ pub struct DmlTable {
     pub(crate) primary_key_indices: Vec<usize>,
     pub(crate) columns_len: usize,
     pub(crate) index_exprs: Vec<(IndexMetaRef, Vec<ExprRef>)>,
+    pub(crate) checks: Vec<BoundCheck>,
 }
 
 //TODO: can add some like Table description and other information as attributes
@@ -133,6 +275,21 @@ impl TableCatalog {
         &self.primary_key_indices
     }
 
+    pub(crate) fn checks(&self) -> &[CheckConstraint] {
+        &self.checks
+    }
+
+    pub(crate) fn add_check(&mut self, check: CheckConstraint) {
+        self.checks.push(check);
+    }
+
+    /// The first check whose expression reads the column.
+    pub(crate) fn check_reading(&self, column_id: ColumnId) -> Option<&CheckConstraint> {
+        self.checks
+            .iter()
+            .find(|check| check.column_ids.contains(&column_id))
+    }
+
     /// `keep_index` picks the secondary indexes the write maintains.
     pub(crate) fn dml_table(
         &self,
@@ -169,6 +326,7 @@ impl TableCatalog {
             primary_key_indices: self.primary_key_indices.clone(),
             columns_len: self.columns_len(),
             index_exprs,
+            checks: Vec::new(),
         })
     }
 
@@ -253,6 +411,7 @@ impl TableCatalog {
             primary_keys: vec![],
             primary_key_indices: Default::default(),
             primary_key_type: LogicalType::SqlNull,
+            checks: Vec::new(),
         };
         for col_catalog in columns.into_iter() {
             let _ = table_catalog.add_column(col_catalog, arena).unwrap();
@@ -283,6 +442,7 @@ impl TableCatalog {
         name: TableName,
         column_catalogs: I,
         indexes: I2,
+        checks: Vec<CheckConstraint>,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<TableCatalog, DatabaseError>
     where
@@ -317,6 +477,7 @@ impl TableCatalog {
             primary_keys,
             primary_key_indices,
             primary_key_type,
+            checks,
         })
     }
 
@@ -339,6 +500,7 @@ impl TableCatalog {
             self.name.clone(),
             column_catalogs.into_iter(),
             index_metas.into_iter(),
+            self.checks.clone(),
             source_arena.table_arena_cell().borrow_mut(),
         )
     }

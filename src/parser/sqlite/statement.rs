@@ -19,7 +19,8 @@ use crate::errors::DatabaseError;
 use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
 use sqlite3_parser::ast::{
     AlterTableBody, Cmd, ColumnConstraint, ColumnDefinition, CreateTableBody, Expr, InsertBody,
-    QualifiedName, ResolveType, SortOrder, SortedColumn, Stmt, TableConstraint, TransactionType,
+    Name, QualifiedName, ResolveType, SortOrder, SortedColumn, Stmt, TableConstraint,
+    TransactionType,
 };
 
 impl Lower<'_> {
@@ -171,7 +172,9 @@ impl Lower<'_> {
                     constraints: constraints
                         .unwrap_or_default()
                         .iter()
-                        .map(|constraint| self.table_constraint(&constraint.constraint))
+                        .map(|constraint| {
+                            self.table_constraint(constraint.name.as_ref(), &constraint.constraint)
+                        })
                         .collect::<Result<_, _>>()?,
                     if_not_exists: *if_not_exists,
                 }))
@@ -316,8 +319,8 @@ impl Lower<'_> {
             data_type: &data_type,
         };
         let mut options = Vec::with_capacity(column.constraints.len());
-        for constraint in column.constraints.iter() {
-            let constraint = &constraint.constraint;
+        for named in column.constraints.iter() {
+            let constraint = &named.constraint;
             // `AUTOINCREMENT` is part of the primary key constraint, so it is not passed to the
             // mapper: skipping it would drop the primary key too.
             if let ColumnConstraint::PrimaryKey {
@@ -362,6 +365,12 @@ impl Lower<'_> {
                     ColumnConstraint::Default(value) => {
                         ast::ColumnOption::Default(self.expr(value)?)
                     }
+                    ColumnConstraint::Check(expr) => {
+                        ast::ColumnOption::Check(Box::new(ast::CheckConstraint {
+                            name: named.name.as_ref().map(name),
+                            expr: self.expr(expr)?,
+                        }))
+                    }
                     option => {
                         return Err(unsupported(format!(
                             "`Column` does not currently support this option: {option:?}"
@@ -381,6 +390,7 @@ impl Lower<'_> {
 
     fn table_constraint(
         &self,
+        constraint_name: Option<&Name<'_>>,
         constraint: &TableConstraint<'_>,
     ) -> Result<ast::TableConstraint, DatabaseError> {
         Ok(match constraint {
@@ -393,6 +403,12 @@ impl Lower<'_> {
                 columns,
                 conflict_clause: None,
             } => ast::TableConstraint::Unique(self.key_columns(columns)?),
+            TableConstraint::Check(expr, None) => {
+                ast::TableConstraint::Check(Box::new(ast::CheckConstraint {
+                    name: constraint_name.map(name),
+                    expr: self.expr(expr)?,
+                }))
+            }
             constraint => {
                 return Err(unsupported(format!(
                     "`CreateTable` does not currently support this constraint: {constraint:?}"

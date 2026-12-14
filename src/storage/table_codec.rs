@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use crate::catalog::view::View;
-use crate::catalog::{ColumnCatalog, ColumnRelation, TableId, TableMeta, TableName};
+use crate::catalog::{
+    CheckConstraint, ColumnCatalog, ColumnRelation, TableId, TableMeta, TableName,
+};
 use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::optimizer::core::cm_sketch::{CountMinSketchMeta, CountMinSketchPage};
@@ -94,6 +96,7 @@ impl CodecSlot {
 enum CodecType {
     Column,
     IndexMeta,
+    Check,
     Index,
     Statistics,
     IdentityCounter,
@@ -101,6 +104,9 @@ enum CodecType {
     Tuple,
 }
 
+/// Tables created before `CHECK` constraints have no keys with this tag, so they load as
+/// tables without checks.
+const CHECK_TAG: u8 = b'2';
 const INDEX_STATISTICS_TAG: u8 = b'i';
 const COLUMN_STATISTICS_TAG: u8 = b'c';
 
@@ -249,6 +255,10 @@ impl TableCodec {
             CodecType::IndexMeta => {
                 out.extend_from_slice(&prefix);
                 out.push(b'1');
+            }
+            CodecType::Check => {
+                out.extend_from_slice(&prefix);
+                out.push(CHECK_TAG);
             }
             CodecType::Statistics => {
                 out.extend_from_slice(&prefix);
@@ -537,7 +547,7 @@ impl TableCodec {
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
     }
 
-    /// Range bounds spanning a table's `Column` and `IndexMeta` metadata.
+    /// Range bounds spanning a table's `Column`, `IndexMeta` and `Check` metadata.
     pub async fn with_table_bound<R>(
         &mut self,
         table_id: TableId,
@@ -549,10 +559,63 @@ impl TableCodec {
         Self::write_key_prefix(lower, CodecType::Column, prefix);
         lower.push(BOUND_MIN_TAG);
 
-        Self::write_key_prefix(upper, CodecType::IndexMeta, prefix);
+        Self::write_key_prefix(upper, CodecType::Check, prefix);
         upper.push(BOUND_MAX_TAG);
 
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
+    }
+
+    /// Key: `{TableId}{CHECK_TAG}{BOUND_MIN_TAG}{Ordinal}`.
+    pub fn with_check<R>(
+        &mut self,
+        table_id: TableId,
+        ordinal: u32,
+        check: Option<&CheckConstraint>,
+        arena: &(impl MetaArena + ?Sized),
+        f: impl FnOnce(&[u8], &[u8]) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        self.with_table_buffers(table_id, |lower, prefix, value| {
+            Self::write_key_prefix(lower, CodecType::Check, prefix);
+            lower.push(BOUND_MIN_TAG);
+            lower.extend_from_slice(&ordinal.to_be_bytes());
+
+            if let Some(check) = check {
+                check.encode(value, true, arena)?;
+            }
+
+            f(lower.as_slice(), value.as_slice())
+        })
+    }
+
+    /// Range bounds covering all `CHECK` constraints of a table.
+    pub async fn with_checks_bound<R>(
+        &mut self,
+        table_id: TableId,
+        f: impl AsyncFnOnce(&[u8], &[u8], &mut BytesPool) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        let prefix = table_id.to_be_bytes();
+        let [lower, upper] = &mut self.buffers;
+        Self::write_key_prefix(lower, CodecType::Check, prefix);
+        lower.push(BOUND_MIN_TAG);
+
+        Self::write_key_prefix(upper, CodecType::Check, prefix);
+        upper.push(BOUND_MAX_TAG);
+
+        f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
+    }
+
+    /// Whether a key in the range of [`with_table_bound`](Self::with_table_bound) is a check.
+    pub(crate) fn is_check_key(key: &[u8]) -> bool {
+        key.get(TABLE_ID_LEN) == Some(&CHECK_TAG)
+    }
+
+    pub fn decode_check<T: StorageTransaction>(
+        bytes: &[u8],
+        arena: &mut (impl MetaArena + ?Sized),
+    ) -> Result<CheckConstraint, DatabaseError> {
+        CheckConstraint::decode::<T, _, _>(&mut Cursor::new(bytes), None, arena)
     }
 
     pub async fn with_identity_counter<R>(

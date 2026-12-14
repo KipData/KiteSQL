@@ -17,12 +17,12 @@ use crate::ast;
 use crate::errors::DatabaseError;
 use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, ColumnDef,
-    ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex, CreateTable,
-    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs,
-    Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart,
-    ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict, Statement,
-    TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
+    AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, CheckConstraint,
+    ColumnDef, ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex,
+    CreateTable, DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GeneratedAs, Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption,
+    ObjectNamePart, ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict,
+    Statement, TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
 };
 
 use sqlparser::keywords::Keyword;
@@ -296,6 +296,9 @@ impl Lower<'_> {
                     self.key_columns(unique.columns)
                         .map(ast::TableConstraint::Unique)
                 }
+                TableConstraint::Check(check) => self
+                    .check_constraint(check, None)
+                    .map(|check| ast::TableConstraint::Check(Box::new(check))),
                 constraint => Err(unsupported(format!(
                     "`CreateTable` does not currently support this constraint: {constraint:?}"
                 ))),
@@ -350,6 +353,9 @@ impl Lower<'_> {
                             ast::ColumnOption::Unique
                         }
                         ColumnOption::Default(expr) => ast::ColumnOption::Default(self.expr(expr)?),
+                        ColumnOption::Check(check) => ast::ColumnOption::Check(Box::new(
+                            self.check_constraint(check, option.name)?,
+                        )),
                         ColumnOption::DialectSpecific(tokens)
                             if matches!(
                                 tokens.as_slice(),
@@ -381,6 +387,21 @@ impl Lower<'_> {
             data_type,
             options,
             span: column_span,
+        })
+    }
+
+    /// A column constraint's name may come before the option, as `CONSTRAINT name CHECK (..)`.
+    fn check_constraint(
+        &self,
+        check: CheckConstraint,
+        option_name: Option<Ident>,
+    ) -> Result<ast::CheckConstraint, DatabaseError> {
+        if check.enforced == Some(false) {
+            return Err(unsupported("CHECK constraints that are NOT ENFORCED"));
+        }
+        Ok(ast::CheckConstraint {
+            name: check.name.or(option_name).map(|name| self.ident(name)),
+            expr: self.expr(*check.expr)?,
         })
     }
 
@@ -830,6 +851,49 @@ mod tests {
             operation => format!("{operation:?}"),
         }));
         operations
+    }
+
+    fn check_names(statements: Vec<ast::Statement>) -> Vec<Option<String>> {
+        let [ast::Statement::CreateTable(create)] = statements.as_slice() else {
+            panic!("expected a single CREATE TABLE, got {statements:?}");
+        };
+        let columns = create.columns.iter().flat_map(|column| &column.options);
+        let tables = create.constraints.iter();
+        columns
+            .filter_map(|option| match option {
+                ast::ColumnOption::Check(check) => Some(&**check),
+                _ => None,
+            })
+            .chain(tables.filter_map(|constraint| match constraint {
+                ast::TableConstraint::Check(check) => Some(&**check),
+                _ => None,
+            }))
+            .map(|check| check.name.as_ref().map(|name| name.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn create_table_lowers_check_constraints() -> Result<(), DatabaseError> {
+        let sql = "create table t (a int check (a > 0), b int constraint b_pos check (b > 0), \
+                   check (a < b), constraint a_small check (a < 10))";
+        let expected = vec![
+            None,
+            Some("b_pos".to_string()),
+            None,
+            Some("a_small".to_string()),
+        ];
+        assert_eq!(check_names(parse_sql(sql)?), expected);
+        #[cfg(feature = "sqlite-parser")]
+        assert_eq!(
+            check_names(crate::parser::sqlite::parse_sql(sql)?),
+            expected
+        );
+
+        assert_unsupported(
+            parse_sql("create table t (a int, check (a > 0) not enforced)").unwrap_err(),
+            "NOT ENFORCED",
+        );
+        Ok(())
     }
 
     #[test]

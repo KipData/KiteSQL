@@ -53,6 +53,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
             table_name,
             columns,
             composite_unique_keys,
+            checks,
             if_not_exists,
         } = self.op;
 
@@ -67,7 +68,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
                 *if_not_exists,
             )
             .await?;
-        if let Some(table) = table {
+        if let Some(mut table) = table {
+            transaction.create_checks(table_codec, plan_arena, &mut table, checks)?;
             arena.push_ddl_apply(DDLApply::upsert_table(table, false));
         }
 

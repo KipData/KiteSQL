@@ -796,6 +796,7 @@ pub(crate) mod tests {
                 table_name: "t1".into(),
                 columns: vec![column],
                 composite_unique_keys: Vec::new(),
+                checks: Vec::new(),
                 if_not_exists: false,
             }),
             Operator::CreateIndex(CreateIndexOperator {
@@ -857,6 +858,7 @@ pub(crate) mod tests {
             };
             with_copy_operators.push(Operator::CopyFromFile(CopyFromFileOperator {
                 table_id: 0,
+                checks: Vec::new(),
                 source: source.clone(),
                 schema_ref: vec![column_ref],
                 identity_zero_generates: false,

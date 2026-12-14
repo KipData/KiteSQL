@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::table::DmlTable;
+use crate::catalog::table::{BoundCheck, DmlTable};
 use crate::errors::DatabaseError;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
@@ -99,6 +99,18 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                     return Err(DatabaseError::not_null_column(column.name().to_string()));
                 }
                 values.push(value.into_owned());
+            }
+            if !table.checks.is_empty() {
+                // Check the new row before any index entry of the old one is removed.
+                let swap = |tuple: &mut TupleImpl, values: &mut [_]| {
+                    for ((position, _), value) in value_exprs.iter().zip(values.iter_mut()) {
+                        mem::swap(&mut tuple[*position], value);
+                    }
+                };
+                swap(&mut tuple, &mut values);
+                let checked = BoundCheck::check_row(&table.checks, plan_arena, &tuple);
+                swap(&mut tuple, &mut values);
+                checked?;
             }
             // A joined update reads joined columns after the target row; only the row is written.
             if tuple.len() > table.columns.len() {

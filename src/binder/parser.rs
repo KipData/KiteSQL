@@ -17,7 +17,7 @@ use super::select::{
     BindPlanFrom, BindPlanProjected, BindPlanSelectList, BindPlanStart, JoinConstraintInput,
     TableAliasInput,
 };
-use super::{is_valid_identifier, Binder, CteBinding, QueryBindStep, SetOperatorKind};
+use super::{is_valid_identifier, Binder, CteBinding, QueryBindStep, SetOperatorKind, Source};
 #[cfg(feature = "copy")]
 use crate::ast::CopySource;
 use crate::ast::{
@@ -30,7 +30,7 @@ use crate::ast::{
 };
 #[cfg(feature = "copy")]
 use crate::binder::copy::{ExtSource, FileFormat};
-use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableName};
+use crate::catalog::{BoundCheck, ColumnCatalog, ColumnDesc, ColumnRef, TableName};
 use crate::db::{
     BindSource, ConsumeMut, Database, DatabaseIter, Executor, OwnedPtr, State, Transaction,
     TransactionIter,
@@ -39,6 +39,7 @@ use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression;
 use crate::expression::agg::AggKind;
+use crate::expression::visitor::ExprVisitor;
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::expression::window::WindowFunctionKind;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
@@ -381,6 +382,35 @@ where
 {
     binder: &'s mut Binder<'a, 'b, T, A, D>,
     arena: &'s mut PlanArena<'arena>,
+}
+
+/// Rejects what a `CHECK` expression cannot use: it reads only the row being written.
+struct CheckExprValidator<'a> {
+    name: &'a str,
+}
+
+impl<A: MetaArena + ?Sized> ExprVisitor<A> for CheckExprValidator<'_> {
+    fn visit_expression(
+        &mut self,
+        expr: &ScalarExpression,
+        _arena: &A,
+    ) -> Result<bool, DatabaseError> {
+        let unsupported = match expr {
+            ScalarExpression::Constant(value) if value.has_parameter() => "parameters",
+            ScalarExpression::AggCall { .. } => "aggregate functions",
+            ScalarExpression::WindowCall(_) => "window functions",
+            ScalarExpression::TableFunction(_) => "table functions",
+            ScalarExpression::OuterParam { .. }
+            | ScalarExpression::OuterValue { .. }
+            | ScalarExpression::InitValue { .. } => "subqueries",
+            ScalarExpression::Empty => "DEFAULT",
+            _ => return Ok(true),
+        };
+        Err(DatabaseError::UnsupportedStmt(format!(
+            "check constraint `{}` cannot contain {unsupported}",
+            self.name
+        )))
+    }
 }
 
 struct BindStatementComplete {
@@ -817,15 +847,98 @@ where
                         });
                     }
                 },
+                TableConstraint::Check(_) => (),
             }
         }
+        let checks = self.bind_create_checks(&table_name, &columns, create)?;
 
         self.binder.bind_create_table(
             table_name,
             columns,
             composite_unique_keys,
+            checks,
             create.if_not_exists,
         )
+    }
+
+    /// Binds the column and table `CHECK` constraints, in that order, against the new columns.
+    /// Unnamed constraints are named `{table}_chk_{n}`.
+    fn bind_create_checks(
+        &mut self,
+        table_name: &str,
+        columns: &[ColumnCatalog],
+        create: &CreateTable,
+    ) -> Result<Vec<BoundCheck>, DatabaseError> {
+        let column_checks = create
+            .columns
+            .iter()
+            .flat_map(|column| column.options.iter())
+            .filter_map(|option| match option {
+                ColumnOption::Check(check) => Some(&**check),
+                _ => None,
+            });
+        let table_checks = create
+            .constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                TableConstraint::Check(check) => Some(&**check),
+                _ => None,
+            });
+        let constraints = column_checks.chain(table_checks).collect_vec();
+        if constraints.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let source_id = self.arena.alloc_source();
+        let schema = columns
+            .iter()
+            .enumerate()
+            .map(|(position, column)| {
+                let mut column = column.clone();
+                column.set_source(source_id, position as ColumnId, false);
+                self.arena.alloc_column(column)
+            })
+            .collect();
+        self.binder.context.add_bound_source(
+            Cow::Owned(table_name.to_string()),
+            None,
+            None,
+            Source::Schema(schema),
+            self.arena,
+        );
+        self.binder.context.step(QueryBindStep::Where);
+
+        let mut checks: Vec<BoundCheck> = Vec::with_capacity(constraints.len());
+        let mut unnamed = 0;
+        for constraint in constraints {
+            let name = match &constraint.name {
+                Some(name) => lower_ident(name).into_owned(),
+                None => {
+                    unnamed += 1;
+                    format!("{table_name}_chk_{unnamed}")
+                }
+            };
+            if checks.iter().any(|check| check.name == name) {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "check constraint `{name}` is specified more than once"
+                )));
+            }
+            let expr = self.binder.bind_expr(&constraint.expr, self.arena)?;
+            let mut expr = self.arena.alloc_expression(expr);
+            // Reports operands that cannot be compared or cast now rather than on the first write.
+            expression::BindEvaluator.visit(&mut expr, self.arena)?;
+            if !self.binder.context.sub_queries.is_empty()
+                || !self.binder.context.scalar_queries.is_empty()
+                || !self.binder.context.agg_calls.is_empty()
+            {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "check constraint `{name}` cannot contain subqueries or aggregate functions"
+                )));
+            }
+            CheckExprValidator { name: &name }.visit(expr, self.arena)?;
+            checks.push(BoundCheck { name, expr });
+        }
+        Ok(checks)
     }
 
     fn bind_column(
@@ -848,6 +961,13 @@ where
                     is_primary = true;
                 }
                 ColumnOption::Unique => column_desc.set_unique(),
+                // Bound with the table's other checks by `bind_create_checks`.
+                ColumnOption::Check(_) if column_index.is_some() => (),
+                ColumnOption::Check(_) => {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "CHECK constraints in ALTER TABLE ADD COLUMN".to_string(),
+                    ))
+                }
                 ColumnOption::Default(expr) => {
                     let mut expr = self
                         .binder
