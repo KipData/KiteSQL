@@ -536,8 +536,9 @@ const DUMMY_COLUMN_NAMES: [&str; DUMMY_COLUMN_COUNT] = [
     "TRUNCATE TABLE SUCCESS",
     "COPY FROM SOURCE",
     "COPY TO TARGET",
+    "RENAME TABLE SUCCESS",
 ];
-const DUMMY_COLUMN_COUNT: usize = 25;
+const DUMMY_COLUMN_COUNT: usize = 26;
 const DUMMY_COLUMN_BASE: usize = usize::MAX - DUMMY_COLUMN_COUNT + 1;
 
 impl TableArenaCell {

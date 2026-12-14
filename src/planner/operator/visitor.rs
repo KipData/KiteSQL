@@ -312,6 +312,10 @@ pub trait OperatorVisitor<'a>: Sized {
         Ok(())
     }
 
+    fn visit_rename_table(&mut self, _op: &'a RenameTableOperator) -> Result<(), DatabaseError> {
+        Ok(())
+    }
+
     fn visit_truncate(&mut self, _op: &'a TruncateOperator) -> Result<(), DatabaseError> {
         Ok(())
     }
@@ -594,6 +598,7 @@ pub fn walk_operator<'a, V: OperatorVisitor<'a>>(
         Operator::DropTable(op) => visitor.visit_drop_table(op),
         Operator::DropView(op) => visitor.visit_drop_view(op),
         Operator::DropIndex(op) => visitor.visit_drop_index(op),
+        Operator::RenameTable(op) => visitor.visit_rename_table(op),
         Operator::Truncate(op) => visitor.visit_truncate(op),
         #[cfg(feature = "copy")]
         Operator::CopyFromFile(op) => visitor.visit_copy_from_file(op),
@@ -820,6 +825,10 @@ pub(crate) mod tests {
                 table_name: "t1".into(),
                 index_name: "idx".to_string(),
                 if_exists: false,
+            }),
+            Operator::RenameTable(RenameTableOperator {
+                old_name: "t1".into(),
+                new_name: "t2".into(),
             }),
             Operator::Truncate(TruncateOperator { table_id: 0 }),
         ];

@@ -138,7 +138,8 @@ impl ImplementationRuleRootTag {
             | Operator::CreateIndex(_)
             | Operator::CreateView(_)
             | Operator::DropView(_)
-            | Operator::DropIndex(_) => None,
+            | Operator::DropIndex(_)
+            | Operator::RenameTable(_) => None,
             Operator::RecursiveCte(_) | Operator::RecursiveScan(_) => None,
         }
     }

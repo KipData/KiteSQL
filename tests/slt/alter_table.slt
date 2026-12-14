@@ -95,9 +95,6 @@ statement error
 alter table t3 alter column v type bigint using v + 1
 
 statement error
-alter table t3 rename to t3_new
-
-statement error
 alter table t3 drop column id, v
 
 statement ok

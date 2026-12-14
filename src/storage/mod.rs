@@ -883,6 +883,41 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(true)
     }
 
+    /// Moves the table to `new_name`; rows, columns and indexes are keyed by id and stay put.
+    async fn rename_table(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        old_name: &str,
+        new_name: TableName,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<TableCatalog, DatabaseError> {
+        let meta = self
+            .root_table(table_codec, old_name, plan_arena)
+            .await?
+            .filter(|meta| !meta.is_view)
+            .ok_or(DatabaseError::TableNotFound)?;
+        if old_name != new_name.as_str() {
+            match self.root_table(table_codec, &new_name, plan_arena).await? {
+                Some(meta) if meta.is_view => return Err(DatabaseError::ViewExists),
+                Some(_) => return Err(DatabaseError::TableExists),
+                None => (),
+            }
+            table_codec
+                .with_root_table(old_name, None, plan_arena, async |key, _| self.remove(key))
+                .await?;
+            let meta = TableMeta::new(new_name.clone(), meta.id, false);
+            table_codec
+                .with_root_table(&new_name, Some(&meta), plan_arena, async |key, value| {
+                    self.set(key, value)
+                })
+                .await?;
+        }
+        self.load_table(table_codec, plan_arena, &new_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)
+    }
+
     async fn identity_counter(
         &self,
         table_codec: &mut TableCodec,

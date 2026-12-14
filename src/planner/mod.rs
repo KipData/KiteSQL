@@ -425,6 +425,7 @@ impl LogicalPlan {
             Operator::DropTable(_) => Self::dummy_schema(arena, ["DROP TABLE SUCCESS"]),
             Operator::DropView(_) => Self::dummy_schema(arena, ["DROP VIEW SUCCESS"]),
             Operator::DropIndex(_) => Self::dummy_schema(arena, ["DROP INDEX SUCCESS"]),
+            Operator::RenameTable(_) => Self::dummy_schema(arena, ["RENAME TABLE SUCCESS"]),
             Operator::Truncate(_) => Self::dummy_schema(arena, ["TRUNCATE TABLE SUCCESS"]),
             #[cfg(feature = "copy")]
             Operator::CopyFromFile(_) => Self::dummy_schema(arena, ["COPY FROM SOURCE"]),

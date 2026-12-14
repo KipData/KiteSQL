@@ -27,6 +27,11 @@ pub(crate) enum DDLApply {
     DropTable {
         name: TableName,
     },
+    /// The table keeps its id, so its statistics stay valid.
+    RenameTable {
+        old_name: TableName,
+        table: TableCatalog,
+    },
     UpsertView {
         id: TableId,
         view: View,

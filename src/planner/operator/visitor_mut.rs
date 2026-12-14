@@ -326,6 +326,13 @@ pub trait OperatorVisitorMut<'a>: Sized {
         Ok(())
     }
 
+    fn visit_rename_table(
+        &mut self,
+        _op: &'a mut RenameTableOperator,
+    ) -> Result<(), DatabaseError> {
+        Ok(())
+    }
+
     fn visit_truncate(&mut self, _op: &'a mut TruncateOperator) -> Result<(), DatabaseError> {
         Ok(())
     }
@@ -621,6 +628,7 @@ pub fn walk_mut_operator<'a, V: OperatorVisitorMut<'a>>(
         Operator::DropTable(op) => visitor.visit_drop_table(op),
         Operator::DropView(op) => visitor.visit_drop_view(op),
         Operator::DropIndex(op) => visitor.visit_drop_index(op),
+        Operator::RenameTable(op) => visitor.visit_rename_table(op),
         Operator::Truncate(op) => visitor.visit_truncate(op),
         #[cfg(feature = "copy")]
         Operator::CopyFromFile(op) => visitor.visit_copy_from_file(op),

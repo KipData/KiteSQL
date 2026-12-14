@@ -37,6 +37,7 @@ use crate::execution::ddl::drop_column::DropColumn;
 use crate::execution::ddl::drop_index::DropIndex;
 use crate::execution::ddl::drop_table::DropTable;
 use crate::execution::ddl::drop_view::DropView;
+use crate::execution::ddl::rename_table::RenameTable;
 use crate::execution::ddl::truncate::Truncate;
 use crate::execution::dml::analyze::Analyze;
 #[cfg(feature = "copy")]
@@ -241,6 +242,7 @@ pub(crate) enum ExecNode<'a> {
     DropIndex(Box<DropIndex<'a>>),
     DropTable(Box<DropTable<'a>>),
     DropView(Box<DropView<'a>>),
+    RenameTable(Box<RenameTable<'a>>),
     Dummy(Box<Dummy>),
     Explain(Box<Explain<'a>>),
     #[cfg(feature = "spill")]
@@ -388,6 +390,9 @@ impl<'a> ExecNode<'a> {
             }
             ExecNode::DropTable(exec) => {
                 <DropTable as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
+            }
+            ExecNode::RenameTable(exec) => {
+                <RenameTable as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
             }
             ExecNode::DropView(exec) => {
                 <DropView as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
@@ -540,6 +545,9 @@ impl<'a> ExecNode<'a> {
             }
             ExecNode::DropTable(exec) => {
                 <DropTable as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
+            }
+            ExecNode::RenameTable(exec) => {
+                <RenameTable as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
             }
             ExecNode::DropView(exec) => {
                 <DropView as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
@@ -1339,6 +1347,7 @@ pub(crate) fn build_write<'a, B: ExecBuilder>(
         Operator::DropTable(op) => write!(DropTable<'a>, op),
         Operator::DropView(op) => write!(DropView<'a>, op),
         Operator::DropIndex(op) => write!(DropIndex<'a>, op),
+        Operator::RenameTable(op) => write!(RenameTable<'a>, op),
         Operator::Truncate(op) => write!(Truncate<'a>, op),
         #[cfg(feature = "copy")]
         Operator::CopyFromFile(op) => write!(CopyFromFile<'a>, op),
