@@ -54,3 +54,27 @@ SELECT * FROM t2
 
 statement ok
 DROP TABLE t2
+
+statement ok
+CREATE TABLE t_zone (id INT PRIMARY KEY, a TIME(4) WITHOUT TIME ZONE)
+
+statement ok
+INSERT INTO t_zone VALUES (1, '15:12:55.12345')
+
+query T
+SELECT * FROM t_zone
+----
+1 15:12:55.123400
+
+statement ok
+DROP TABLE t_zone
+
+# Precisions and zones that cannot be stored are rejected rather than changed.
+statement error
+CREATE TABLE t_bad (id INT PRIMARY KEY, a TIME(5))
+
+statement error
+CREATE TABLE t_bad (id INT PRIMARY KEY, a TIME(6))
+
+statement error
+CREATE TABLE t_bad (id INT PRIMARY KEY, a TIME WITH TIME ZONE)
