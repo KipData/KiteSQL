@@ -121,33 +121,6 @@ fn statement_is_read_only(statement: &Statement) -> Result<bool, DatabaseError> 
     })
 }
 
-/// One single-action statement per action of a multi-action ALTER TABLE. Each names the
-/// table as renamed by the actions before it, so they can be bound one after another.
-fn alter_table_actions(statement: &Statement) -> Option<Vec<Statement>> {
-    let Statement::AlterTable(alter) = statement else {
-        return None;
-    };
-    if alter.operations.len() < 2 {
-        return None;
-    }
-    let mut name = alter.name.clone();
-    let actions = alter
-        .operations
-        .iter()
-        .map(|operation| {
-            let action = Statement::AlterTable(Box::new(AlterTable {
-                name: name.clone(),
-                operations: vec![operation.clone()],
-            }));
-            if let AlterTableOperation::RenameTable { new_name } = operation {
-                name = new_name.clone();
-            }
-            action
-        })
-        .collect();
-    Some(actions)
-}
-
 fn statement_mutates_catalog_or_statistics(statement: &Statement) -> Result<bool, DatabaseError> {
     Ok(matches!(
         command_type(statement)?,
@@ -213,21 +186,11 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             .pop()
             .ok_or_else(|| DatabaseError::EmptyStatement.with_sql_context(sql))?;
         for statement in statements {
-            match alter_table_actions(&statement) {
-                Some(actions) => self.execute_mut_atomic(sql, actions, ()).await?,
-                None => {
-                    self.execute_mut(sql, &[], |binder, arena| binder.bind(&statement, arena))
-                        .await?
-                }
-            }
+            self.execute_mut(sql, &[], |binder, arena| binder.bind(&statement, arena))
+                .await?;
         }
-        match alter_table_actions(&last) {
-            Some(actions) => self.execute_mut_atomic(sql, actions, consume).await,
-            None => {
-                self.execute_mut_with(sql, &[], |binder, arena| binder.bind(&last, arena), consume)
-                    .await
-            }
-        }
+        self.execute_mut_with(sql, &[], |binder, arena| binder.bind(&last, arena), consume)
+            .await
     }
 
     /// Runs one or more SQL statements and returns an iterator for the final result set.
@@ -472,13 +435,7 @@ where
     }
 
     fn alter_table(self, alter: &AlterTable) -> Result<LogicalPlan, DatabaseError> {
-        // `Database::ddl` runs each action of a multi-action ALTER TABLE as its own statement.
-        let [operation] = alter.operations.as_slice() else {
-            return Err(DatabaseError::UnsupportedStmt(
-                "an ALTER TABLE with several actions only runs through `Database::ddl`".to_string(),
-            ));
-        };
-        self.alter_table_operation(&alter.name, operation)
+        self.alter_table_operation(&alter.name, &alter.operation)
     }
 
     fn alter_table_operation(
@@ -3009,12 +2966,17 @@ mod tests {
     async fn test_alter_table_parser_errors() -> Result<(), DatabaseError> {
         let tables = build_t1_table().await?;
 
-        // Several actions are split into statements by `Database::ddl`, not bound together.
         assert_unsupported(
             tables
                 .plan("alter table t1 add column c5 int null, add column c6 int null")
                 .unwrap_err(),
-            "only runs through `Database::ddl`",
+            "only a single ALTER TABLE operation",
+        );
+        assert_unsupported(
+            tables
+                .plan("alter table t1 drop column c1, drop column c2")
+                .unwrap_err(),
+            "only a single ALTER TABLE operation",
         );
 
         assert!(matches!(

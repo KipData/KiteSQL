@@ -16,7 +16,6 @@ mod program;
 mod session;
 pub use crate::ast::Statement;
 use crate::binder::{Binder, BinderContext};
-use crate::catalog::{TableId, TableName};
 use crate::dialect::{DynDialect, GenericSqlDialect, SqlDialect};
 use crate::errors::DatabaseError;
 pub use crate::execution::Executor;
@@ -1043,54 +1042,6 @@ impl<S: Storage> Database<S, DynDialect> {
     }
 }
 
-/// Tables whose changes [`Database::execute_mut_atomic`] published before committing.
-#[derive(Default)]
-struct TouchedTables {
-    /// Every name a change was published under.
-    published: Vec<TableName>,
-    /// Each changed table's id and committed name.
-    committed: Vec<(TableId, TableName)>,
-}
-
-impl TouchedTables {
-    fn note<S: Storage, D: SqlDialect>(&mut self, state: &State<S, D>, apply: &DDLApply) {
-        let (table, old_name) = match apply {
-            DDLApply::UpsertTable { table, .. } => (table, None),
-            DDLApply::RenameTable { old_name, table } => (table, Some(old_name)),
-            _ => return,
-        };
-        let id = table.id();
-        if !self.committed.iter().any(|(committed, _)| *committed == id) {
-            if let Some(committed) = state.table_arena.borrow().tables.get(&id) {
-                self.committed.push((id, committed.name().clone()));
-            }
-        }
-        self.published.push(table.name().clone());
-        self.published.extend(old_name.cloned());
-    }
-}
-
-impl<S: Storage, D: SqlDialect> State<S, D> {
-    fn apply_ddl(
-        &mut self,
-        plan_arena: &mut PlanArena,
-        apply: Vec<DDLApply>,
-        mut touched: Option<&mut TouchedTables>,
-    ) -> Result<(), DatabaseError> {
-        let mut catalog_changed = false;
-        for apply in apply {
-            if let Some(touched) = touched.as_mut() {
-                touched.note(self, &apply);
-            }
-            catalog_changed |= apply.apply_to(self, plan_arena)?;
-        }
-        if catalog_changed {
-            self.recycle_table_arena()?;
-        }
-        Ok(())
-    }
-}
-
 impl DDLApply {
     fn apply_to<S: Storage, D: SqlDialect>(
         self,
@@ -1192,88 +1143,11 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
         ) -> Result<LogicalPlan, DatabaseError>,
         C: ConsumeMut<S>,
     {
-        self.execute_mut_after(context, &[], params, build, consume, None)
-            .await
-    }
-
-    /// Runs `statements` in one transaction, publishing each one's catalog changes before the
-    /// next is bound. If any fails, the transaction rolls back and the tables they changed are
-    /// reloaded from storage, so none of them take effect.
-    pub(crate) async fn execute_mut_atomic<C>(
-        &mut self,
-        context: &str,
-        statements: Vec<Statement>,
-        consume: C,
-    ) -> Result<C::Output, DatabaseError>
-    where
-        C: ConsumeMut<S>,
-    {
-        let (last, earlier) = statements
-            .split_last()
-            .ok_or_else(|| DatabaseError::EmptyStatement.with_sql_context(context))?;
-        let mut touched = TouchedTables::default();
-        let result = self
-            .execute_mut_after(
-                context,
-                earlier,
-                &[],
-                |binder, arena| binder.bind(last, arena),
-                consume,
-                Some(&mut touched),
-            )
-            .await;
-        if result.is_err() {
-            self.restore_tables(touched)
-                .await
-                .map_err(|err| err.with_sql_context(context))?;
-        }
-        result
-    }
-
-    /// Runs `earlier` and then the statement `build` binds in one transaction. Catalog changes
-    /// of `earlier` are published before the next statement is bound, noted in `touched`.
-    async fn execute_mut_after<A, F, C>(
-        &mut self,
-        context: &str,
-        earlier: &[Statement],
-        params: A,
-        build: F,
-        consume: C,
-        mut touched: Option<&mut TouchedTables>,
-    ) -> Result<C::Output, DatabaseError>
-    where
-        A: AsRef<[(usize, LogicalType)]>,
-        F: for<'a, 'txn, 'bind> FnOnce(
-            &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
-            &mut PlanArena<'a>,
-        ) -> Result<LogicalPlan, DatabaseError>,
-        C: ConsumeMut<S>,
-    {
         let transaction = OwnedPtr::new(
             self.storage
                 .transaction_with_isolation(self.transaction_isolation, false)?,
         );
         let state = TxnPtr::new(std::ptr::from_mut(&mut self.state));
-        let with_context = |err: DatabaseError| err.with_sql_context(context);
-        for statement in earlier {
-            let (plan_arena, executor) = unsafe {
-                (&mut *state.get())
-                    .execute_mut(&mut *transaction.get(), &[], |binder, arena| {
-                        binder.bind(statement, arena)
-                    })
-                    .await
-            }
-            .map_err(with_context)?;
-            let (mut plan_arena, apply) = TransactionIter::new(plan_arena, executor)
-                .done_with_ddl_apply()
-                .await
-                .map_err(with_context)?;
-            unsafe {
-                (&mut *state.get()).apply_ddl(&mut plan_arena, apply, touched.as_deref_mut())
-            }
-            .map_err(with_context)?;
-        }
-
         let (plan_arena, executor) = match unsafe {
             (&mut *state.get())
                 .execute_mut(&mut *transaction.get(), params, build)
@@ -1298,26 +1172,15 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             return Err(err.with_sql_context(context));
         }
 
-        unsafe { (&mut *state.get()).apply_ddl(&mut plan_arena, apply, touched) }
-            .map_err(with_context)?;
+        let mut catalog_changed = false;
+        for apply in apply {
+            catalog_changed |= unsafe { apply.apply_to(&mut *state.get(), &mut plan_arena) }
+                .map_err(|err| err.with_sql_context(context))?;
+        }
+        if catalog_changed {
+            unsafe { (&mut *state.get()).recycle_table_arena() }?;
+        }
         Ok(result)
-    }
-
-    /// Drops what an unfinished [`Self::execute_mut_atomic`] published and reloads the tables
-    /// it changed from storage.
-    async fn restore_tables(&mut self, touched: TouchedTables) -> Result<(), DatabaseError> {
-        let arena = self.state.table_arena.borrow_mut();
-        let committed_names = touched.committed.iter().map(|(_, name)| name);
-        for name in touched.published.iter().chain(committed_names) {
-            if let Some(id) = arena.names.table_id(name) {
-                arena.names.remove(name);
-                arena.tables.remove(&id);
-            }
-        }
-        for (_, name) in touched.committed {
-            self.load(CatalogKind::Table(name)).await?;
-        }
-        Ok(())
     }
 
     pub async fn analyze(&mut self, table_name: impl AsRef<str>) -> Result<(), DatabaseError> {
@@ -3272,39 +3135,6 @@ pub(crate) mod test {
             other => panic!("unexpected error type: {other:?}"),
         }
 
-        Ok(())
-    }
-
-    /// A failed multi-action ALTER TABLE leaves both the catalog and storage as they were.
-    #[cfg(feature = "rocksdb")]
-    #[test]
-    fn failed_multi_action_alter_table_changes_nothing() -> Result<(), DatabaseError> {
-        fn column_count<I: ResultIter>(iter: I) -> Result<usize, DatabaseError> {
-            let len = iter.schema(|schema| schema.len());
-            iter.done()?;
-            Ok(len)
-        }
-
-        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
-        {
-            let mut db = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
-            db.ddl("create table t (id int primary key, v int)")?;
-            db.run("insert into t values (1, null)")?.done()?;
-            assert!(matches!(
-                db.ddl("alter table t rename to t2, add column w int default 0, alter column v set not null"),
-                Err(DatabaseError::NotNull { .. })
-            ));
-            assert_eq!(column_count(db.run("select * from t")?)?, 2);
-            assert!(db.run("select * from t2").is_err());
-        }
-
-        let mut db = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
-        db.load(CatalogKind::Table("t".into()))?;
-        assert_eq!(column_count(db.run("select * from t")?)?, 2);
-        assert!(matches!(
-            db.load(CatalogKind::Table("t2".into())),
-            Err(DatabaseError::TableNotFound)
-        ));
         Ok(())
     }
 

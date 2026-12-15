@@ -148,7 +148,6 @@ pub enum Operator {
     #[cfg(feature = "copy")]
     CopyToFile(CopyToFileOperator),
     Window(window::WindowOperator),
-    // Appended so the serialized tags of earlier variants stay unchanged.
     RenameTable(RenameTableOperator),
 }
 
