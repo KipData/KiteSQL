@@ -188,7 +188,14 @@ PRs that increase complexity without clear benefit may be rejected.
 
 ---
 
-## 7. Final Principle
+## 7. Agent Workflow
+
+- Do not create or use a `git worktree` unless the user explicitly asks for one.
+  Make changes in the current working directory so they are visible in the user's editor.
+
+---
+
+## 8. Final Principle
 
 If the code is hard to understand, it is probably wrong.
 
