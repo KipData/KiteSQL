@@ -321,3 +321,37 @@ X'00FF03'
 
 statement ok
 drop table prefix_binary;
+
+# ALTER TABLE .. ADD/DROP INDEX; an unnamed index is named after its first column.
+statement ok
+create table alter_index (id int primary key, v int);
+
+statement ok
+insert into alter_index values (1, 1), (2, 1);
+
+statement error
+alter table alter_index add unique (v);
+
+statement ok
+alter table alter_index add index (v);
+
+statement ok
+alter table alter_index drop index v;
+
+statement ok
+update alter_index set v = id;
+
+statement ok
+alter table alter_index add constraint uk_v unique (v);
+
+statement error
+insert into alter_index values (3, 1);
+
+statement ok
+alter table alter_index drop constraint uk_v;
+
+statement ok
+insert into alter_index values (3, 1);
+
+statement ok
+drop table alter_index;

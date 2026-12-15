@@ -126,5 +126,32 @@ alter table t3 modify column v int first
 statement error
 alter table t3 change column v v int after id
 
+# RENAME TO keeps the rows; the old name is gone.
+statement ok
+alter table t3 rename to t3_new
+
+statement error
+select * from t3
+
+query II rowsort
+select * from t3_new
+----
+1 10
+2 20
+3 10
+4 10
+
+statement ok
+create table t3_other(id int primary key)
+
+statement error
+alter table t3_new rename to t3_other
+
+statement ok
+rename table t3_new to t3
+
+statement ok
+drop table t3_other
+
 statement ok
 drop table t3
