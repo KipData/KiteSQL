@@ -120,7 +120,7 @@ impl<'p> Program<'p> {
     }
 
     pub(crate) fn read_only(&self) -> bool {
-        self.executor.plan().operator.command_type().is_read_only()
+        self.executor.plan().command_type().is_read_only()
     }
 }
 

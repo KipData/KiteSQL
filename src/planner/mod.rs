@@ -26,7 +26,9 @@ use crate::planner::operator::set_membership::SetMembershipOperator;
 use crate::planner::operator::union::UnionOperator;
 use crate::planner::operator::values::ValuesOperator;
 use crate::planner::operator::visitor_mut::{OperatorExprVisitorMut, OperatorVisitorMut};
-use crate::planner::operator::{ChildCosts, Operator, PhysicalOption, PlanCost, RowCountOption};
+use crate::planner::operator::{
+    ChildCosts, CommandType, Operator, PhysicalOption, PlanCost, RowCountOption,
+};
 use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
@@ -222,6 +224,13 @@ impl LogicalPlan {
         std::mem::replace(self, Self::new(Operator::Dummy, Childrens::None))
     }
 
+    pub fn command_type(&self) -> CommandType {
+        match (&self.operator, self.childrens.as_ref()) {
+            (Operator::Project(_), Childrens::Only(child)) => child.command_type(),
+            (operator, _) => operator.command_type(),
+        }
+    }
+
     pub(crate) fn row_count_option(&self) -> Option<&PhysicalOption> {
         let option = self.physical_option.as_ref()?;
         match option.row_count {
@@ -412,6 +421,7 @@ impl LogicalPlan {
             Operator::Describe(_) => {
                 Self::dummy_schema(arena, ["FIELD", "TYPE", "LEN", "NULL", "Key", "DEFAULT"])
             }
+            Operator::Insert(op) if op.return_rows => op.table.columns.clone(),
             Operator::Insert(_) => Self::dummy_schema(arena, ["INSERTED"]),
             Operator::Update(_) => Self::dummy_schema(arena, ["UPDATED"]),
             Operator::Delete(_) => Self::dummy_schema(arena, ["DELETED"]),
@@ -594,6 +604,7 @@ impl crate::serdes::ReferenceSerialization for LogicalPlan {
 #[maybe_async]
 mod tests {
     use super::*;
+    use crate::catalog::table::DmlTable;
     use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableCatalog};
     use crate::expression::ScalarExpression;
     use crate::optimizer::core::rule::NormalizationRule;
@@ -602,6 +613,7 @@ mod tests {
     use crate::optimizer::rule::normalization::NormalizationRuleImpl;
     use crate::planner::operator::describe::DescribeOperator;
     use crate::planner::operator::filter::FilterOperator;
+    use crate::planner::operator::insert::InsertOperator;
     use crate::planner::operator::join::{JoinCondition, JoinOperator, JoinType};
     use crate::planner::operator::limit::LimitOperator;
     use crate::planner::operator::project::ProjectOperator;
@@ -646,6 +658,24 @@ mod tests {
             .iter()
             .map(|column| arena.column(*column).name().to_string())
             .collect()
+    }
+
+    #[test]
+    fn projection_takes_the_command_type_of_its_input() {
+        let project = |input: Operator| {
+            LogicalPlan::new(
+                Operator::Project(ProjectOperator::new(Vec::new())),
+                Childrens::Only(Box::new(LogicalPlan::new(input, Childrens::None))),
+            )
+        };
+        let insert = Operator::Insert(InsertOperator {
+            table: DmlTable::default(),
+            is_overwrite: false,
+            identity_zero_generates: false,
+            return_rows: true,
+        });
+        assert_eq!(project(insert).command_type(), CommandType::DML);
+        assert_eq!(project(Operator::Dummy).command_type(), CommandType::DQL);
     }
 
     #[test]

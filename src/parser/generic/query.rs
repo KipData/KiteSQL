@@ -181,7 +181,7 @@ impl Lower<'_> {
         })
     }
 
-    fn select_item(&self, item: SelectItem) -> Result<ast::SelectItem, DatabaseError> {
+    pub(super) fn select_item(&self, item: SelectItem) -> Result<ast::SelectItem, DatabaseError> {
         Ok(match item {
             SelectItem::UnnamedExpr(expr) => ast::SelectItem::UnnamedExpr(self.expr(expr)?),
             SelectItem::ExprWithAlias { expr, alias } => ast::SelectItem::ExprWithAlias {

@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::binder::Binder;
+use crate::ast::SelectItem;
+use crate::binder::{Binder, QueryBindStep};
 use crate::catalog::table::DmlTable;
 use crate::catalog::ColumnRef;
 use crate::dialect::SqlDialect;
@@ -27,8 +28,8 @@ use crate::types::tuple::Schema;
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
 
-impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
-    Binder<'_, '_, T, A, D>
+impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
+    Binder<'a, '_, T, A, D>
 {
     fn insert_table(
         &self,
@@ -79,6 +80,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 table,
                 is_overwrite,
                 identity_zero_generates: self.context.dialect.identity_zero_generates(),
+                return_rows: false,
             }),
             Childrens::Only(Box::new(values_plan)),
         ))
@@ -111,9 +113,38 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 table,
                 is_overwrite,
                 identity_zero_generates: self.context.dialect.identity_zero_generates(),
+                return_rows: false,
             }),
             Childrens::Only(Box::new(input_plan)),
         ))
+    }
+
+    pub(crate) fn bind_returning(
+        &self,
+        table_name: &str,
+        items: &[SelectItem],
+        arena: &mut PlanArena<'_>,
+    ) -> Result<Vec<ExprRef>, DatabaseError> {
+        let mut binder = Binder::new(self.context.fork_empty(), self.args, None);
+        binder
+            .context
+            .source_and_bind(table_name, None, None, true, arena)?
+            .ok_or(DatabaseError::TableNotFound)?;
+        binder.context.step(QueryBindStep::Project);
+        let returning = binder.normalize_select_item(items, arena)?;
+        // Only expressions over the written row can be evaluated on it.
+        let mut unsupported =
+            !binder.context.sub_queries.is_empty() || !binder.context.scalar_queries.is_empty();
+        for expr in &returning {
+            unsupported =
+                unsupported || expr.has_agg_call(arena)? || expr.has_window_call(arena)?;
+        }
+        if unsupported {
+            return Err(DatabaseError::UnsupportedStmt(
+                "aggregates, window functions and subqueries in RETURNING".to_string(),
+            ));
+        }
+        Ok(returning)
     }
 
     fn insert_default(

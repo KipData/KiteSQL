@@ -44,9 +44,6 @@ statement error column: `v1` already exists
 insert into t(id, v1, V1) select 99, 1, 2
 
 # Unsupported clauses must fail without adding or modifying rows.
-statement error INSERT RETURNING is not supported
-insert into t(id) values (90) returning id
-
 statement error INSERT ON CONFLICT is not supported
 insert into t(id) select 91 as id on conflict do nothing
 
@@ -272,6 +269,52 @@ select id, v from ids
 
 statement error cannot update identity column
 update ids set id = 100 where v = 'a'
+
+# RETURNING reads each row as written, with its identity value and defaults filled in.
+query IT
+insert into ids (v) values ('h'), ('i') returning id, v
+----
+2 h
+3 i
+
+query ITI
+insert into ids (v) select v from ids where id > 1 order by id returning *, id * 10 as x
+----
+4 h 40
+5 i 50
+
+# A failed row returns no rows and writes none.
+statement error
+insert into ids values (6, 'j'), (1, 'dup') returning id
+
+query I
+select count(*) from ids
+----
+5
+
+statement error column: `w` not found
+insert into ids (v) values ('k') returning w
+
+statement error aggregates, window functions and subqueries in RETURNING
+insert into ids (v) values ('k') returning count(*)
+
+statement error aggregates, window functions and subqueries in RETURNING
+insert into ids (v) values ('k') returning (select 1)
+
+# The insert does not read the rows it writes, so each existing row is copied once.
+query I rowsort
+insert into ids (v) select v from ids returning id
+----
+10
+6
+7
+8
+9
+
+query I
+select count(*) from ids
+----
+10
 
 statement ok
 drop table ids

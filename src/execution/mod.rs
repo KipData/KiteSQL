@@ -1327,6 +1327,10 @@ pub(crate) fn build_write<'a, B: ExecBuilder>(
             let input = build_write(arena, plan_arena, input);
             ScalarQueryInit::build(op, input, init, arena, plan_arena)
         }
+        Operator::Project(op) if !plan.command_type().is_read_only() => {
+            let input = build_write(arena, plan_arena, plan.childrens.only());
+            Projection::build(op, input)
+        }
         Operator::Insert(op) => write!(Insert<'a>, (op, plan.childrens.only())),
         Operator::Update(op) => write!(Update<'a>, (op, plan.childrens.only())),
         Operator::Delete(op) => write!(Delete<'a>, (op, plan.childrens.only())),

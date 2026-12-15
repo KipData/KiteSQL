@@ -137,7 +137,10 @@ impl Lower<'_> {
         }
     }
 
-    fn result_column(&self, column: &ResultColumn<'_>) -> Result<ast::SelectItem, DatabaseError> {
+    pub(super) fn result_column(
+        &self,
+        column: &ResultColumn<'_>,
+    ) -> Result<ast::SelectItem, DatabaseError> {
         Ok(match column {
             ResultColumn::Expr(column, None) => ast::SelectItem::UnnamedExpr(self.expr(column)?),
             ResultColumn::Expr(column, Some(alias)) => ast::SelectItem::ExprWithAlias {

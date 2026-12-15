@@ -908,16 +908,30 @@ where
 
     fn insert(mut self, insert: &Insert) -> Result<LogicalPlan, DatabaseError> {
         let table_name = sql_table_name(&insert.table_name)?;
-        if let SetExpr::Values(rows) = insert.source.body.as_ref() {
-            self.insert_values(table_name, &insert.columns, rows, insert.overwrite)
+        let mut plan = if let SetExpr::Values(rows) = insert.source.body.as_ref() {
+            self.insert_values(table_name, &insert.columns, rows, insert.overwrite)?
         } else {
             self.insert_query(
                 table_name,
                 &insert.columns,
                 &insert.source,
                 insert.overwrite,
-            )
+            )?
+        };
+        if !insert.returning.is_empty() {
+            let table_name = sql_table_name(&insert.table_name)?;
+            let returning =
+                self.binder
+                    .bind_returning(&table_name, &insert.returning, self.arena)?;
+            if let Operator::Insert(op) = &mut plan.operator {
+                op.return_rows = true;
+            }
+            plan = LogicalPlan::new(
+                Operator::Project(ProjectOperator::new(returning)),
+                Childrens::Only(Box::new(plan)),
+            );
         }
+        Ok(plan)
     }
 
     fn insert_values(
