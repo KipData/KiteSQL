@@ -32,11 +32,20 @@ impl<'a> ReadExecutor<'a> for Projection<'a> {
     type Input = (&'a ProjectOperator, &'a LogicalPlan);
 
     fn into_executor<B: ExecBuilder>(
-        (ProjectOperator { exprs }, input): Self::Input,
+        (op, input): Self::Input,
         arena: &mut B,
         plan_arena: &(dyn MetaArena + 'a),
     ) -> ExecNode<'a> {
         let input = build_read(arena, plan_arena, input);
+        Projection::build(op, input)
+    }
+}
+
+impl<'a> Projection<'a> {
+    pub(crate) fn build(
+        ProjectOperator { exprs }: &'a ProjectOperator,
+        input: ExecNode<'a>,
+    ) -> ExecNode<'a> {
         ExecNode::Projection(Box::new(Projection { exprs, input }))
     }
 }

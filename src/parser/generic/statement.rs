@@ -212,9 +212,6 @@ impl Lower<'_> {
             on,
             ..
         } = insert;
-        if returning.is_some() {
-            return Err(unsupported("INSERT RETURNING is not supported"));
-        }
         if let Some(on) = on {
             let clause = match on {
                 OnInsert::OnConflict(_) => "ON CONFLICT",
@@ -233,6 +230,11 @@ impl Lower<'_> {
             columns: self.idents(columns),
             overwrite: overwrite || replace_into || matches!(or, Some(SqliteOnConflict::Replace)),
             source: self.query(*source).map(Box::new)?,
+            returning: returning
+                .into_iter()
+                .flatten()
+                .map(|item| self.select_item(item))
+                .collect::<Result<_, _>>()?,
         })
     }
 

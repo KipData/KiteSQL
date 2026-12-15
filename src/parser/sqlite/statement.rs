@@ -46,9 +46,6 @@ impl Lower<'_> {
                 if with.is_some() {
                     return Err(unsupported("WITH before INSERT is not supported"));
                 }
-                if returning.is_some() {
-                    return Err(unsupported("INSERT RETURNING is not supported"));
-                }
                 let overwrite = match or_conflict {
                     None | Some(ResolveType::Abort) => false,
                     Some(ResolveType::Replace) => true,
@@ -76,6 +73,11 @@ impl Lower<'_> {
                         .collect(),
                     overwrite,
                     source: Box::new(source),
+                    returning: returning
+                        .iter()
+                        .flat_map(|columns| columns.iter())
+                        .map(|column| self.result_column(column))
+                        .collect::<Result<_, _>>()?,
                 }))
             }
             Stmt::Update {

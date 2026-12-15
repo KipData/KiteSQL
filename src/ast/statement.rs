@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Expr, Ident, ObjectName, Query, Span, TableWithJoins};
+use super::{Expr, Ident, ObjectName, Query, SelectItem, Span, TableWithJoins};
 use crate::types::LogicalType;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +61,8 @@ pub struct Insert {
     /// `INSERT OVERWRITE` or `REPLACE INTO`: rows replace those with the same primary key.
     pub overwrite: bool,
     pub source: Box<Query>,
+    /// `RETURNING`: evaluated on each row as it was written.
+    pub returning: Vec<SelectItem>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

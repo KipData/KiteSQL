@@ -669,6 +669,7 @@ fn statement_stamp<T: StorageTransaction>(
     plan: &LogicalPlan,
 ) -> Result<u64, DatabaseError> {
     let scans_and_writes = match &plan.operator {
+        Operator::Project(_) => return statement_stamp(transaction, plan.childrens.only()),
         Operator::Insert(_) => !matches!(plan.childrens.only().operator, Operator::Values(_)),
         Operator::Update(_)
         | Operator::AddColumn(_)
@@ -1828,7 +1829,7 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
             + MaybeSend,
     {
         let (executor, arena) = build(self.state, &self.inner)?;
-        if self.read_only && !executor.plan().operator.command_type().is_read_only() {
+        if self.read_only && !executor.plan().command_type().is_read_only() {
             return Err(DatabaseError::UnsupportedStmt(
                 "cannot write in a read-only transaction".into(),
             ));

@@ -22,6 +22,9 @@ pub struct InsertOperator {
     pub(crate) table: DmlTable,
     pub is_overwrite: bool,
     pub identity_zero_generates: bool,
+    /// Output each written row, in the table's columns, instead of the inserted count, for
+    /// the `Project` that `RETURNING` binds over it.
+    pub return_rows: bool,
 }
 
 impl Explain for InsertOperator {

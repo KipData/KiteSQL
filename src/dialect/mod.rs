@@ -1196,6 +1196,7 @@ mod tests {
         ),
         ("insert into ai (v) values ('a'), ('b')", ""),
         ("insert into ai values (null, 'c')", ""),
+        ("insert into ai (v) values ('d') returning id, v as w", ""),
         ("select id, v from ai order by id", ""),
     ];
 

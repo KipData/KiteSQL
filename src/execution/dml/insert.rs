@@ -15,6 +15,8 @@
 use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
+#[cfg(feature = "spill")]
+use crate::execution::spill::SpillVec;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -29,6 +31,11 @@ use crate::types::value::DataValue;
 use crate::types::LogicalType;
 use std::mem;
 
+#[cfg(feature = "spill")]
+type ReturnedRows = SpillVec<'static, Vec<DataValue>>;
+#[cfg(not(feature = "spill"))]
+type ReturnedRows = Vec<Vec<DataValue>>;
+
 pub struct Insert<'a> {
     table: &'a DmlTable,
     input: ExecNode<'a>,
@@ -36,6 +43,8 @@ pub struct Insert<'a> {
     done: bool,
     is_overwrite: bool,
     identity_zero_generates: bool,
+    return_rows: bool,
+    returned: Option<<ReturnedRows as IntoIterator>::IntoIter>,
 }
 
 impl<'a> WriteExecutor<'a> for Insert<'a> {
@@ -47,6 +56,7 @@ impl<'a> WriteExecutor<'a> for Insert<'a> {
                 table,
                 is_overwrite,
                 identity_zero_generates,
+                return_rows,
             },
             input_plan,
         ): Self::Input,
@@ -61,6 +71,8 @@ impl<'a> WriteExecutor<'a> for Insert<'a> {
             done: false,
             is_overwrite: *is_overwrite,
             identity_zero_generates: *identity_zero_generates,
+            return_rows: *return_rows,
+            returned: None,
         }))
     }
 }
@@ -73,6 +85,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
         plan_arena: &mut ExecMetaArena<A>,
     ) -> Result<(), DatabaseError> {
         self.done = false;
+        self.returned = None;
         self.input.reset(arena, plan_arena).await
     }
 
@@ -81,6 +94,9 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
         arena: &mut ExecContext<'_, 'a, '_, T>,
         plan_arena: &mut ExecMetaArena<A>,
     ) -> Result<(), DatabaseError> {
+        if self.returned.is_some() {
+            return self.produce_returned(arena);
+        }
         if mem::replace(&mut self.done, true) {
             arena.finish();
             return Ok(());
@@ -91,11 +107,14 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
             tuple,
             is_overwrite,
             identity_zero_generates,
+            return_rows,
+            returned,
             ..
         } = self;
         if table.primary_key_indices.is_empty() {
             return Err(DatabaseError::not_null());
         }
+        let mut returned_rows = ReturnedRows::new();
         let mut inserted_count = 0;
         let mut identity = Identity::load(
             arena,
@@ -148,10 +167,36 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 )
                 .await?;
             inserted_count += 1;
+            if *return_rows {
+                #[cfg(feature = "spill")]
+                returned_rows.push(tuple.take_values())?;
+                #[cfg(not(feature = "spill"))]
+                returned_rows.push(tuple.take_values());
+            }
         }
         Identity::save(identity, arena, plan_arena).await?;
-        arena.produce(TupleBuilder::build_result(inserted_count.to_string()).into());
-        arena.resume();
+        if !*return_rows {
+            arena.produce(TupleBuilder::build_result(inserted_count.to_string()).into());
+            return Ok(());
+        }
+        // Rows are returned only after every row is written, so a failed row returns none.
+        *returned = Some(returned_rows.into_iter());
+        self.produce_returned(arena)
+    }
+}
+
+impl Insert<'_> {
+    fn produce_returned<T: StorageTransaction>(
+        &mut self,
+        arena: &mut ExecContext<'_, '_, '_, T>,
+    ) -> Result<(), DatabaseError> {
+        let values = self.returned.as_mut().and_then(Iterator::next);
+        #[cfg(feature = "spill")]
+        let values = values.transpose()?;
+        match values {
+            Some(values) => arena.produce(Tuple::new(None, values).into()),
+            None => arena.finish(),
+        }
         Ok(())
     }
 }

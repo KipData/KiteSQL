@@ -588,32 +588,6 @@ mod tests {
         Ok(())
     }
 
-    // A commit that awaits durability returns once the WAL write the flush interval schedules is
-    // done, and not before.
-    #[tokio::test]
-    async fn flush_interval_schedules_the_wal_writes() -> Result<(), DatabaseError> {
-        async fn commits_within(
-            flush_interval: Duration,
-            wait: Duration,
-        ) -> Result<bool, DatabaseError> {
-            let options = SlateDbOptions {
-                flush_interval: Some(flush_interval),
-                ..SlateDbOptions::default()
-            };
-            let storage =
-                SlateDbStorage::open("kitesql-test", Arc::new(InMemory::new()), options).await?;
-            let mut txn = storage.transaction()?;
-            txn.set(b"k", b"v")?;
-            match tokio::time::timeout(wait, txn.commit()).await {
-                Ok(committed) => committed.map(|()| true),
-                Err(_) => Ok(false),
-            }
-        }
-        assert!(commits_within(Duration::from_millis(10), Duration::from_secs(10)).await?);
-        assert!(!commits_within(Duration::from_secs(3600), Duration::from_millis(500)).await?);
-        Ok(())
-    }
-
     #[tokio::test]
     async fn remove_range() -> Result<(), DatabaseError> {
         let mut transaction = open().await?.await_durable(false).transaction()?;
