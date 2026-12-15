@@ -160,8 +160,18 @@ crate::define_cast_evaluator!(
         precision: Option<u64>,
         zone: bool
     },
-    DataValue::Time64(value, _precision, _) => |this| {
-        Ok(DataValue::Time64(value, this.precision.unwrap_or(0), this.zone))
+    DataValue::Time64(value, precision, zone) => |this| {
+        let target = this.precision.unwrap_or(0);
+        let value = DataValue::from_timestamp_precision(value, precision)
+            .and_then(|date_time| DataValue::checked_timestamp_precision(date_time, target))
+            .ok_or_else(|| {
+                cast_fail(
+                    LogicalType::TimeStamp(Some(precision), zone),
+                    LogicalType::TimeStamp(this.precision, this.zone),
+                )
+            })?;
+
+        Ok(DataValue::Time64(value, target, this.zone))
     }
 );
 time64_binary!(time64_lt_binary_eval, <);

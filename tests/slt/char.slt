@@ -114,3 +114,6 @@ NULL
 
 statement ok
 drop table s
+
+statement error
+create table t_bad (id int primary key, a char(max))

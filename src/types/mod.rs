@@ -315,6 +315,27 @@ impl LogicalType {
             ) {
                 return Ok(Cow::Owned(LogicalType::DateTime));
             }
+            // DATETIME(p) is a TIMESTAMP(p), so it needs the same comparisons as a DATETIME.
+            match (left, right) {
+                (
+                    LogicalType::TimeStamp(precision_0, zone_0),
+                    LogicalType::TimeStamp(precision_1, zone_1),
+                ) => {
+                    return Ok(Cow::Owned(LogicalType::TimeStamp(
+                        cmp::max(*precision_0, *precision_1),
+                        *zone_0 || *zone_1,
+                    )));
+                }
+                (
+                    timestamp @ LogicalType::TimeStamp(..),
+                    LogicalType::Varchar(..) | LogicalType::DateTime,
+                )
+                | (
+                    LogicalType::Varchar(..) | LogicalType::DateTime,
+                    timestamp @ LogicalType::TimeStamp(..),
+                ) => return Ok(Cow::Borrowed(timestamp)),
+                _ => {}
+            }
         }
         if matches!(left, LogicalType::Varbinary(_)) && !matches!(right, LogicalType::Tuple(_))
             || matches!(right, LogicalType::Varbinary(_)) && !matches!(left, LogicalType::Tuple(_))

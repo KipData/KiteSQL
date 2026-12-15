@@ -133,3 +133,21 @@ insert into single_keys values (4,11,20);
 
 statement ok
 drop table single_keys;
+
+# MySQL-style type names map to the closest existing type.
+statement ok
+CREATE TABLE t_names (id INT PRIMARY KEY, a BOOL, b MEDIUMINT, c MEDIUMINT UNSIGNED, d TINYTEXT, e MEDIUMTEXT, f LONGTEXT, g NVARCHAR(10), h NVARCHAR(MAX), i TINYBLOB, j MEDIUMBLOB, k LONGBLOB)
+
+statement ok
+INSERT INTO t_names VALUES (1, true, -8388608, 16777215, 'tiny', 'medium', 'long', 'nv', 'nvmax', x'01', x'0203', x'04')
+
+query TTTTTTTTTTTT
+SELECT * FROM t_names
+----
+1 true -8388608 16777215 tiny medium long nv nvmax X'01' X'0203' X'04'
+
+statement error
+INSERT INTO t_names(id, g) VALUES (2, 'longer than ten')
+
+statement ok
+DROP TABLE t_names
