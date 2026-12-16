@@ -598,6 +598,10 @@ impl TableArena {
         self.names.insert_view(&mut self.views, view_id, view);
     }
 
+    pub(crate) fn is_staged(&self) -> bool {
+        self.tables.is_staged()
+    }
+
     pub(crate) fn stage(&mut self) {
         self.names.stage();
         self.tables.stage();

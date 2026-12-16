@@ -850,6 +850,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     }
 
     fn recycle_table_arena(&mut self) -> Result<(), DatabaseError> {
+        debug_assert!(!self.table_arena.borrow().is_staged());
         let mut live_columns = HashSet::new();
         {
             let mut live = |column: &crate::catalog::ColumnRef| {

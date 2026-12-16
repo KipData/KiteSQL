@@ -115,6 +115,10 @@ impl<K: Eq + Hash + Clone, V> StagedMap<K, V> {
         )
     }
 
+    pub(crate) fn is_staged(&self) -> bool {
+        self.staged.is_some()
+    }
+
     pub(crate) fn stage(&mut self) {
         debug_assert!(self.staged.is_none());
         self.staged = Some(HashMap::new());
@@ -264,9 +268,12 @@ mod tests {
     #[test]
     fn staging_again_after_finish_starts_empty() {
         let mut map = committed();
+        assert!(!map.is_staged());
         map.stage();
+        assert!(map.is_staged());
         map.insert(4, "d");
         map.finish(false);
+        assert!(!map.is_staged());
 
         map.stage();
         assert_eq!(map.get(&4), None);
