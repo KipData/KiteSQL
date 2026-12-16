@@ -31,7 +31,7 @@ impl<K, V> Default for StagedMap<K, V> {
     }
 }
 
-impl<K: Eq + Hash + Clone, V: Clone> StagedMap<K, V> {
+impl<K: Eq + Hash + Clone, V> StagedMap<K, V> {
     pub(crate) fn get<Q>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
@@ -67,20 +67,22 @@ impl<K: Eq + Hash + Clone, V: Clone> StagedMap<K, V> {
         }
     }
 
-    pub(crate) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    pub(crate) fn remove<Q>(&mut self, key: &Q) -> bool
     where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
     {
         let Some(staged) = &mut self.staged else {
-            return self.committed.remove(key);
+            return self.committed.remove(key).is_some();
         };
         if let Some(value) = staged.get_mut(key) {
-            return value.take();
+            return value.take().is_some();
         }
-        let (key, value) = self.committed.get_key_value(key)?;
+        let Some((key, _)) = self.committed.get_key_value(key) else {
+            return false;
+        };
         staged.insert(key.clone(), None);
-        Some(value.clone())
+        true
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&K, &V) -> bool) {
@@ -134,7 +136,7 @@ impl<K: Eq + Hash + Clone, V: Clone> StagedMap<K, V> {
     }
 }
 
-impl<K: Eq + Hash + Clone, V: Clone> Extend<(K, V)> for StagedMap<K, V> {
+impl<K: Eq + Hash + Clone, V> Extend<(K, V)> for StagedMap<K, V> {
     fn extend<I: IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
         for (key, value) in iter {
             self.insert(key, value);
@@ -165,8 +167,8 @@ mod tests {
         assert!(map.contains_key(&2));
 
         map.insert(1, "a2");
-        assert_eq!(map.remove(&2), Some("b"));
-        assert_eq!(map.remove(&2), None);
+        assert!(map.remove(&2));
+        assert!(!map.remove(&2));
         map.retain(|key, _| *key != 3);
 
         assert_eq!(values(&map), ["a2"]);
@@ -180,7 +182,7 @@ mod tests {
         map.stage();
         map.insert(1, "a2");
         map.insert(4, "d");
-        assert_eq!(map.remove(&2), Some("b"));
+        assert!(map.remove(&2));
 
         assert_eq!(map.get(&1), Some(&"a2"));
         assert_eq!(map.get(&2), None);
@@ -195,18 +197,18 @@ mod tests {
     }
 
     #[test]
-    fn staged_remove_returns_the_visible_value() {
+    fn staged_remove_reports_whether_the_key_was_visible() {
         let mut map = committed();
         map.stage();
 
-        assert_eq!(map.remove(&1), Some("a"));
-        assert_eq!(map.remove(&1), None);
+        assert!(map.remove(&1));
+        assert!(!map.remove(&1));
 
         map.insert(4, "d");
-        assert_eq!(map.remove(&4), Some("d"));
+        assert!(map.remove(&4));
         assert_eq!(map.get(&4), None);
 
-        assert_eq!(map.remove(&5), None);
+        assert!(!map.remove(&5));
         assert!(!map.staged.as_ref().unwrap().contains_key(&5));
     }
 

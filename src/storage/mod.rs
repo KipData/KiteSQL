@@ -124,7 +124,9 @@ impl NameMapping {
     }
 
     pub(crate) fn remove(&mut self, name: &str) -> Option<TableMeta> {
-        self.names.remove(name)
+        let meta = self.names.get(name).cloned();
+        self.names.remove(name);
+        meta
     }
 
     pub(crate) fn stage(&mut self) {
