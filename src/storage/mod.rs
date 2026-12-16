@@ -20,6 +20,7 @@ pub mod memory;
 pub mod rocksdb;
 #[cfg(feature = "slatedb")]
 pub mod slatedb;
+mod staged_map;
 pub(crate) mod table_codec;
 
 use crate::catalog::view::View;
@@ -39,6 +40,7 @@ use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNul
 use crate::planner::operator::create_table::UniqueKey;
 use crate::planner::{MetaArena, TableArenaCell};
 use crate::serdes::ReferenceDecodeContext;
+pub(crate) use crate::storage::staged_map::StagedMap;
 use crate::storage::table_codec::{Bytes, IndexStatisticsCodecType, TableCodec, BOUND_MAX_TAG};
 use crate::types::index::{Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::mapped::MappedScope;
@@ -48,7 +50,7 @@ use crate::types::value::{DataValue, OrderedMapping, TupleMappingRef};
 use crate::types::{ColumnId, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::borrow::{Borrow, Cow};
-use std::collections::{Bound, HashMap};
+use std::collections::Bound;
 use std::fmt::{self, Display, Formatter};
 use std::io::Cursor;
 use std::mem;
@@ -59,8 +61,8 @@ pub type KeyValueRef<'a> = (&'a [u8], &'a [u8]);
 
 #[derive(Default)]
 pub(crate) struct StatisticsMetaCache {
-    pub(crate) indexes: HashMap<(TableId, IndexId), IndexStatistics>,
-    pub(crate) columns: HashMap<(TableId, ColumnId), HistogramMeta>,
+    pub(crate) indexes: StagedMap<(TableId, IndexId), IndexStatistics>,
+    pub(crate) columns: StagedMap<(TableId, ColumnId), HistogramMeta>,
 }
 
 impl StatisticsMetaCache {
@@ -68,14 +70,24 @@ impl StatisticsMetaCache {
         self.indexes.retain(|(id, _), _| *id != table_id);
         self.columns.retain(|(id, _), _| *id != table_id);
     }
+
+    pub(crate) fn stage(&mut self) {
+        self.indexes.stage();
+        self.columns.stage();
+    }
+
+    pub(crate) fn finish(&mut self, merge: bool) {
+        self.indexes.finish(merge);
+        self.columns.finish(merge);
+    }
 }
 
-pub(crate) type TableCache = HashMap<TableId, TableCatalog>;
-pub(crate) type ViewCache = HashMap<TableId, View>;
+pub(crate) type TableCache = StagedMap<TableId, TableCatalog>;
+pub(crate) type ViewCache = StagedMap<TableId, View>;
 
 #[derive(Debug, Default)]
 pub struct NameMapping {
-    names: HashMap<TableName, TableMeta>,
+    names: StagedMap<TableName, TableMeta>,
 }
 
 impl NameMapping {
@@ -113,6 +125,14 @@ impl NameMapping {
 
     pub(crate) fn remove(&mut self, name: &str) -> Option<TableMeta> {
         self.names.remove(name)
+    }
+
+    pub(crate) fn stage(&mut self) {
+        self.names.stage();
+    }
+
+    pub(crate) fn finish(&mut self, merge: bool) {
+        self.names.finish(merge);
     }
 }
 

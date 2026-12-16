@@ -598,6 +598,18 @@ impl TableArena {
         self.names.insert_view(&mut self.views, view_id, view);
     }
 
+    pub(crate) fn stage(&mut self) {
+        self.names.stage();
+        self.tables.stage();
+        self.views.stage();
+    }
+
+    pub(crate) fn finish(&mut self, merge: bool) {
+        self.names.finish(merge);
+        self.tables.finish(merge);
+        self.views.finish(merge);
+    }
+
     pub(crate) fn alloc_dummy(&self, name: &str) -> ColumnRef {
         DUMMY_COLUMN_NAMES
             .iter()

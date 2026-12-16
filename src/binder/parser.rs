@@ -121,6 +121,41 @@ fn statement_is_read_only(statement: &Statement) -> Result<bool, DatabaseError> 
     })
 }
 
+fn statement_steps(statement: Statement) -> impl Iterator<Item = Statement> {
+    let (alter, other) = match statement {
+        Statement::AlterTable(alter) => (Some(*alter), None),
+        statement => (None, Some(statement)),
+    };
+    let actions = alter.into_iter().flat_map(|alter| {
+        let AlterTable {
+            mut name,
+            operations,
+        } = alter;
+        operations.into_iter().map(move |operation| {
+            let table_name = match &operation {
+                AlterTableOperation::RenameTable { new_name } => {
+                    std::mem::replace(&mut name, new_name.clone())
+                }
+                _ => name.clone(),
+            };
+            Statement::AlterTable(Box::new(AlterTable {
+                name: table_name,
+                operations: vec![operation],
+            }))
+        })
+    });
+    other.into_iter().chain(actions)
+}
+
+fn bind_action<S: Storage, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>(
+    statement: Statement,
+) -> impl for<'a, 'txn, 'bind> FnOnce(
+    &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
+    &mut PlanArena<'a>,
+) -> Result<LogicalPlan, DatabaseError> {
+    move |binder, arena| binder.bind(&statement, arena)
+}
+
 fn statement_mutates_catalog_or_statistics(statement: &Statement) -> Result<bool, DatabaseError> {
     Ok(matches!(
         command_type(statement)?,
@@ -186,11 +221,11 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             .pop()
             .ok_or_else(|| DatabaseError::EmptyStatement.with_sql_context(sql))?;
         for statement in statements {
-            self.execute_mut(sql, &[], |binder, arena| binder.bind(&statement, arena))
-                .await?;
+            let steps = statement_steps(statement).map(bind_action::<S, _, D>);
+            self.execute_mut_with(sql, &[], steps, ()).await?;
         }
-        self.execute_mut_with(sql, &[], |binder, arena| binder.bind(&last, arena), consume)
-            .await
+        let steps = statement_steps(last).map(bind_action::<S, _, D>);
+        self.execute_mut_with(sql, &[], steps, consume).await
     }
 
     /// Runs one or more SQL statements and returns an iterator for the final result set.
@@ -435,7 +470,12 @@ where
     }
 
     fn alter_table(self, alter: &AlterTable) -> Result<LogicalPlan, DatabaseError> {
-        self.alter_table_operation(&alter.name, &alter.operation)
+        let [operation] = alter.operations.as_slice() else {
+            return Err(DatabaseError::UnsupportedStmt(
+                "only a single ALTER TABLE operation is bound at a time".to_string(),
+            ));
+        };
+        self.alter_table_operation(&alter.name, operation)
     }
 
     fn alter_table_operation(

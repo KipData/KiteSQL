@@ -243,7 +243,10 @@ impl Lower<'_> {
             Stmt::AlterTable(table_name, body) => {
                 let name = qualified_name(table_name);
                 let operation = self.alter_table(&name, body)?;
-                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operation }))
+                ast::Statement::AlterTable(Box::new(ast::AlterTable {
+                    name,
+                    operations: vec![operation],
+                }))
             }
             Stmt::Analyze(Some(table_name)) => ast::Statement::Analyze {
                 table_name: qualified_name(table_name),

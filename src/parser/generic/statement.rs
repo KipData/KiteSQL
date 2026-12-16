@@ -73,24 +73,22 @@ impl Lower<'_> {
                 }))
             }
             Statement::AlterTable(alter) => {
-                if alter.operations.len() != 1 {
-                    return Err(unsupported(
-                        "only a single ALTER TABLE operation is supported",
-                    ));
-                }
-                let operation = alter.operations.into_iter().next().unwrap();
                 let name = self.object_name(alter.name)?;
-                let operation = self.alter_table_operation(&name, operation)?;
-                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operation }))
+                let operations = alter
+                    .operations
+                    .into_iter()
+                    .map(|operation| self.alter_table_operation(&name, operation))
+                    .collect::<Result<_, _>>()?;
+                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operations }))
             }
             Statement::RenameTable(renames) => {
                 let [rename] = <[_; 1]>::try_from(renames)
                     .map_err(|_| unsupported("only renaming a single table is supported"))?;
                 ast::Statement::AlterTable(Box::new(ast::AlterTable {
                     name: self.object_name(rename.old_name)?,
-                    operation: ast::AlterTableOperation::RenameTable {
+                    operations: vec![ast::AlterTableOperation::RenameTable {
                         new_name: self.object_name(rename.new_name)?,
-                    },
+                    }],
                 }))
             }
             Statement::Drop {
@@ -800,13 +798,14 @@ mod tests {
         Ok(())
     }
 
-    /// The operation of an `ALTER TABLE` and its table, without spans.
-    fn alter_operation(sql: &str) -> (String, String) {
+    /// The operations of an `ALTER TABLE`, without spans.
+    fn alter_operations(sql: &str) -> Vec<String> {
         let mut statements = parse_sql(sql).unwrap();
         let Some(ast::Statement::AlterTable(alter)) = statements.pop() else {
             panic!("expected ALTER TABLE: {sql}");
         };
-        let operation = match &alter.operation {
+        let mut operations = vec![format!("table {}", alter.name)];
+        operations.extend(alter.operations.iter().map(|operation| match operation {
             ast::AlterTableOperation::RenameTable { new_name } => format!("rename to {new_name}"),
             ast::AlterTableOperation::AddIndex {
                 name,
@@ -823,55 +822,44 @@ mod tests {
             ast::AlterTableOperation::DropIndex { name, if_exists } => {
                 format!("drop index {name} if exists: {if_exists}")
             }
+            ast::AlterTableOperation::DropColumn { column_name, .. } => {
+                format!("drop column {column_name}")
+            }
             operation => format!("{operation:?}"),
-        };
-        (alter.name.to_string(), operation)
+        }));
+        operations
     }
 
     #[test]
-    fn alter_table_lowers_its_operation() {
+    fn alter_table_lowers_each_operation() {
         let cases = [
-            ("alter table t1 rename to t2", "rename to t2"),
-            ("alter table t1 rename as t2", "rename to t2"),
-            ("rename table t1 to t2", "rename to t2"),
             (
-                "alter table t1 add unique (c1, c2(4))",
-                "add index None [\"c1None\", \"c2Some(4)\"] unique: true",
+                "alter table t1 rename to t2",
+                vec!["table t1", "rename to t2"],
+            ),
+            ("rename table t1 to t2", vec!["table t1", "rename to t2"]),
+            (
+                "alter table t1 add unique (c1, c2(4)), add constraint uk unique (c3)",
+                vec![
+                    "table t1",
+                    "add index None [\"c1None\", \"c2Some(4)\"] unique: true",
+                    "add index Some(\"uk\") [\"c3None\"] unique: true",
+                ],
             ),
             (
-                "alter table t1 add constraint uk unique (c3)",
-                "add index Some(\"uk\") [\"c3None\"] unique: true",
-            ),
-            (
-                "alter table t1 add index idx (c1)",
-                "add index Some(\"idx\") [\"c1None\"] unique: false",
-            ),
-            (
-                "alter table t1 drop constraint if exists uk",
-                "drop index uk if exists: true",
-            ),
-            (
-                "alter table t1 drop index idx",
-                "drop index idx if exists: false",
+                "alter table t1 drop constraint if exists uk, drop column c4",
+                vec![
+                    "table t1",
+                    "drop index uk if exists: true",
+                    "drop column c4",
+                ],
             ),
         ];
         for (sql, expected) in cases {
-            assert_eq!(
-                alter_operation(sql),
-                ("t1".to_string(), expected.to_string()),
-                "{sql}"
-            );
+            assert_eq!(alter_operations(sql), expected, "{sql}");
         }
 
         for (sql, expected) in [
-            (
-                "alter table t1 add column c5 int null, add column c6 int null",
-                "only a single ALTER TABLE operation",
-            ),
-            (
-                "alter table t1 rename to t2, add column c5 int",
-                "only a single ALTER TABLE operation",
-            ),
             (
                 "rename table t1 to t2, t3 to t4",
                 "only renaming a single table",

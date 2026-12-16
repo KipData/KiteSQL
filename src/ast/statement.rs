@@ -164,7 +164,7 @@ pub enum ObjectType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterTable {
     pub name: ObjectName,
-    pub operation: AlterTableOperation,
+    pub operations: Vec<AlterTableOperation>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
