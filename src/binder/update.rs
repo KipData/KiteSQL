@@ -74,7 +74,6 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                         .is_some_and(|(position, _)| is_updated(position))
                 })
         })?;
-        // A check over columns the update leaves alone still holds for the new row.
         for check in table_catalog.checks() {
             if check.reads(arena, is_updated)? {
                 table.checks.push(check.clone());

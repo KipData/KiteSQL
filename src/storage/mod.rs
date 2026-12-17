@@ -485,7 +485,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             let mut new_column = plan_arena.column(*column_ref).clone();
             if new_column.name() == old_column_name {
                 found = true;
-                // A check is bound to its columns' types, so they cannot change under it.
                 if new_column.datatype() != new_data_type {
                     if let Some(check) = table.check_reading(position, plan_arena)? {
                         return Err(DatabaseError::UnsupportedStmt(format!(
@@ -777,7 +776,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(Some(table_catalog))
     }
 
-    /// Stores `checks` as the `CHECK` constraints of `table`.
     fn create_checks(
         &mut self,
         table_codec: &mut TableCodec,
@@ -3331,7 +3329,6 @@ mod test {
             )
             .await?
             .unwrap();
-        // `c2 > 0`, reading `c2` by its position as `CREATE TABLE` binds it.
         let left_expr = plan_arena.alloc_expression(ScalarExpression::InputRef {
             position: 1,
             ty: LogicalType::Integer,

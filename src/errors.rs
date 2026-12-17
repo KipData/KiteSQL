@@ -68,7 +68,6 @@ pub enum DatabaseError {
         span: Option<SqlErrorSpan>,
     },
     ChannelClose,
-    /// A written row makes the named `CHECK` constraint FALSE.
     CheckViolation(String),
     ColumnsEmpty,
     ColumnIdNotFound(String),

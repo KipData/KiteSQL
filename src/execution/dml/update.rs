@@ -126,7 +126,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 }
                 values.push(value.into_owned());
             }
-            // Check the new row before any index entry of the old one is removed.
             let new_row = UpdatedRow {
                 row: &tuple,
                 value_exprs,

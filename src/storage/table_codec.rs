@@ -103,8 +103,6 @@ enum CodecType {
     Tuple,
 }
 
-/// Tables created before constraints have no keys with this tag, so they load as tables
-/// without constraints.
 const CONSTRAINT_TAG: u8 = b'2';
 const INDEX_STATISTICS_TAG: u8 = b'i';
 const COLUMN_STATISTICS_TAG: u8 = b'c';
@@ -564,7 +562,6 @@ impl TableCodec {
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
     }
 
-    /// Key: `{TableId}{CONSTRAINT_TAG}{BOUND_MIN_TAG}{ConstraintId}`.
     pub fn with_constraint<R>(
         &mut self,
         table_id: TableId,
@@ -587,7 +584,6 @@ impl TableCodec {
         })
     }
 
-    /// Range bounds covering all constraints of a table.
     pub async fn with_constraints_bound<R>(
         &mut self,
         table_id: TableId,
@@ -605,7 +601,6 @@ impl TableCodec {
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
     }
 
-    /// Whether a key in the range of [`with_table_bound`](Self::with_table_bound) is a constraint.
     pub(crate) fn is_constraint_key(key: &[u8]) -> bool {
         key.get(TABLE_ID_LEN) == Some(&CONSTRAINT_TAG)
     }

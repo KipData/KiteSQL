@@ -117,7 +117,6 @@ pub enum ColumnOption {
     Unique,
     Default(Expr),
     Identity,
-    /// `[CONSTRAINT name] CHECK (expr)` on a column; it may read any column of the table.
     Check(Box<CheckConstraint>),
 }
 
@@ -128,7 +127,6 @@ pub enum TableConstraint {
     Check(Box<CheckConstraint>),
 }
 
-/// `[CONSTRAINT name] CHECK (expr)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckConstraint {
     pub name: Option<Ident>,

@@ -375,7 +375,6 @@ impl Lower<'_> {
         })
     }
 
-    /// A column constraint's name may come before the option, as `CONSTRAINT name CHECK (..)`.
     fn check_constraint(
         &self,
         check: CheckConstraint,

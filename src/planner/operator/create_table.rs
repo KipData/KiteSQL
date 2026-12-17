@@ -40,7 +40,6 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
-    /// `CHECK` constraints, bound against `columns` in order.
     pub checks: Vec<CheckDef>,
     pub if_not_exists: bool,
 }

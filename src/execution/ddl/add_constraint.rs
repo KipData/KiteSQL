@@ -63,7 +63,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
             .collect_vec();
         let pk_ty = table_catalog.primary_keys_type().clone();
 
-        // The rows already in the table must satisfy the new check.
         {
             let rows_arena: &ExecMetaArena<A> = plan_arena;
             let (transaction, table_codec) = arena.transaction_codec_mut();

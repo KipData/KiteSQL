@@ -393,8 +393,6 @@ impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for CheckExprRewriter<'_> {
         expr: &mut ScalarExpression,
         arena: &mut A,
     ) -> Result<bool, DatabaseError> {
-        // Window functions, table functions, correlated subqueries and `DEFAULT` are already
-        // rejected by the binder outside a query.
         let unsupported = match expr {
             ScalarExpression::ColumnRef { column, position } => {
                 *expr = ScalarExpression::InputRef {
@@ -894,8 +892,6 @@ where
         )
     }
 
-    /// Binds the column and table `CHECK` constraints, in that order, against the new columns.
-    /// Unnamed constraints are named `{table}_chk_{n}`.
     fn bind_create_checks(
         &mut self,
         table_name: &str,
@@ -962,7 +958,6 @@ where
     fn bind_check(&mut self, name: String, expr: &Expr) -> Result<CheckDef, DatabaseError> {
         let expr = self.binder.bind_expr(expr, self.arena)?;
         let mut expr = self.arena.alloc_expression(expr);
-        // Reports operands that cannot be compared or cast now rather than on the first write.
         expression::BindEvaluator.visit(&mut expr, self.arena)?;
         let ty = expr.return_type(self.arena);
         if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
@@ -1033,7 +1028,6 @@ where
                     is_primary = true;
                 }
                 ColumnOption::Unique => column_desc.set_unique(),
-                // Bound with the table's other checks by `bind_create_checks`.
                 ColumnOption::Check(_) if column_index.is_some() => (),
                 ColumnOption::Check(_) => {
                     return Err(DatabaseError::UnsupportedStmt(

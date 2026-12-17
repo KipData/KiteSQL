@@ -162,7 +162,6 @@ impl TableCatalog {
         })
     }
 
-    /// The first check whose expression reads the column at `position`.
     pub(crate) fn check_reading<A: MetaArena + ?Sized>(
         &self,
         position: usize,
