@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::table::{BoundCheck, DmlTable};
+use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
 #[cfg(feature = "spill")]
@@ -24,6 +24,7 @@ use crate::planner::operator::insert::InsertOperator;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
+use crate::types::constraint::CheckConstraint;
 use crate::types::index::Index;
 use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
@@ -140,7 +141,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 }
                 tuple[i] = value;
             }
-            BoundCheck::check_row(&table.checks, plan_arena, &*tuple)?;
+            CheckConstraint::check_row(&table.checks, plan_arena, &*tuple)?;
             tuple.set_pk(Some(Tuple::primary_projection(
                 &table.primary_key_indices,
                 &*tuple,

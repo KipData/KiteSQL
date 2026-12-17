@@ -99,6 +99,16 @@ create table t_bad (id int primary key, v int check (v in (select 1)))
 statement error
 create table t_bad (id int primary key, v int check (count(v) > 0))
 
+statement error check constraint `t_bad_chk_1` must be a boolean expression, not Integer
+create table t_bad (id int primary key, v int check (v + 1))
+
+# Checks are skipped on updates that leave their columns alone, so they must be deterministic.
+statement error check constraint `t_bad_chk_1` cannot contain non-deterministic functions
+create table t_bad (id int primary key, d date check (d >= current_date()))
+
+statement error check constraint `t_bad_chk_1` cannot contain non-deterministic functions
+create table t_bad (id int primary key, v int check (current_timestamp() is not null))
+
 statement error check constraint `c1` is specified more than once
 create table t_bad (id int primary key, v int, constraint c1 check (v > 0), constraint c1 check (v < 10))
 
@@ -112,9 +122,10 @@ drop table t_bad
 statement error
 alter table t_check add column extra int check (extra > 0)
 
-# A column a check reads cannot be dropped or change type; renaming keeps the check.
-statement error cannot drop column `qty`: check constraint `t_check_chk_1` reads it
-alter table t_check drop column qty
+# A column cannot be dropped while a check reads it together with other columns, and cannot
+# change type while any check reads it; renaming keeps the check.
+statement error cannot drop column `discount`: check constraint `t_check_chk_2` also reads other columns
+alter table t_check drop column discount
 
 statement error cannot change the type of column `price`: check constraint `price_positive` reads it
 alter table t_check alter column price type bigint
@@ -125,7 +136,7 @@ alter table t_check rename column qty to quantity
 statement error check constraint: `t_check_chk_1` is violated
 insert into t_check values (3, 'c', -1, 100, null)
 
-# Checks find their columns by id, so dropping an earlier column does not move them.
+# Dropping an earlier column moves the positions the checks read.
 statement ok
 alter table t_check drop column memo
 
@@ -144,6 +155,27 @@ select * from t_check
 1 11 200 5
 2 NULL NULL NULL
 3 1 10 10
+
+# The checks that read only a dropped column go with it; the others stay.
+statement ok
+alter table t_check drop column quantity
+
+statement ok
+insert into t_check values (4, 10, null)
+
+statement error check constraint: `price_positive` is violated
+insert into t_check values (5, 0, null)
+
+statement error check constraint: `t_check_chk_2` is violated
+insert into t_check values (5, 10, 11)
+
+query III rowsort
+select * from t_check
+----
+1 200 5
+2 NULL NULL
+3 10 10
+4 10 NULL
 
 statement ok
 drop table t_check

@@ -13,9 +13,10 @@
 // limitations under the License.
 
 use crate::binder::copy::ExtSource;
-use crate::catalog::{BoundCheck, TableId};
+use crate::catalog::TableId;
 use crate::planner::MetaArena;
 use crate::planner::{fmt_explain_list, fmt_table, Explain};
+use crate::types::constraint::CheckConstraint;
 use crate::types::tuple::Schema;
 use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
@@ -25,7 +26,7 @@ pub struct CopyFromFileOperator {
     pub table_id: TableId,
     pub source: ExtSource,
     pub schema_ref: Schema,
-    pub checks: Vec<BoundCheck>,
+    pub checks: Vec<CheckConstraint>,
     pub identity_zero_generates: bool,
 }
 

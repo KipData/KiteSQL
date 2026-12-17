@@ -30,7 +30,7 @@ use crate::ast::{
 };
 #[cfg(feature = "copy")]
 use crate::binder::copy::{ExtSource, FileFormat};
-use crate::catalog::{BoundCheck, ColumnCatalog, ColumnDesc, ColumnRef, TableName};
+use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableName};
 use crate::db::{
     BindSource, ConsumeMut, Database, DatabaseIter, Executor, OwnedPtr, State, Transaction,
     TransactionIter,
@@ -39,14 +39,13 @@ use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression;
 use crate::expression::agg::AggKind;
-use crate::expression::visitor::ExprVisitor;
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::expression::window::WindowFunctionKind;
 use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
 use crate::planner::operator::create_index::CreateIndexOperator;
-use crate::planner::operator::create_table::UniqueKey;
+use crate::planner::operator::create_table::{CheckDef, UniqueKey};
 use crate::planner::operator::join::{JoinCondition, JoinOperator as LJoinOperator, JoinType};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::project::ProjectOperator;
@@ -384,26 +383,32 @@ where
     arena: &'s mut PlanArena<'arena>,
 }
 
-/// Rejects what a `CHECK` expression cannot use: it reads only the row being written.
-struct CheckExprValidator<'a> {
+struct CheckExprRewriter<'a> {
     name: &'a str,
 }
 
-impl<A: MetaArena + ?Sized> ExprVisitor<A> for CheckExprValidator<'_> {
+impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for CheckExprRewriter<'_> {
     fn visit_expression(
         &mut self,
-        expr: &ScalarExpression,
-        _arena: &A,
+        expr: &mut ScalarExpression,
+        arena: &mut A,
     ) -> Result<bool, DatabaseError> {
+        // Window functions, table functions, correlated subqueries and `DEFAULT` are already
+        // rejected by the binder outside a query.
         let unsupported = match expr {
+            ScalarExpression::ColumnRef { column, position } => {
+                *expr = ScalarExpression::InputRef {
+                    position: *position,
+                    ty: arena.column(*column).datatype().clone(),
+                };
+                return Ok(false);
+            }
             ScalarExpression::Constant(value) if value.has_parameter() => "parameters",
             ScalarExpression::AggCall { .. } => "aggregate functions",
-            ScalarExpression::WindowCall(_) => "window functions",
-            ScalarExpression::TableFunction(_) => "table functions",
-            ScalarExpression::OuterParam { .. }
-            | ScalarExpression::OuterValue { .. }
-            | ScalarExpression::InitValue { .. } => "subqueries",
-            ScalarExpression::Empty => "DEFAULT",
+            ScalarExpression::ScalaFunction(function) if !function.inner.is_deterministic() => {
+                "non-deterministic functions"
+            }
+            ScalarExpression::InitValue { .. } => "subqueries",
             _ => return Ok(true),
         };
         Err(DatabaseError::UnsupportedStmt(format!(
@@ -868,7 +873,7 @@ where
         table_name: &str,
         columns: &[ColumnCatalog],
         create: &CreateTable,
-    ) -> Result<Vec<BoundCheck>, DatabaseError> {
+    ) -> Result<Vec<CheckDef>, DatabaseError> {
         let column_checks = create
             .columns
             .iter()
@@ -884,21 +889,20 @@ where
                 TableConstraint::Check(check) => Some(&**check),
                 _ => None,
             });
-        let constraints = column_checks.chain(table_checks).collect_vec();
-        if constraints.is_empty() {
+        let constraints = column_checks.chain(table_checks);
+        let len = constraints.clone().count();
+        if len == 0 {
             return Ok(Vec::new());
         }
 
         let source_id = self.arena.alloc_source();
-        let schema = columns
-            .iter()
-            .enumerate()
-            .map(|(position, column)| {
-                let mut column = column.clone();
-                column.set_source(source_id, position as ColumnId, false);
-                self.arena.alloc_column(column)
-            })
-            .collect();
+        let schema =
+            self.arena
+                .alloc_columns(columns.iter().enumerate().map(|(position, column)| {
+                    let mut column = column.clone();
+                    column.set_source(source_id, position as ColumnId, false);
+                    column
+                }));
         self.binder.context.add_bound_source(
             Cow::Owned(table_name.to_string()),
             None,
@@ -906,9 +910,8 @@ where
             Source::Schema(schema),
             self.arena,
         );
-        self.binder.context.step(QueryBindStep::Where);
 
-        let mut checks: Vec<BoundCheck> = Vec::with_capacity(constraints.len());
+        let mut checks: Vec<CheckDef> = Vec::with_capacity(len);
         let mut unnamed = 0;
         for constraint in constraints {
             let name = match &constraint.name {
@@ -927,16 +930,15 @@ where
             let mut expr = self.arena.alloc_expression(expr);
             // Reports operands that cannot be compared or cast now rather than on the first write.
             expression::BindEvaluator.visit(&mut expr, self.arena)?;
-            if !self.binder.context.sub_queries.is_empty()
-                || !self.binder.context.scalar_queries.is_empty()
-                || !self.binder.context.agg_calls.is_empty()
-            {
-                return Err(DatabaseError::UnsupportedStmt(format!(
-                    "check constraint `{name}` cannot contain subqueries or aggregate functions"
+            let ty = expr.return_type(self.arena);
+            if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "check constraint `{name}` must be a boolean expression, not {}",
+                    ty.as_ref()
                 )));
             }
-            CheckExprValidator { name: &name }.visit(expr, self.arena)?;
-            checks.push(BoundCheck { name, expr });
+            CheckExprRewriter { name: &name }.visit(&mut expr, self.arena)?;
+            checks.push(CheckDef { name, expr });
         }
         Ok(checks)
     }

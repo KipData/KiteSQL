@@ -93,7 +93,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 ))
             } else {
                 let schema_ref = table.columns().copied().collect();
-                let checks = self.bind_checks(table, arena, |_| true)?;
+                let checks = table.checks().cloned().collect();
                 Ok(LogicalPlan::new(
                     Operator::CopyFromFile(CopyFromFileOperator {
                         source: ext_source,

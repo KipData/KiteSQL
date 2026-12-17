@@ -63,7 +63,8 @@ impl ScalarExpression {
                 })?;
                 Ok(Cow::Borrowed(value))
             }
-            ScalarExpression::ColumnRef { position, .. } => {
+            ScalarExpression::ColumnRef { position, .. }
+            | ScalarExpression::InputRef { position, .. } => {
                 let Some(tuple) = tuple else {
                     return Ok(Cow::Owned(DataValue::Null));
                 };

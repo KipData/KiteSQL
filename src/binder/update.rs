@@ -20,7 +20,7 @@ use crate::planner::operator::update::UpdateOperator;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
 use crate::storage::StorageTransaction;
-use crate::types::{ColumnId, LogicalType};
+use crate::types::LogicalType;
 
 impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
     Binder<'_, '_, T, A, D>
@@ -66,20 +66,20 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             .any(|position| is_updated(*position));
         // Only the indexes over an updated column, or all of them when the primary key
         // changes, need their keys rewritten.
-        let reads_updated = |column_ids: &[ColumnId]| {
-            column_ids.iter().any(|column_id| {
-                table_catalog
-                    .get_column_by_id(column_id)
-                    .is_some_and(|(position, _)| is_updated(position))
-            })
-        };
         let mut table = table_catalog.dml_table(arena, |index| {
-            updates_primary_key || reads_updated(&index.column_ids)
+            updates_primary_key
+                || index.column_ids.iter().any(|column_id| {
+                    table_catalog
+                        .get_column_by_id(column_id)
+                        .is_some_and(|(position, _)| is_updated(position))
+                })
         })?;
         // A check over columns the update leaves alone still holds for the new row.
-        table.checks = self.bind_checks(table_catalog, arena, |check| {
-            reads_updated(&check.column_ids)
-        })?;
+        for check in table_catalog.checks() {
+            if check.reads(arena, is_updated)? {
+                table.checks.push(check.clone());
+            }
+        }
         Ok(LogicalPlan::new(
             Operator::Update(UpdateOperator { table, value_exprs }),
             Childrens::Only(Box::new(input)),

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::binder::copy::FileFormat;
-use crate::catalog::table::BoundCheck;
 use crate::errors::DatabaseError;
 use crate::execution::dml::insert::Identity;
 use crate::execution::{ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor};
@@ -21,6 +20,7 @@ use crate::iter_ext::Itertools;
 use crate::planner::operator::copy_from_file::CopyFromFileOperator;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
+use crate::types::constraint::CheckConstraint;
 use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
 use std::fs::File;
@@ -113,7 +113,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CopyFromFile<'a> {
             if let Some(identity) = identity.as_mut() {
                 identity.fill_row(&mut chunk)?;
             }
-            BoundCheck::check_row(&op.checks, plan_arena, &chunk)?;
+            CheckConstraint::check_row(&op.checks, plan_arena, &chunk)?;
             chunk.set_pk(Some(Tuple::primary_projection(
                 table.primary_key_indices(),
                 &chunk,

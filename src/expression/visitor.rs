@@ -86,6 +86,13 @@ pub trait ExprVisitor<A: MetaArena + ?Sized>: Sized {
     ) -> Result<(), DatabaseError> {
         Ok(())
     }
+    fn visit_input_ref(
+        &mut self,
+        _position: usize,
+        _ty: &LogicalType,
+    ) -> Result<(), DatabaseError> {
+        Ok(())
+    }
     fn visit_alias(
         &mut self,
         expr: ExprRef,
@@ -331,6 +338,7 @@ pub fn walk_expr<A: MetaArena + ?Sized, V: ExprVisitor<A>>(
         ScalarExpression::ColumnRef { column, position } => {
             visitor.visit_column_ref(column, *position)
         }
+        ScalarExpression::InputRef { position, ty } => visitor.visit_input_ref(*position, ty),
         ScalarExpression::Alias { expr, alias } => visitor.visit_alias(*expr, alias, arena),
         ScalarExpression::TypeCast {
             expr,

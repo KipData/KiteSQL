@@ -2499,7 +2499,7 @@ pub(crate) mod test {
 
         let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
         kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
-        // The checks find their columns by id after an earlier column is dropped.
+        // The checks still read the right columns after an earlier column is dropped.
         kite_sql.ddl("alter table t_check drop column memo")?;
         assert_eq!(
             violation(
@@ -2520,6 +2520,21 @@ pub(crate) mod test {
         kite_sql
             .run("insert into t_check values (2, 'ab', 2)")?
             .done()?;
+
+        // Dropping `name` drops the check that reads only it; the rest survive a reopen.
+        kite_sql.ddl("alter table t_check drop column name")?;
+        drop(kite_sql);
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into t_check values (3, 0)")
+                    .and_then(|iter| iter.done())
+            ),
+            "v_positive"
+        );
+        kite_sql.run("insert into t_check values (3, 3)")?.done()?;
 
         Ok(())
     }

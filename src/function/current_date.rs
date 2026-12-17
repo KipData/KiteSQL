@@ -62,6 +62,10 @@ impl ScalarFunctionImpl for CurrentDate {
         &LogicalType::Date
     }
 
+    fn is_deterministic(&self) -> bool {
+        false
+    }
+
     fn summary(&self) -> &FunctionSummary {
         &self.summary
     }

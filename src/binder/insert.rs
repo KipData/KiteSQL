@@ -15,7 +15,7 @@
 use crate::ast::SelectItem;
 use crate::binder::{Binder, QueryBindStep};
 use crate::catalog::table::DmlTable;
-use crate::catalog::{BoundCheck, CheckConstraint, ColumnRef, TableCatalog};
+use crate::catalog::ColumnRef;
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
@@ -23,7 +23,6 @@ use crate::planner::operator::insert::InsertOperator;
 use crate::planner::operator::values::ValuesOperator;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
-use crate::serdes::ReferenceDecodeContext;
 use crate::storage::StorageTransaction;
 use crate::types::tuple::Schema;
 use crate::types::value::DataValue;
@@ -43,7 +42,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             .table(table_name)?
             .ok_or(DatabaseError::TableNotFound)?;
         let mut table = catalog.dml_table(arena, |_| true)?;
-        table.checks = self.bind_checks(catalog, arena, |_| true)?;
+        table.checks = catalog.checks().cloned().collect();
         let mut sources = vec![None; table.columns.len()];
         for (position, target) in targets.iter().enumerate() {
             let column = arena.column(*target);
@@ -147,29 +146,6 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             ));
         }
         Ok(returning)
-    }
-
-    /// The `CHECK` constraints of `table` that `keep` picks, bound against its rows.
-    pub(crate) fn bind_checks(
-        &self,
-        table: &TableCatalog,
-        arena: &mut PlanArena<'_>,
-        keep: impl Fn(&CheckConstraint) -> bool,
-    ) -> Result<Vec<BoundCheck>, DatabaseError> {
-        if table.checks().is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut context = ReferenceDecodeContext::<T>::with_functions(
-            self.context.scala_functions,
-            self.context.table_functions,
-            self.context.aggregate_functions,
-        );
-        table
-            .checks()
-            .iter()
-            .filter(|check| keep(check))
-            .map(|check| check.bind(table, &mut context, arena))
-            .collect()
     }
 
     fn insert_default(
