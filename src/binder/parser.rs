@@ -553,6 +553,34 @@ where
             } => self
                 .binder
                 .bind_drop_column(&table_name, column_name.value.clone(), *if_exists),
+            AlterTableOperation::AddConstraint(TableConstraint::Check(check)) => {
+                let check = self.bind_add_check(&table_name, check)?;
+                self.binder.bind_add_constraint(&table_name, check)
+            }
+            AlterTableOperation::AddConstraint(_) => Err(DatabaseError::UnsupportedStmt(
+                "ALTER TABLE ADD CONSTRAINT only supports CHECK".to_string(),
+            )),
+            AlterTableOperation::DropConstraint { name, if_exists } => {
+                // MySQL's DROP CONSTRAINT drops a CHECK or a UNIQUE index of that name.
+                let name = lower_ident(name).into_owned();
+                let is_index = {
+                    let table = self
+                        .binder
+                        .context
+                        .table(&table_name)?
+                        .ok_or(DatabaseError::TableNotFound)?;
+                    table.constraint(&name).is_none()
+                        && table
+                            .indexes()
+                            .any(|index| self.arena.index(*index).name == name)
+                };
+                if is_index {
+                    self.binder.bind_drop_index(table_name, name, *if_exists)
+                } else {
+                    self.binder
+                        .bind_drop_constraint(&table_name, name, *if_exists)
+                }
+            }
             AlterTableOperation::RenameColumn {
                 old_column_name,
                 new_column_name,
@@ -926,21 +954,63 @@ where
                     "check constraint `{name}` is specified more than once"
                 )));
             }
-            let expr = self.binder.bind_expr(&constraint.expr, self.arena)?;
-            let mut expr = self.arena.alloc_expression(expr);
-            // Reports operands that cannot be compared or cast now rather than on the first write.
-            expression::BindEvaluator.visit(&mut expr, self.arena)?;
-            let ty = expr.return_type(self.arena);
-            if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
-                return Err(DatabaseError::InvalidValue(format!(
-                    "check constraint `{name}` must be a boolean expression, not {}",
-                    ty.as_ref()
-                )));
-            }
-            CheckExprRewriter { name: &name }.visit(&mut expr, self.arena)?;
-            checks.push(CheckDef { name, expr });
+            checks.push(self.bind_check(name, &constraint.expr)?);
         }
         Ok(checks)
+    }
+
+    fn bind_check(&mut self, name: String, expr: &Expr) -> Result<CheckDef, DatabaseError> {
+        let expr = self.binder.bind_expr(expr, self.arena)?;
+        let mut expr = self.arena.alloc_expression(expr);
+        // Reports operands that cannot be compared or cast now rather than on the first write.
+        expression::BindEvaluator.visit(&mut expr, self.arena)?;
+        let ty = expr.return_type(self.arena);
+        if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "check constraint `{name}` must be a boolean expression, not {}",
+                ty.as_ref()
+            )));
+        }
+        CheckExprRewriter { name: &name }.visit(&mut expr, self.arena)?;
+        Ok(CheckDef { name, expr })
+    }
+
+    fn bind_add_check(
+        &mut self,
+        table_name: &str,
+        check: &crate::ast::CheckConstraint,
+    ) -> Result<CheckDef, DatabaseError> {
+        let table = self
+            .binder
+            .context
+            .table(table_name)?
+            .ok_or(DatabaseError::TableNotFound)?;
+        let name = match &check.name {
+            Some(name) => lower_ident(name).into_owned(),
+            None => {
+                let mut n = 1;
+                loop {
+                    let name = format!("{table_name}_chk_{n}");
+                    if table.constraint(&name).is_none() {
+                        break name;
+                    }
+                    n += 1;
+                }
+            }
+        };
+        if table.constraint(&name).is_some() {
+            return Err(DatabaseError::InvalidValue(format!(
+                "constraint `{name}` already exists"
+            )));
+        }
+        self.binder.context.add_bound_source(
+            Cow::Owned(table_name.to_string()),
+            None,
+            None,
+            Source::Table(table),
+            self.arena,
+        );
+        self.bind_check(name, &check.expr)
     }
 
     fn bind_column(

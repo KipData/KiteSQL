@@ -140,6 +140,12 @@ impl TableCatalog {
         &self.constraints
     }
 
+    pub(crate) fn constraint(&self, name: &str) -> Option<&Constraint> {
+        self.constraints
+            .iter()
+            .find(|constraint| constraint.name() == name)
+    }
+
     pub(crate) fn add_check(&mut self, name: String, expr: ExprRef) -> &Constraint {
         let id = self
             .constraints

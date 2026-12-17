@@ -795,6 +795,8 @@ impl ColumnPruning {
             | Operator::AddColumn(_)
             | Operator::ChangeColumn(_)
             | Operator::DropColumn(_)
+            | Operator::AddConstraint(_)
+            | Operator::DropConstraint(_)
             | Operator::Describe(_) => {
                 outcome.removed_positions.truncate(output_start);
             }

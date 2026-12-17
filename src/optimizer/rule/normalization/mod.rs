@@ -147,6 +147,8 @@ impl NormalizationRuleRootTag {
             | Operator::AddColumn(_)
             | Operator::ChangeColumn(_)
             | Operator::DropColumn(_)
+            | Operator::AddConstraint(_)
+            | Operator::DropConstraint(_)
             | Operator::CreateTable(_)
             | Operator::CreateIndex(_)
             | Operator::CreateView(_)

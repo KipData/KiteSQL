@@ -429,6 +429,8 @@ impl LogicalPlan {
             Operator::AddColumn(_) => Self::dummy_schema(arena, ["ADD COLUMN SUCCESS"]),
             Operator::ChangeColumn(_) => Self::dummy_schema(arena, ["CHANGE COLUMN SUCCESS"]),
             Operator::DropColumn(_) => Self::dummy_schema(arena, ["DROP COLUMN SUCCESS"]),
+            Operator::AddConstraint(_) => Self::dummy_schema(arena, ["ADD CONSTRAINT SUCCESS"]),
+            Operator::DropConstraint(_) => Self::dummy_schema(arena, ["DROP CONSTRAINT SUCCESS"]),
             Operator::CreateTable(_) => Self::dummy_schema(arena, ["CREATE TABLE SUCCESS"]),
             Operator::CreateIndex(_) => Self::dummy_schema(arena, ["CREATE INDEX SUCCESS"]),
             Operator::CreateView(_) => Self::dummy_schema(arena, ["CREATE VIEW SUCCESS"]),

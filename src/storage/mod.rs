@@ -799,6 +799,51 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(())
     }
 
+    async fn add_check(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table_name: &str,
+        check: &CheckDef,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<TableCatalog, DatabaseError> {
+        let mut table = self
+            .load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)?;
+        self.create_checks(
+            table_codec,
+            plan_arena,
+            &mut table,
+            std::slice::from_ref(check),
+        )?;
+        Ok(table)
+    }
+
+    async fn drop_constraint(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table_name: &str,
+        constraint_name: &str,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<Option<TableCatalog>, DatabaseError> {
+        let table = self
+            .load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)?;
+        let Some(constraint_id) = table.constraint(constraint_name).map(Constraint::id) else {
+            return Ok(None);
+        };
+        table_codec.with_constraint(table.id(), constraint_id, None, plan_arena, |key, _| {
+            self.remove(key)
+        })?;
+        self.load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)
+            .map(Some)
+    }
+
     /// The table or view registered under `table_name`.
     async fn root_table(
         &self,

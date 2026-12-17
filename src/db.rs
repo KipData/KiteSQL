@@ -2536,6 +2536,22 @@ pub(crate) mod test {
         );
         kite_sql.run("insert into t_check values (3, 3)")?.done()?;
 
+        // Checks added and dropped by ALTER TABLE survive a reopen as well.
+        kite_sql.ddl("alter table t_check add constraint id_small check (id < 10)")?;
+        kite_sql.ddl("alter table t_check drop constraint v_positive")?;
+        drop(kite_sql);
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into t_check values (10, 1)")
+                    .and_then(|iter| iter.done())
+            ),
+            "id_small"
+        );
+        kite_sql.run("insert into t_check values (4, 0)")?.done()?;
+
         Ok(())
     }
 

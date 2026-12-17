@@ -34,6 +34,12 @@ impl Constraint {
             Constraint::Check(check) => check.id,
         }
     }
+
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Constraint::Check(check) => &check.name,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
@@ -106,11 +112,21 @@ impl CheckConstraint {
         row: &T,
     ) -> Result<(), DatabaseError> {
         for check in checks {
-            let value = arena.expression(check.expr).eval(arena, Some(row))?;
-            if matches!(value.as_ref(), DataValue::Boolean(false)) {
-                return Err(DatabaseError::CheckViolation(check.name.clone()));
-            }
+            check_expr(&check.name, check.expr, arena, row)?;
         }
         Ok(())
     }
+}
+
+pub(crate) fn check_expr<T: Input + ?Sized>(
+    name: &str,
+    expr: ExprRef,
+    arena: &(dyn MetaArena + '_),
+    row: &T,
+) -> Result<(), DatabaseError> {
+    let value = arena.expression(expr).eval(arena, Some(row))?;
+    if matches!(value.as_ref(), DataValue::Boolean(false)) {
+        return Err(DatabaseError::CheckViolation(name.to_string()));
+    }
+    Ok(())
 }

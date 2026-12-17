@@ -188,3 +188,78 @@ insert into t_check values (1, -1)
 
 statement ok
 drop table t_check
+
+# ALTER TABLE ADD CONSTRAINT checks the rows already in the table; DROP CONSTRAINT removes a
+# check, which also lets a column it read with others be dropped.
+statement ok
+create table t_alter (id int primary key, a int, b int check (b > 0))
+
+statement ok
+insert into t_alter values (1, 5, 1), (2, -1, 2)
+
+statement error check constraint: `a_positive` is violated
+alter table t_alter add constraint a_positive check (a > 0)
+
+statement ok
+insert into t_alter values (3, -2, 3)
+
+statement ok
+alter table t_alter add check (a < 100)
+
+statement error check constraint: `t_alter_chk_2` is violated
+insert into t_alter values (4, 100, 4)
+
+statement error constraint `t_alter_chk_1` already exists
+alter table t_alter add constraint t_alter_chk_1 check (a < 10)
+
+statement ok
+alter table t_alter add constraint a_b check (a < b + 10)
+
+statement error cannot drop column `a`: check constraint `a_b` also reads other columns
+alter table t_alter drop column a
+
+statement ok
+alter table t_alter drop constraint a_b
+
+statement ok
+alter table t_alter drop column a
+
+statement error check constraint: `t_alter_chk_1` is violated
+insert into t_alter values (4, 0)
+
+statement ok
+alter table t_alter drop constraint t_alter_chk_1
+
+statement ok
+insert into t_alter values (4, 0)
+
+statement error constraint `t_alter_chk_1` of table `t_alter` does not exist
+alter table t_alter drop constraint t_alter_chk_1
+
+statement ok
+alter table t_alter drop constraint if exists t_alter_chk_1
+
+statement ok
+alter table t_alter add check (b < 10)
+
+statement error check constraint: `t_alter_chk_1` is violated
+update t_alter set b = 10 where id = 1
+
+# ADD CONSTRAINT UNIQUE still builds an index, and DROP CONSTRAINT drops it by name.
+statement ok
+alter table t_alter add constraint u unique (b)
+
+statement ok
+alter table t_alter drop constraint u
+
+statement error cannot contain non-deterministic functions
+alter table t_alter add check (current_date() is not null)
+
+statement error
+alter table t_alter add check (b in (select 1))
+
+statement error
+alter table t_alter add check (w > 0)
+
+statement ok
+drop table t_alter

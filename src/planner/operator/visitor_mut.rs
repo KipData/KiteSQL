@@ -295,6 +295,20 @@ pub trait OperatorVisitorMut<'a>: Sized {
         Ok(())
     }
 
+    fn visit_add_constraint(
+        &mut self,
+        _op: &'a mut AddConstraintOperator,
+    ) -> Result<(), DatabaseError> {
+        Ok(())
+    }
+
+    fn visit_drop_constraint(
+        &mut self,
+        _op: &'a mut DropConstraintOperator,
+    ) -> Result<(), DatabaseError> {
+        Ok(())
+    }
+
     fn visit_create_table(
         &mut self,
         _op: &'a mut CreateTableOperator,
@@ -622,6 +636,8 @@ pub fn walk_mut_operator<'a, V: OperatorVisitorMut<'a>>(
         Operator::AddColumn(op) => visitor.visit_add_column(op),
         Operator::ChangeColumn(op) => visitor.visit_change_column(op),
         Operator::DropColumn(op) => visitor.visit_drop_column(op),
+        Operator::AddConstraint(op) => visitor.visit_add_constraint(op),
+        Operator::DropConstraint(op) => visitor.visit_drop_constraint(op),
         Operator::CreateTable(op) => visitor.visit_create_table(op),
         Operator::CreateIndex(op) => visitor.visit_create_index(op, children),
         Operator::CreateView(op) => visitor.visit_create_view(op),

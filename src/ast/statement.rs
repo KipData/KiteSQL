@@ -189,6 +189,11 @@ pub enum AlterTableOperation {
         column_name: Ident,
         if_exists: bool,
     },
+    AddConstraint(TableConstraint),
+    DropConstraint {
+        name: Ident,
+        if_exists: bool,
+    },
     RenameColumn {
         old_column_name: Ident,
         new_column_name: Ident,

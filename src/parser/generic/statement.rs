@@ -287,22 +287,7 @@ impl Lower<'_> {
         let constraints = create
             .constraints
             .into_iter()
-            .map(|constraint| match constraint {
-                TableConstraint::PrimaryKey(primary) => self
-                    .key_columns(primary.columns)
-                    .map(ast::TableConstraint::PrimaryKey),
-                TableConstraint::Unique(unique) => {
-                    check_unique_nulls(unique.nulls_distinct)?;
-                    self.key_columns(unique.columns)
-                        .map(ast::TableConstraint::Unique)
-                }
-                TableConstraint::Check(check) => self
-                    .check_constraint(check, None)
-                    .map(|check| ast::TableConstraint::Check(Box::new(check))),
-                constraint => Err(unsupported(format!(
-                    "`CreateTable` does not currently support this constraint: {constraint:?}"
-                ))),
-            })
+            .map(|constraint| self.table_constraint(constraint))
             .collect::<Result<_, _>>()?;
 
         Ok(ast::CreateTable {
@@ -432,6 +417,28 @@ impl Lower<'_> {
         Ok(changes)
     }
 
+    fn table_constraint(
+        &self,
+        constraint: TableConstraint,
+    ) -> Result<ast::TableConstraint, DatabaseError> {
+        match constraint {
+            TableConstraint::PrimaryKey(primary) => self
+                .key_columns(primary.columns)
+                .map(ast::TableConstraint::PrimaryKey),
+            TableConstraint::Unique(unique) => {
+                check_unique_nulls(unique.nulls_distinct)?;
+                self.key_columns(unique.columns)
+                    .map(ast::TableConstraint::Unique)
+            }
+            TableConstraint::Check(check) => self
+                .check_constraint(check, None)
+                .map(|check| ast::TableConstraint::Check(Box::new(check))),
+            constraint => Err(unsupported(format!(
+                "this constraint is not supported: {constraint:?}"
+            ))),
+        }
+    }
+
     fn alter_table_operation(
         &self,
         table: &ast::ObjectName,
@@ -458,6 +465,28 @@ impl Lower<'_> {
                     if_exists,
                 }
             }
+            AlterTableOperation::AddConstraint {
+                constraint,
+                not_valid,
+            } => {
+                if not_valid {
+                    return Err(unsupported("ADD CONSTRAINT ... NOT VALID"));
+                }
+                match constraint {
+                    TableConstraint::Check(_) => {
+                        ast::AlterTableOperation::AddConstraint(self.table_constraint(constraint)?)
+                    }
+                    constraint => self.add_index(constraint)?,
+                }
+            }
+            AlterTableOperation::DropConstraint {
+                if_exists,
+                name,
+                drop_behavior: None,
+            } => ast::AlterTableOperation::DropConstraint {
+                name: self.ident(name),
+                if_exists,
+            },
             AlterTableOperation::RenameColumn {
                 old_column_name,
                 new_column_name,
@@ -549,21 +578,9 @@ impl Lower<'_> {
             } => ast::AlterTableOperation::RenameTable {
                 new_name: self.object_name(new_name)?,
             },
-            AlterTableOperation::AddConstraint {
-                constraint,
-                not_valid: false,
-            } => self.add_index(constraint)?,
             AlterTableOperation::DropIndex { name } => ast::AlterTableOperation::DropIndex {
                 name: self.ident(name),
                 if_exists: false,
-            },
-            AlterTableOperation::DropConstraint {
-                if_exists,
-                name,
-                drop_behavior: None,
-            } => ast::AlterTableOperation::DropIndex {
-                name: self.ident(name),
-                if_exists,
             },
             AlterTableOperation::DropPrimaryKey { .. } => {
                 return Err(unsupported(
@@ -848,6 +865,9 @@ mod tests {
             ast::AlterTableOperation::DropColumn { column_name, .. } => {
                 format!("drop column {column_name}")
             }
+            ast::AlterTableOperation::DropConstraint { name, if_exists } => {
+                format!("drop constraint {name} if exists: {if_exists}")
+            }
             operation => format!("{operation:?}"),
         }));
         operations
@@ -916,7 +936,7 @@ mod tests {
                 "alter table t1 drop constraint if exists uk, drop column c4",
                 vec![
                     "table t1",
-                    "drop index uk if exists: true",
+                    "drop constraint uk if exists: true",
                     "drop column c4",
                 ],
             ),
@@ -932,7 +952,7 @@ mod tests {
             ),
             ("alter table t1 add primary key (c1)", "ADD PRIMARY KEY"),
             (
-                "alter table t1 add constraint c check (c1 > 0)",
+                "alter table t1 add constraint c foreign key (c1) references t2 (c1)",
                 "adding this constraint",
             ),
         ] {
