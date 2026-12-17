@@ -263,3 +263,22 @@ alter table t_alter add check (w > 0)
 
 statement ok
 drop table t_alter
+
+# A multi-action ALTER TABLE is atomic: a CHECK added before a failing action is not kept.
+statement ok
+create table t_multi (id int primary key, b int)
+
+statement error
+alter table t_multi add check (b < 10), drop column missing_column
+
+statement ok
+insert into t_multi values (1, 50)
+
+statement ok
+alter table t_multi add column c int default 1, add check (c > 0)
+
+statement error check constraint
+insert into t_multi values (2, 1, 0)
+
+statement ok
+drop table t_multi
