@@ -1188,6 +1188,9 @@ mod tests {
         ("alter table t add column m int", ""),
         ("alter table t rename column m to k", ""),
         ("alter table t drop column k", ""),
+        ("alter table t rename to t2", ""),
+        ("select * from t2 order by id", ""),
+        ("alter table t2 rename to t", ""),
         ("delete from t where id = 2", ""),
         ("select * from t order by id", ""),
         (

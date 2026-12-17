@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::Binder;
-use crate::catalog::ColumnCatalog;
+use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::alter_table::add_column::AddColumnOperator;
@@ -21,6 +21,7 @@ use crate::planner::operator::alter_table::change_column::{
     ChangeColumnOperator, DefaultChange, NotNullChange,
 };
 use crate::planner::operator::alter_table::drop_column::DropColumnOperator;
+use crate::planner::operator::alter_table::rename_table::RenameTableOperator;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
@@ -57,6 +58,17 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 if_exists,
                 column_name,
             }),
+            Childrens::None,
+        ))
+    }
+
+    pub(crate) fn bind_rename_table(
+        &mut self,
+        old_name: TableName,
+        new_name: TableName,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        Ok(LogicalPlan::new(
+            Operator::RenameTable(RenameTableOperator { old_name, new_name }),
             Childrens::None,
         ))
     }

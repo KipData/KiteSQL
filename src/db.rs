@@ -851,6 +851,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     }
 
     fn recycle_table_arena(&mut self) -> Result<(), DatabaseError> {
+        debug_assert!(!self.table_arena.borrow().is_staged());
         let mut live_columns = HashSet::new();
         {
             let mut live = |column: &crate::catalog::ColumnRef| {
@@ -1062,6 +1063,13 @@ impl DDLApply {
                 state.table_arena.borrow_mut().insert_table(table);
                 catalog_changed = true;
             }
+            DDLApply::RenameTable { old_name, table } => {
+                let table = table.transplant_to_table_arena(plan_arena)?;
+                let arena = state.table_arena.borrow_mut();
+                arena.names.remove(&old_name);
+                arena.insert_table(table);
+                catalog_changed = true;
+            }
             DDLApply::DropTable { name } => {
                 let arena = state.table_arena.borrow_mut();
                 if let Some(meta) = arena.names.remove(&name) {
@@ -1113,24 +1121,25 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
         build: F,
     ) -> Result<(), DatabaseError>
     where
-        A: AsRef<[(usize, LogicalType)]>,
+        A: AsRef<[(usize, LogicalType)]> + Copy,
         F: for<'a, 'txn, 'bind> FnOnce(
             &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
             &mut PlanArena<'a>,
         ) -> Result<LogicalPlan, DatabaseError>,
     {
-        self.execute_mut_with(context, params, build, ()).await
+        self.execute_mut_with(context, params, [build], ()).await
     }
 
-    pub(crate) async fn execute_mut_with<A, F, C>(
+    pub(crate) async fn execute_mut_with<A, I, F, C>(
         &mut self,
         context: &str,
         params: A,
-        build: F,
+        builds: I,
         consume: C,
     ) -> Result<C::Output, DatabaseError>
     where
-        A: AsRef<[(usize, LogicalType)]>,
+        A: AsRef<[(usize, LogicalType)]> + Copy,
+        I: IntoIterator<Item = F>,
         F: for<'a, 'txn, 'bind> FnOnce(
             &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
             &mut PlanArena<'a>,
@@ -1141,40 +1150,44 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             self.storage
                 .transaction_with_isolation(self.transaction_isolation, false)?,
         );
+        self.state.table_arena.borrow_mut().stage();
+        self.state.meta_cache.stage();
         let state = TxnPtr::new(std::ptr::from_mut(&mut self.state));
-        let (plan_arena, executor) = match unsafe {
-            (&mut *state.get())
-                .execute_mut(&mut *transaction.get(), params, build)
-                .await
-        } {
-            Ok(result) => result,
-            Err(err) => return Err(err.with_sql_context(context)),
-        };
-        let (result, mut plan_arena, apply) = match async {
-            let mut iter = TransactionIter::new(plan_arena, executor);
-            let result = consume.consume(&mut iter).await?;
-            let (arena, apply) = iter.done_with_ddl_apply().await?;
-            Ok::<_, DatabaseError>((result, arena, apply))
-        }
-        .await
-        {
-            Ok(result) => result,
-            Err(err) => return Err(err.with_sql_context(context)),
-        };
-
-        if let Err(err) = unsafe { transaction.into_inner() }.commit().await {
-            return Err(err.with_sql_context(context));
-        }
-
         let mut catalog_changed = false;
-        for apply in apply {
-            catalog_changed |= unsafe { apply.apply_to(&mut *state.get(), &mut plan_arena) }
-                .map_err(|err| err.with_sql_context(context))?;
+        let result = async {
+            let mut builds = builds.into_iter().peekable();
+            let mut consume = Some(consume);
+            let mut result = None;
+            while let Some(build) = builds.next() {
+                let (plan_arena, executor) = unsafe {
+                    (&mut *state.get())
+                        .execute_mut(&mut *transaction.get(), params, build)
+                        .await?
+                };
+                let mut iter = TransactionIter::new(plan_arena, executor);
+                if builds.peek().is_none() {
+                    if let Some(consume) = consume.take() {
+                        result = Some(consume.consume(&mut iter).await?);
+                    }
+                }
+                let (mut plan_arena, apply) = iter.done_with_ddl_apply().await?;
+                for apply in apply {
+                    catalog_changed |=
+                        unsafe { apply.apply_to(&mut *state.get(), &mut plan_arena) }?;
+                }
+            }
+            let result = result.ok_or(DatabaseError::EmptyStatement)?;
+            unsafe { transaction.into_inner() }.commit().await?;
+            Ok::<_, DatabaseError>(result)
         }
+        .await;
+
+        self.state.table_arena.borrow_mut().finish(result.is_ok());
+        self.state.meta_cache.finish(result.is_ok());
         if catalog_changed {
-            unsafe { (&mut *state.get()).recycle_table_arena() }?;
+            self.state.recycle_table_arena()?;
         }
-        Ok(result)
+        result.map_err(|err| err.with_sql_context(context))
     }
 
     pub async fn analyze(&mut self, table_name: impl AsRef<str>) -> Result<(), DatabaseError> {
@@ -3129,6 +3142,39 @@ pub(crate) mod test {
             other => panic!("unexpected error type: {other:?}"),
         }
 
+        Ok(())
+    }
+
+    /// A failed multi-action ALTER TABLE leaves both the catalog and storage as they were.
+    #[cfg(feature = "rocksdb")]
+    #[test]
+    fn failed_multi_action_alter_table_changes_nothing() -> Result<(), DatabaseError> {
+        fn column_count<I: ResultIter>(iter: I) -> Result<usize, DatabaseError> {
+            let len = iter.schema(|schema| schema.len());
+            iter.done()?;
+            Ok(len)
+        }
+
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        {
+            let mut db = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            db.ddl("create table t (id int primary key, v int)")?;
+            db.run("insert into t values (1, null)")?.done()?;
+            assert!(matches!(
+                db.ddl("alter table t rename to t2, add column w int default 0, alter column v set not null"),
+                Err(DatabaseError::NotNull { .. })
+            ));
+            assert_eq!(column_count(db.run("select * from t")?)?, 2);
+            assert!(db.run("select * from t2").is_err());
+        }
+
+        let mut db = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        db.load(CatalogKind::Table("t".into()))?;
+        assert_eq!(column_count(db.run("select * from t")?)?, 2);
+        assert!(matches!(
+            db.load(CatalogKind::Table("t2".into())),
+            Err(DatabaseError::TableNotFound)
+        ));
         Ok(())
     }
 

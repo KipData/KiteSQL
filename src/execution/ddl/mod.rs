@@ -21,6 +21,7 @@ pub(crate) mod drop_column;
 pub(crate) mod drop_index;
 pub(crate) mod drop_table;
 pub(crate) mod drop_view;
+pub(crate) mod rename_table;
 pub(crate) mod truncate;
 
 use crate::catalog::TableId;

@@ -536,8 +536,9 @@ const DUMMY_COLUMN_NAMES: [&str; DUMMY_COLUMN_COUNT] = [
     "TRUNCATE TABLE SUCCESS",
     "COPY FROM SOURCE",
     "COPY TO TARGET",
+    "RENAME TABLE SUCCESS",
 ];
-const DUMMY_COLUMN_COUNT: usize = 25;
+const DUMMY_COLUMN_COUNT: usize = 26;
 const DUMMY_COLUMN_BASE: usize = usize::MAX - DUMMY_COLUMN_COUNT + 1;
 
 impl TableArenaCell {
@@ -595,6 +596,22 @@ impl TableArena {
 
     pub(crate) fn insert_view(&mut self, view_id: TableId, view: View) {
         self.names.insert_view(&mut self.views, view_id, view);
+    }
+
+    pub(crate) fn is_staged(&self) -> bool {
+        self.tables.is_staged()
+    }
+
+    pub(crate) fn stage(&mut self) {
+        self.names.stage();
+        self.tables.stage();
+        self.views.stage();
+    }
+
+    pub(crate) fn finish(&mut self, merge: bool) {
+        self.names.finish(merge);
+        self.tables.finish(merge);
+        self.views.finish(merge);
     }
 
     pub(crate) fn alloc_dummy(&self, name: &str) -> ColumnRef {

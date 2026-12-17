@@ -23,10 +23,10 @@ use crate::ast::CopySource;
 use crate::ast::{
     attach_span_if_absent, AlterColumnOperation, AlterTable, AlterTableOperation, Assignment,
     AssignmentTarget, ChangeColumnOption, ColumnDef, ColumnOption, Copy, CreateIndex, CreateTable,
-    CreateView, Cte, Delete, Expr, Function, FunctionArg, Ident, Insert, Join, JoinConstraint,
-    JoinOperator, KeyColumn, Limit, ObjectName, ObjectType, OrderByExpr, Query, Select, SelectItem,
-    SetExpr, SetOperator, Statement, TableAlias, TableConstraint, TableFactor, TableWithJoins,
-    Update, Value, ValueWithSpan, WindowSpec,
+    CreateView, Cte, Delete, Expr, Function, FunctionArg, Ident, IndexColumn, Insert, Join,
+    JoinConstraint, JoinOperator, KeyColumn, Limit, ObjectName, ObjectType, OrderByExpr, Query,
+    Select, SelectItem, SetExpr, SetOperator, Statement, TableAlias, TableConstraint, TableFactor,
+    TableWithJoins, Update, Value, ValueWithSpan, WindowSpec,
 };
 #[cfg(feature = "copy")]
 use crate::binder::copy::{ExtSource, FileFormat};
@@ -121,6 +121,41 @@ fn statement_is_read_only(statement: &Statement) -> Result<bool, DatabaseError> 
     })
 }
 
+fn statement_steps(statement: Statement) -> impl Iterator<Item = Statement> {
+    let (alter, other) = match statement {
+        Statement::AlterTable(alter) => (Some(*alter), None),
+        statement => (None, Some(statement)),
+    };
+    let actions = alter.into_iter().flat_map(|alter| {
+        let AlterTable {
+            mut name,
+            operations,
+        } = alter;
+        operations.into_iter().map(move |operation| {
+            let table_name = match &operation {
+                AlterTableOperation::RenameTable { new_name } => {
+                    std::mem::replace(&mut name, new_name.clone())
+                }
+                _ => name.clone(),
+            };
+            Statement::AlterTable(Box::new(AlterTable {
+                name: table_name,
+                operations: vec![operation],
+            }))
+        })
+    });
+    other.into_iter().chain(actions)
+}
+
+fn bind_action<S: Storage, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>(
+    statement: Statement,
+) -> impl for<'a, 'txn, 'bind> FnOnce(
+    &mut Binder<'bind, '_, S::TransactionType<'txn>, A, D>,
+    &mut PlanArena<'a>,
+) -> Result<LogicalPlan, DatabaseError> {
+    move |binder, arena| binder.bind(&statement, arena)
+}
+
 fn statement_mutates_catalog_or_statistics(statement: &Statement) -> Result<bool, DatabaseError> {
     Ok(matches!(
         command_type(statement)?,
@@ -186,11 +221,11 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             .pop()
             .ok_or_else(|| DatabaseError::EmptyStatement.with_sql_context(sql))?;
         for statement in statements {
-            self.execute_mut(sql, &[], |binder, arena| binder.bind(&statement, arena))
-                .await?;
+            let steps = statement_steps(statement).map(bind_action::<S, _, D>);
+            self.execute_mut_with(sql, &[], steps, ()).await?;
         }
-        self.execute_mut_with(sql, &[], |binder, arena| binder.bind(&last, arena), consume)
-            .await
+        let steps = statement_steps(last).map(bind_action::<S, _, D>);
+        self.execute_mut_with(sql, &[], steps, consume).await
     }
 
     /// Runs one or more SQL statements and returns an iterator for the final result set.
@@ -435,14 +470,20 @@ where
     }
 
     fn alter_table(self, alter: &AlterTable) -> Result<LogicalPlan, DatabaseError> {
-        self.alter_table_operation(sql_table_name(&alter.name)?, &alter.operation)
+        let [operation] = alter.operations.as_slice() else {
+            return Err(DatabaseError::UnsupportedStmt(
+                "only a single ALTER TABLE operation is bound at a time".to_string(),
+            ));
+        };
+        self.alter_table_operation(&alter.name, operation)
     }
 
     fn alter_table_operation(
         mut self,
-        table_name: TableName,
+        table: &ObjectName,
         operation: &AlterTableOperation,
     ) -> Result<LogicalPlan, DatabaseError> {
+        let table_name = sql_table_name(table)?;
         self.binder
             .context
             .table(&table_name)?
@@ -584,7 +625,73 @@ where
                     not_null_change,
                 )
             }
+            AlterTableOperation::RenameTable { new_name } => {
+                let new_table_name = sql_table_name(new_name)?;
+                if !is_valid_identifier(&new_table_name) {
+                    return Err(attach_span_if_absent(
+                        DatabaseError::invalid_table("illegal table naming".to_string()),
+                        new_name.span(),
+                    ));
+                }
+                self.binder.bind_rename_table(table_name, new_table_name)
+            }
+            AlterTableOperation::AddIndex {
+                name,
+                columns,
+                unique,
+            } => {
+                let name = match name {
+                    Some(name) => name.clone(),
+                    None => Ident::new(self.default_index_name(&table_name, columns)?),
+                };
+                self.create_index(&CreateIndex {
+                    name: ObjectName(vec![name]),
+                    table_name: table.clone(),
+                    columns: columns
+                        .iter()
+                        .map(|column| IndexColumn {
+                            expr: Expr::Identifier(column.name.clone()),
+                            prefix_len: column.prefix_len,
+                        })
+                        .collect(),
+                    unique: *unique,
+                    if_not_exists: false,
+                })
+            }
+            AlterTableOperation::DropIndex { name, if_exists } => {
+                self.binder
+                    .bind_drop_index(table_name, lower_ident(name).into_owned(), *if_exists)
+            }
         }
+    }
+
+    /// MySQL's name for an unnamed index: its first column, suffixed `_2`, `_3`, .. when taken.
+    fn default_index_name(
+        &self,
+        table_name: &TableName,
+        columns: &[KeyColumn],
+    ) -> Result<String, DatabaseError> {
+        let table = self
+            .binder
+            .context
+            .table(table_name)?
+            .ok_or(DatabaseError::TableNotFound)?;
+        let base = columns
+            .first()
+            .map(|column| lower_ident(&column.name).into_owned())
+            .ok_or(DatabaseError::InvalidIndex)?;
+        let taken = |name: &str| {
+            table
+                .indexes()
+                .any(|index| self.arena.index(*index).name == name)
+        };
+        let mut name = base.clone();
+        let mut suffix = 2;
+        while taken(&name) {
+            name = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        Ok(name)
     }
 
     /// The type of an existing column of `table_name`.
@@ -2931,6 +3038,12 @@ mod tests {
                 .plan("alter table t1 rename column c1 to \"bad-name\"")
                 .unwrap_err(),
             DatabaseError::InvalidColumn { .. }
+        ));
+        assert!(matches!(
+            tables
+                .plan("alter table t1 rename to \"bad-name\"")
+                .unwrap_err(),
+            DatabaseError::InvalidTable { .. }
         ));
 
         Ok(())

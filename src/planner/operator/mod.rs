@@ -68,6 +68,7 @@ use crate::expression::visitor::{walk_expr, ExprVisitor};
 use crate::expression::AliasType;
 use crate::planner::operator::alter_table::change_column::DefaultChange as ColumnDefaultChange;
 use crate::planner::operator::alter_table::drop_column::DropColumnOperator;
+use crate::planner::operator::alter_table::rename_table::RenameTableOperator;
 use crate::planner::operator::analyze::AnalyzeOperator;
 #[cfg(feature = "copy")]
 use crate::planner::operator::copy_from_file::CopyFromFileOperator;
@@ -147,6 +148,7 @@ pub enum Operator {
     #[cfg(feature = "copy")]
     CopyToFile(CopyToFileOperator),
     Window(window::WindowOperator),
+    RenameTable(RenameTableOperator),
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -573,6 +575,7 @@ impl_display_explain!(
     DropTableOperator,
     DropViewOperator,
     DropIndexOperator,
+    RenameTableOperator,
     #[cfg(feature = "copy")]
     CopyToFileOperator,
 );
@@ -621,6 +624,7 @@ impl Explain for Operator {
             Operator::DropTable(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::DropView(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::DropIndex(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::RenameTable(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::Truncate(op) => Explain::fmt(op, arena, type_visitor, f),
             #[cfg(feature = "copy")]
             Operator::CopyFromFile(op) => Explain::fmt(op, arena, type_visitor, f),
@@ -697,7 +701,8 @@ impl Operator {
             | Operator::CreateView(_)
             | Operator::DropTable(_)
             | Operator::DropView(_)
-            | Operator::DropIndex(_) => CommandType::DDL,
+            | Operator::DropIndex(_)
+            | Operator::RenameTable(_) => CommandType::DDL,
         }
     }
 
@@ -1747,6 +1752,13 @@ mod tests {
                     if_exists: true,
                 }),
                 "Drop Table users, If Exists: true",
+            ),
+            (
+                Operator::RenameTable(RenameTableOperator {
+                    old_name: "users".into(),
+                    new_name: "members".into(),
+                }),
+                "Rename Table users -> members",
             ),
             (
                 Operator::DropView(DropViewOperator {

@@ -95,9 +95,6 @@ statement error
 alter table t3 alter column v type bigint using v + 1
 
 statement error
-alter table t3 rename to t3_new
-
-statement error
 alter table t3 drop column id, v
 
 statement ok
@@ -129,5 +126,134 @@ alter table t3 modify column v int first
 statement error
 alter table t3 change column v v int after id
 
+# RENAME TO keeps the rows; the old name is gone.
+statement ok
+alter table t3 rename to t3_new
+
+statement error
+select * from t3
+
+query II rowsort
+select * from t3_new
+----
+1 10
+2 20
+3 10
+4 10
+
+statement ok
+create table t3_other(id int primary key)
+
+statement error
+alter table t3_new rename to t3_other
+
+statement ok
+rename table t3_new to t3
+
+statement ok
+drop table t3_other
+
 statement ok
 drop table t3
+
+# Several actions in one ALTER TABLE apply in order, in one transaction.
+statement ok
+create table t4(id int primary key, v1 int, v2 varchar)
+
+statement ok
+insert into t4 values (1, 10, 'a'), (2, 20, 'b'), (3, 20, 'c')
+
+statement ok
+alter table t4 add column v3 int default 0, drop column v2, rename column v1 to v
+
+query III rowsort
+select id, v, v3 from t4
+----
+1 10 0
+2 20 0
+3 20 0
+
+# A later action sees the column an earlier one added.
+statement ok
+alter table t4 add column v4 int null, add index idx_v4 (v4)
+
+statement ok
+update t4 set v4 = id * 100 where id < 3
+
+query I
+select id from t4 where v4 = 200
+----
+2
+
+# Duplicate values fail the unique index, so the column added before it is rolled back too.
+statement error
+alter table t4 add column v5 int null, add unique (v)
+
+statement error
+select v5 from t4
+
+# A failed NOT NULL check rolls back the column dropped before it, data included.
+statement error
+alter table t4 drop column v3, alter column v4 set not null
+
+query III rowsort
+select id, v3, v4 from t4
+----
+1 0 100
+2 0 200
+3 0 NULL
+
+# A failed action rolls back the index added before it.
+statement error
+alter table t4 add index idx_v (v), drop column missing
+
+statement ok
+alter table t4 add index idx_v (v)
+
+statement ok
+alter table t4 drop index idx_v
+
+# Actions after RENAME TO apply to the renamed table.
+statement ok
+alter table t4 rename to t5, add column v6 int default 6
+
+statement error
+select * from t4
+
+query II rowsort
+select id, v6 from t5
+----
+1 6
+2 6
+3 6
+
+# A failure after RENAME TO keeps the old name.
+statement error
+alter table t5 rename to t6, add column v6 int
+
+statement error
+select * from t6
+
+query I
+select count(*) from t5
+----
+3
+
+# ADD UNIQUE and ADD INDEX without a name are named after their first column.
+statement ok
+update t5 set v = id
+
+statement ok
+alter table t5 add unique (v), add index (v)
+
+statement error
+insert into t5 (id, v) values (4, 1)
+
+statement ok
+alter table t5 drop index v, drop index v_2
+
+statement ok
+insert into t5 (id, v) values (4, 1)
+
+statement ok
+drop table t5

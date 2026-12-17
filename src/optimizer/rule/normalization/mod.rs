@@ -153,6 +153,7 @@ impl NormalizationRuleRootTag {
             | Operator::DropTable(_)
             | Operator::DropView(_)
             | Operator::DropIndex(_)
+            | Operator::RenameTable(_)
             | Operator::Truncate(_)
             | Operator::FunctionScan(_)
             | Operator::Update(_)

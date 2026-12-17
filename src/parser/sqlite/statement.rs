@@ -245,7 +245,10 @@ impl Lower<'_> {
             Stmt::AlterTable(table_name, body) => {
                 let name = qualified_name(table_name);
                 let operation = self.alter_table(&name, body)?;
-                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operation }))
+                ast::Statement::AlterTable(Box::new(ast::AlterTable {
+                    name,
+                    operations: vec![operation],
+                }))
             }
             Stmt::Analyze(Some(table_name)) => ast::Statement::Analyze {
                 table_name: qualified_name(table_name),
@@ -439,6 +442,9 @@ impl Lower<'_> {
             AlterTableBody::RenameColumn { old, new } => ast::AlterTableOperation::RenameColumn {
                 old_column_name: name(old),
                 new_column_name: name(new),
+            },
+            AlterTableBody::RenameTo(new_name) => ast::AlterTableOperation::RenameTable {
+                new_name: ast::ObjectName(vec![name(new_name)]),
             },
             AlterTableBody::DropColumnNotNull(column) => ast::AlterTableOperation::AlterColumn {
                 column_name: name(column),

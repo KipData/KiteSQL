@@ -166,7 +166,7 @@ pub enum ObjectType {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlterTable {
     pub name: ObjectName,
-    pub operation: AlterTableOperation,
+    pub operations: Vec<AlterTableOperation>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -200,6 +200,21 @@ pub enum AlterTableOperation {
         new_name: Ident,
         data_type: LogicalType,
         options: Vec<ChangeColumnOption>,
+    },
+    /// `RENAME TO name`
+    RenameTable {
+        new_name: ObjectName,
+    },
+    /// `ADD [UNIQUE] INDEX [name] (..)` or `ADD [CONSTRAINT name] UNIQUE (..)`
+    AddIndex {
+        name: Option<Ident>,
+        columns: Vec<KeyColumn>,
+        unique: bool,
+    },
+    /// `DROP INDEX name` or `DROP CONSTRAINT name`
+    DropIndex {
+        name: Ident,
+        if_exists: bool,
     },
 }
 

@@ -788,6 +788,7 @@ impl ColumnPruning {
             | Operator::DropTable(_)
             | Operator::DropView(_)
             | Operator::DropIndex(_)
+            | Operator::RenameTable(_)
             | Operator::Truncate(_)
             | Operator::ShowTable
             | Operator::ShowView

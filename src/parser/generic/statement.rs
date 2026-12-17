@@ -21,8 +21,8 @@ use sqlparser::ast::{
     ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex, CreateTable,
     DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs,
     Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart,
-    ObjectType, OnInsert, Set, Spanned, SqliteOnConflict, Statement, TableConstraint, TableFactor,
-    TableObject, TableWithJoins, Value,
+    ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict, Statement,
+    TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
 };
 
 use sqlparser::keywords::Keyword;
@@ -73,15 +73,23 @@ impl Lower<'_> {
                 }))
             }
             Statement::AlterTable(alter) => {
-                if alter.operations.len() != 1 {
-                    return Err(unsupported(
-                        "only a single ALTER TABLE operation is supported",
-                    ));
-                }
-                let operation = alter.operations.into_iter().next().unwrap();
                 let name = self.object_name(alter.name)?;
-                let operation = self.alter_table_operation(&name, operation)?;
-                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operation }))
+                let operations = alter
+                    .operations
+                    .into_iter()
+                    .map(|operation| self.alter_table_operation(&name, operation))
+                    .collect::<Result<_, _>>()?;
+                ast::Statement::AlterTable(Box::new(ast::AlterTable { name, operations }))
+            }
+            Statement::RenameTable(renames) => {
+                let [rename] = <[_; 1]>::try_from(renames)
+                    .map_err(|_| unsupported("only renaming a single table is supported"))?;
+                ast::Statement::AlterTable(Box::new(ast::AlterTable {
+                    name: self.object_name(rename.old_name)?,
+                    operations: vec![ast::AlterTableOperation::RenameTable {
+                        new_name: self.object_name(rename.new_name)?,
+                    }],
+                }))
             }
             Statement::Drop {
                 object_type,
@@ -515,7 +523,79 @@ impl Lower<'_> {
                     options,
                 }
             }
+            AlterTableOperation::RenameTable {
+                table_name: RenameTableNameKind::As(new_name) | RenameTableNameKind::To(new_name),
+            } => ast::AlterTableOperation::RenameTable {
+                new_name: self.object_name(new_name)?,
+            },
+            AlterTableOperation::AddConstraint {
+                constraint,
+                not_valid: false,
+            } => self.add_index(constraint)?,
+            AlterTableOperation::DropIndex { name } => ast::AlterTableOperation::DropIndex {
+                name: self.ident(name),
+                if_exists: false,
+            },
+            AlterTableOperation::DropConstraint {
+                if_exists,
+                name,
+                drop_behavior: None,
+            } => ast::AlterTableOperation::DropIndex {
+                name: self.ident(name),
+                if_exists,
+            },
+            AlterTableOperation::DropPrimaryKey { .. } => {
+                return Err(unsupported(
+                    "DROP PRIMARY KEY is not supported: the primary key is the storage key of every row",
+                ))
+            }
             op => return Err(unsupported(format!("AlertOperation: {op:?}"))),
+        })
+    }
+
+    /// The index behind `ADD UNIQUE`, `ADD INDEX` or `ADD KEY`.
+    fn add_index(
+        &self,
+        constraint: TableConstraint,
+    ) -> Result<ast::AlterTableOperation, DatabaseError> {
+        let btree_only = |index_type: &Option<IndexType>, options: &[IndexOption]| {
+            index_type
+                .as_ref()
+                .is_none_or(|ty| matches!(ty, IndexType::BTree))
+                && options
+                    .iter()
+                    .all(|option| matches!(option, IndexOption::Using(IndexType::BTree)))
+        };
+        let (name, columns, unique) = match constraint {
+            TableConstraint::Unique(unique) => {
+                check_unique_nulls(unique.nulls_distinct)?;
+                if unique.characteristics.is_some()
+                    || !btree_only(&unique.index_type, &unique.index_options)
+                {
+                    return Err(unsupported("ADD UNIQUE options"));
+                }
+                // MySQL names the index after `index_name`, else the constraint symbol.
+                (unique.index_name.or(unique.name), unique.columns, true)
+            }
+            TableConstraint::Index(index) => {
+                if !btree_only(&index.index_type, &index.index_options) {
+                    return Err(unsupported("ADD INDEX options"));
+                }
+                (index.name, index.columns, false)
+            }
+            TableConstraint::PrimaryKey(_) => return Err(unsupported(
+                "ADD PRIMARY KEY is not supported: the primary key is the storage key of every row",
+            )),
+            constraint => {
+                return Err(unsupported(format!(
+                    "`AlterTable` does not currently support adding this constraint: {constraint:?}"
+                )))
+            }
+        };
+        Ok(ast::AlterTableOperation::AddIndex {
+            name: name.map(|name| self.ident(name)),
+            columns: self.key_columns(columns)?,
+            unique,
         })
     }
 
@@ -720,12 +800,84 @@ mod tests {
         Ok(())
     }
 
+    /// The operations of an `ALTER TABLE`, without spans.
+    fn alter_operations(sql: &str) -> Vec<String> {
+        let mut statements = parse_sql(sql).unwrap();
+        let Some(ast::Statement::AlterTable(alter)) = statements.pop() else {
+            panic!("expected ALTER TABLE: {sql}");
+        };
+        let mut operations = vec![format!("table {}", alter.name)];
+        operations.extend(alter.operations.iter().map(|operation| match operation {
+            ast::AlterTableOperation::RenameTable { new_name } => format!("rename to {new_name}"),
+            ast::AlterTableOperation::AddIndex {
+                name,
+                columns,
+                unique,
+            } => {
+                let columns = columns
+                    .iter()
+                    .map(|column| format!("{}{:?}", column.name, column.prefix_len))
+                    .collect::<Vec<_>>();
+                let name = name.as_ref().map(|name| name.value.as_str());
+                format!("add index {name:?} {columns:?} unique: {unique}")
+            }
+            ast::AlterTableOperation::DropIndex { name, if_exists } => {
+                format!("drop index {name} if exists: {if_exists}")
+            }
+            ast::AlterTableOperation::DropColumn { column_name, .. } => {
+                format!("drop column {column_name}")
+            }
+            operation => format!("{operation:?}"),
+        }));
+        operations
+    }
+
     #[test]
-    fn alter_table_accepts_a_single_operation() {
-        assert_unsupported(
-            parse_sql("alter table t1 add column c5 int null, add column c6 int null").unwrap_err(),
-            "only a single ALTER TABLE operation",
-        );
+    fn alter_table_lowers_each_operation() {
+        let cases = [
+            (
+                "alter table t1 rename to t2",
+                vec!["table t1", "rename to t2"],
+            ),
+            ("rename table t1 to t2", vec!["table t1", "rename to t2"]),
+            (
+                "alter table t1 add unique (c1, c2(4)), add constraint uk unique (c3)",
+                vec![
+                    "table t1",
+                    "add index None [\"c1None\", \"c2Some(4)\"] unique: true",
+                    "add index Some(\"uk\") [\"c3None\"] unique: true",
+                ],
+            ),
+            (
+                "alter table t1 drop constraint if exists uk, drop column c4",
+                vec![
+                    "table t1",
+                    "drop index uk if exists: true",
+                    "drop column c4",
+                ],
+            ),
+        ];
+        for (sql, expected) in cases {
+            assert_eq!(alter_operations(sql), expected, "{sql}");
+        }
+
+        for (sql, expected) in [
+            (
+                "rename table t1 to t2, t3 to t4",
+                "only renaming a single table",
+            ),
+            ("alter table t1 add primary key (c1)", "ADD PRIMARY KEY"),
+            (
+                "alter table t1 add constraint c check (c1 > 0)",
+                "adding this constraint",
+            ),
+        ] {
+            assert_unsupported(parse_sql(sql).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn alter_table_rejects_dropping_several_columns() {
         let operation = AlterTableOperation::DropColumn {
             has_column_keyword: true,
             column_names: vec![Ident::new("c1"), Ident::new("c2")],
