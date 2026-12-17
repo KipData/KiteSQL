@@ -180,6 +180,7 @@ impl TableCatalog {
         &self,
         arena: &mut (dyn MetaArena + '_),
         keep_index: impl Fn(&IndexMeta) -> bool,
+        keep_check: impl Fn(&CheckConstraint, &dyn MetaArena) -> Result<bool, DatabaseError>,
     ) -> Result<DmlTable, DatabaseError> {
         let mut index_exprs = Vec::with_capacity(self.indexes.len());
         for &index_meta in self.indexes() {
@@ -199,6 +200,12 @@ impl TableCatalog {
             }
             index_exprs.push((index_meta, exprs));
         }
+        let mut checks = Vec::new();
+        for check in self.checks() {
+            if keep_check(check, arena)? {
+                checks.push(check.clone());
+            }
+        }
 
         Ok(DmlTable {
             table_id: self.id,
@@ -211,7 +218,7 @@ impl TableCatalog {
             primary_key_indices: self.primary_key_indices.clone(),
             columns_len: self.columns_len(),
             index_exprs,
-            checks: Vec::new(),
+            checks,
         })
     }
 

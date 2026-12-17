@@ -66,19 +66,18 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             .any(|position| is_updated(*position));
         // Only the indexes over an updated column, or all of them when the primary key
         // changes, need their keys rewritten.
-        let mut table = table_catalog.dml_table(arena, |index| {
-            updates_primary_key
-                || index.column_ids.iter().any(|column_id| {
-                    table_catalog
-                        .get_column_by_id(column_id)
-                        .is_some_and(|(position, _)| is_updated(position))
-                })
-        })?;
-        for check in table_catalog.checks() {
-            if check.reads(arena, is_updated)? {
-                table.checks.push(check.clone());
-            }
-        }
+        let table = table_catalog.dml_table(
+            arena,
+            |index| {
+                updates_primary_key
+                    || index.column_ids.iter().any(|column_id| {
+                        table_catalog
+                            .get_column_by_id(column_id)
+                            .is_some_and(|(position, _)| is_updated(position))
+                    })
+            },
+            |check, arena| check.reads(arena, is_updated),
+        )?;
         Ok(LogicalPlan::new(
             Operator::Update(UpdateOperator { table, value_exprs }),
             Childrens::Only(Box::new(input)),
