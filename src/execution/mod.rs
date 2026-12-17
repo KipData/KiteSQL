@@ -30,10 +30,12 @@ use self::dql::mark_apply::MarkApply;
 use self::dql::scalar_query_init::ScalarQueryInit;
 use crate::db::FunctionRegistries;
 use crate::errors::DatabaseError;
+use crate::execution::ddl::add_constraint::AddConstraint;
 use crate::execution::ddl::create_index::CreateIndex;
 use crate::execution::ddl::create_table::CreateTable;
 use crate::execution::ddl::create_view::CreateView;
 use crate::execution::ddl::drop_column::DropColumn;
+use crate::execution::ddl::drop_constraint::DropConstraint;
 use crate::execution::ddl::drop_index::DropIndex;
 use crate::execution::ddl::drop_table::DropTable;
 use crate::execution::ddl::drop_view::DropView;
@@ -239,6 +241,8 @@ pub(crate) enum ExecNode<'a> {
     Delete(Box<Delete<'a>>),
     Describe(Box<Describe>),
     DropColumn(Box<DropColumn<'a>>),
+    AddConstraint(Box<AddConstraint<'a>>),
+    DropConstraint(Box<DropConstraint<'a>>),
     DropIndex(Box<DropIndex<'a>>),
     DropTable(Box<DropTable<'a>>),
     DropView(Box<DropView<'a>>),
@@ -384,6 +388,12 @@ impl<'a> ExecNode<'a> {
             }
             ExecNode::DropColumn(exec) => {
                 <DropColumn as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
+            }
+            ExecNode::AddConstraint(exec) => {
+                <AddConstraint as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
+            }
+            ExecNode::DropConstraint(exec) => {
+                <DropConstraint as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
             }
             ExecNode::DropIndex(exec) => {
                 <DropIndex as ExecutorNode<'a, T>>::reset(exec, arena, plan_arena).await
@@ -539,6 +549,12 @@ impl<'a> ExecNode<'a> {
             }
             ExecNode::DropColumn(exec) => {
                 <DropColumn as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
+            }
+            ExecNode::AddConstraint(exec) => {
+                <AddConstraint as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
+            }
+            ExecNode::DropConstraint(exec) => {
+                <DropConstraint as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
             }
             ExecNode::DropIndex(exec) => {
                 <DropIndex as ExecutorNode<'a, T>>::next_tuple(exec, arena, plan_arena).await
@@ -1345,6 +1361,8 @@ pub(crate) fn build_write<'a, B: ExecBuilder>(
         Operator::AddColumn(op) => write!(AddColumn<'a>, op),
         Operator::ChangeColumn(op) => write!(ChangeColumn<'a>, op),
         Operator::DropColumn(op) => write!(DropColumn<'a>, op),
+        Operator::AddConstraint(op) => write!(AddConstraint<'a>, op),
+        Operator::DropConstraint(op) => write!(DropConstraint<'a>, op),
         Operator::CreateTable(op) => write!(CreateTable<'a>, op),
         Operator::CreateIndex(op) => write!(CreateIndex<'a>, (op, plan.childrens.only())),
         Operator::CreateView(op) => write!(CreateView<'a>, op),

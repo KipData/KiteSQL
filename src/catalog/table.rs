@@ -17,6 +17,7 @@ use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
 use crate::planner::{ExprRef, MetaArena, PlanArena};
+use crate::types::constraint::{CheckConstraint, Constraint};
 use crate::types::index::{IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::serialize::TupleValueSerializableImpl;
 use crate::types::tuple::Schema;
@@ -38,6 +39,7 @@ pub struct TableCatalog {
     columns: BTreeMap<ColumnId, usize>,
     column_refs: Vec<ColumnRef>,
     pub(crate) indexes: Vec<IndexMetaRef>,
+    constraints: Vec<Constraint>,
 
     primary_keys: Vec<(usize, ColumnRef)>,
     primary_key_indices: Vec<usize>,
@@ -53,6 +55,7 @@ pub struct DmlTable {
     pub(crate) primary_key_indices: Vec<usize>,
     pub(crate) columns_len: usize,
     pub(crate) index_exprs: Vec<(IndexMetaRef, Vec<ExprRef>)>,
+    pub(crate) checks: Vec<CheckConstraint>,
 }
 
 //TODO: can add some like Table description and other information as attributes
@@ -133,11 +136,51 @@ impl TableCatalog {
         &self.primary_key_indices
     }
 
+    pub(crate) fn constraints(&self) -> &[Constraint] {
+        &self.constraints
+    }
+
+    pub(crate) fn constraint(&self, name: &str) -> Option<&Constraint> {
+        self.constraints
+            .iter()
+            .find(|constraint| constraint.name() == name)
+    }
+
+    pub(crate) fn add_check(&mut self, name: String, expr: ExprRef) -> &Constraint {
+        let id = self
+            .constraints
+            .last()
+            .map(|constraint| constraint.id() + 1)
+            .unwrap_or(0);
+        self.constraints
+            .push_mut(Constraint::Check(CheckConstraint { id, name, expr }))
+    }
+
+    pub(crate) fn checks(&self) -> impl Iterator<Item = &CheckConstraint> {
+        self.constraints.iter().map(|constraint| match constraint {
+            Constraint::Check(check) => check,
+        })
+    }
+
+    pub(crate) fn check_reading<A: MetaArena + ?Sized>(
+        &self,
+        position: usize,
+        arena: &A,
+    ) -> Result<Option<&CheckConstraint>, DatabaseError> {
+        for check in self.checks() {
+            if check.reads(arena, |read| read == position)? {
+                return Ok(Some(check));
+            }
+        }
+        Ok(None)
+    }
+
     /// `keep_index` picks the secondary indexes the write maintains.
     pub(crate) fn dml_table(
         &self,
         arena: &mut (dyn MetaArena + '_),
         keep_index: impl Fn(&IndexMeta) -> bool,
+        keep_check: impl Fn(&CheckConstraint, &dyn MetaArena) -> Result<bool, DatabaseError>,
     ) -> Result<DmlTable, DatabaseError> {
         let mut index_exprs = Vec::with_capacity(self.indexes.len());
         for &index_meta in self.indexes() {
@@ -157,6 +200,12 @@ impl TableCatalog {
             }
             index_exprs.push((index_meta, exprs));
         }
+        let mut checks = Vec::new();
+        for check in self.checks() {
+            if keep_check(check, arena)? {
+                checks.push(check.clone());
+            }
+        }
 
         Ok(DmlTable {
             table_id: self.id,
@@ -169,6 +218,7 @@ impl TableCatalog {
             primary_key_indices: self.primary_key_indices.clone(),
             columns_len: self.columns_len(),
             index_exprs,
+            checks,
         })
     }
 
@@ -250,6 +300,7 @@ impl TableCatalog {
             columns: BTreeMap::new(),
             column_refs: vec![],
             indexes: vec![],
+            constraints: Vec::new(),
             primary_keys: vec![],
             primary_key_indices: Default::default(),
             primary_key_type: LogicalType::SqlNull,
@@ -283,6 +334,7 @@ impl TableCatalog {
         name: TableName,
         column_catalogs: I,
         indexes: I2,
+        constraints: Vec<Constraint>,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<TableCatalog, DatabaseError>
     where
@@ -314,6 +366,7 @@ impl TableCatalog {
             columns,
             column_refs,
             indexes,
+            constraints,
             primary_keys,
             primary_key_indices,
             primary_key_type,
@@ -339,6 +392,7 @@ impl TableCatalog {
             self.name.clone(),
             column_catalogs.into_iter(),
             index_metas.into_iter(),
+            self.constraints.clone(),
             source_arena.table_arena_cell().borrow_mut(),
         )
     }

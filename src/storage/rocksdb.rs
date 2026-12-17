@@ -702,7 +702,7 @@ impl InnerIter for RocksIter<'_, '_> {
 
 #[inline]
 fn set_prefix_same_as_start(read_opts: &mut ReadOptions, min: Bound<&[u8]>, max: Bound<&[u8]>) {
-    if let (
+    let same_prefix = if let (
         Bound::Included(min_bytes) | Bound::Excluded(min_bytes),
         Bound::Included(max_bytes) | Bound::Excluded(max_bytes),
     ) = (min, max)
@@ -712,9 +712,16 @@ fn set_prefix_same_as_start(read_opts: &mut ReadOptions, min: Bound<&[u8]>, max:
             .zip(max_bytes.iter())
             .take_while(|(x, y)| x == y)
             .count();
-        if len >= ROCKSDB_FIXED_PREFIX_LEN {
-            read_opts.set_prefix_same_as_start(true);
-        }
+        len >= ROCKSDB_FIXED_PREFIX_LEN
+    } else {
+        false
+    };
+    if same_prefix {
+        read_opts.set_prefix_same_as_start(true);
+    } else {
+        // A range across prefixes must not seek by the prefix bloom filters, which skip keys
+        // of other prefixes still in the memtable.
+        read_opts.set_total_order_seek(true);
     }
 }
 

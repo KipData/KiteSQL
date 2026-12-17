@@ -14,6 +14,7 @@
 
 use crate::catalog::{ColumnCatalog, TableName};
 use crate::iter_ext::Itertools;
+use crate::planner::ExprRef;
 use crate::types::index::IndexValType;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
@@ -26,6 +27,12 @@ pub struct UniqueKey {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
+pub struct CheckDef {
+    pub name: String,
+    pub expr: ExprRef,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct CreateTableOperator {
     /// Table name to insert to
     pub table_name: TableName,
@@ -33,6 +40,7 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
+    pub checks: Vec<CheckDef>,
     pub if_not_exists: bool,
 }
 

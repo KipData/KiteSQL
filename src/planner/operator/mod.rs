@@ -66,8 +66,10 @@ use crate::catalog::ColumnRef;
 use crate::errors::DatabaseError;
 use crate::expression::visitor::{walk_expr, ExprVisitor};
 use crate::expression::AliasType;
+use crate::planner::operator::alter_table::add_constraint::AddConstraintOperator;
 use crate::planner::operator::alter_table::change_column::DefaultChange as ColumnDefaultChange;
 use crate::planner::operator::alter_table::drop_column::DropColumnOperator;
+use crate::planner::operator::alter_table::drop_constraint::DropConstraintOperator;
 use crate::planner::operator::alter_table::rename_table::RenameTableOperator;
 use crate::planner::operator::analyze::AnalyzeOperator;
 #[cfg(feature = "copy")]
@@ -135,6 +137,8 @@ pub enum Operator {
     AddColumn(AddColumnOperator),
     ChangeColumn(ChangeColumnOperator),
     DropColumn(DropColumnOperator),
+    AddConstraint(AddConstraintOperator),
+    DropConstraint(DropConstraintOperator),
     CreateTable(CreateTableOperator),
     CreateIndex(CreateIndexOperator),
     CreateView(CreateViewOperator),
@@ -515,6 +519,8 @@ pub enum PlanImpl {
     AddColumn,
     ChangeColumn,
     DropColumn,
+    AddConstraint,
+    DropConstraint,
     CreateTable,
     DropTable,
     Truncate,
@@ -618,6 +624,8 @@ impl Explain for Operator {
             Operator::AddColumn(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::ChangeColumn(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::DropColumn(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::AddConstraint(op) => Explain::fmt(op, arena, type_visitor, f),
+            Operator::DropConstraint(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::CreateTable(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::CreateIndex(op) => Explain::fmt(op, arena, type_visitor, f),
             Operator::CreateView(op) => Explain::fmt(op, arena, type_visitor, f),
@@ -696,6 +704,8 @@ impl Operator {
             Operator::AddColumn(_)
             | Operator::ChangeColumn(_)
             | Operator::DropColumn(_)
+            | Operator::AddConstraint(_)
+            | Operator::DropConstraint(_)
             | Operator::CreateTable(_)
             | Operator::CreateIndex(_)
             | Operator::CreateView(_)
@@ -1100,6 +1110,8 @@ impl Explain for PlanImpl {
             PlanImpl::AddColumn => f.write_str("AddColumn"),
             PlanImpl::ChangeColumn => f.write_str("ChangeColumn"),
             PlanImpl::DropColumn => f.write_str("DropColumn"),
+            PlanImpl::AddConstraint => f.write_str("AddConstraint"),
+            PlanImpl::DropConstraint => f.write_str("DropConstraint"),
             PlanImpl::CreateTable => f.write_str("CreateTable"),
             PlanImpl::DropTable => f.write_str("DropTable"),
             PlanImpl::Truncate => f.write_str("Truncate"),
@@ -1357,6 +1369,8 @@ mod tests {
             (PlanImpl::AddColumn, "AddColumn"),
             (PlanImpl::ChangeColumn, "ChangeColumn"),
             (PlanImpl::DropColumn, "DropColumn"),
+            (PlanImpl::AddConstraint, "AddConstraint"),
+            (PlanImpl::DropConstraint, "DropConstraint"),
             (PlanImpl::CreateTable, "CreateTable"),
             (PlanImpl::DropTable, "DropTable"),
             (PlanImpl::Truncate, "Truncate"),
@@ -1527,6 +1541,7 @@ mod tests {
                 )?,
             )],
             composite_unique_keys: Vec::new(),
+            checks: Vec::new(),
             if_not_exists: false,
         });
         assert!(referenced_columns(&create_table, &mut arena)?.is_empty());
@@ -1718,6 +1733,7 @@ mod tests {
                     table_name: "users".into(),
                     columns: vec![column_catalog("id"), column_catalog("name")],
                     composite_unique_keys: Vec::new(),
+                    checks: Vec::new(),
                     if_not_exists: true,
                 }),
                 "Create users -> [id, name], If Not Exists: true",
@@ -2064,6 +2080,7 @@ mod tests {
 
         let operator = Operator::CopyFromFile(CopyFromFileOperator {
             table_id: 0,
+            checks: Vec::new(),
             source: ExtSource {
                 path: PathBuf::from("/tmp/users.csv"),
                 format: FileFormat::Csv {

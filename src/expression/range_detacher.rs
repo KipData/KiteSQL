@@ -877,6 +877,7 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
                 ScalarExpression::OuterParam { .. }
                 | ScalarExpression::OuterValue { .. }
                 | ScalarExpression::InitValue { .. }
+                | ScalarExpression::InputRef { .. }
                 | ScalarExpression::Constant(_)
                 | ScalarExpression::Alias { .. }
                 | ScalarExpression::TypeCast { .. }
@@ -904,7 +905,8 @@ impl<'a, M: RangeColumnMatcher, A: MetaArena + ?Sized> RangeDetacher<'a, M, A> {
             | ScalarExpression::OuterValue { .. }
             | ScalarExpression::InitValue { .. }
             | ScalarExpression::Constant(_)
-            | ScalarExpression::ColumnRef { .. } => None,
+            | ScalarExpression::ColumnRef { .. }
+            | ScalarExpression::InputRef { .. } => None,
             // FIXME: support [RangeDetacher::_detach]
             ScalarExpression::Unary { .. }
             | ScalarExpression::Between { .. }

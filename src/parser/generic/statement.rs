@@ -17,12 +17,12 @@ use crate::ast;
 use crate::errors::DatabaseError;
 use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
 use sqlparser::ast::{
-    AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, ColumnDef,
-    ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex, CreateTable,
-    DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs,
-    Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption, ObjectNamePart,
-    ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict, Statement,
-    TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
+    AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, CheckConstraint,
+    ColumnDef, ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex,
+    CreateTable, DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GeneratedAs, Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption,
+    ObjectNamePart, ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict,
+    Statement, TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
 };
 
 use sqlparser::keywords::Keyword;
@@ -287,19 +287,7 @@ impl Lower<'_> {
         let constraints = create
             .constraints
             .into_iter()
-            .map(|constraint| match constraint {
-                TableConstraint::PrimaryKey(primary) => self
-                    .key_columns(primary.columns)
-                    .map(ast::TableConstraint::PrimaryKey),
-                TableConstraint::Unique(unique) => {
-                    check_unique_nulls(unique.nulls_distinct)?;
-                    self.key_columns(unique.columns)
-                        .map(ast::TableConstraint::Unique)
-                }
-                constraint => Err(unsupported(format!(
-                    "`CreateTable` does not currently support this constraint: {constraint:?}"
-                ))),
-            })
+            .map(|constraint| self.table_constraint(constraint))
             .collect::<Result<_, _>>()?;
 
         Ok(ast::CreateTable {
@@ -350,6 +338,9 @@ impl Lower<'_> {
                             ast::ColumnOption::Unique
                         }
                         ColumnOption::Default(expr) => ast::ColumnOption::Default(self.expr(expr)?),
+                        ColumnOption::Check(check) => ast::ColumnOption::Check(Box::new(
+                            self.check_constraint(check, option.name)?,
+                        )),
                         ColumnOption::DialectSpecific(tokens)
                             if matches!(
                                 tokens.as_slice(),
@@ -384,6 +375,20 @@ impl Lower<'_> {
         })
     }
 
+    fn check_constraint(
+        &self,
+        check: CheckConstraint,
+        option_name: Option<Ident>,
+    ) -> Result<ast::CheckConstraint, DatabaseError> {
+        if check.enforced == Some(false) {
+            return Err(unsupported("CHECK constraints that are NOT ENFORCED"));
+        }
+        Ok(ast::CheckConstraint {
+            name: check.name.or(option_name).map(|name| self.ident(name)),
+            expr: self.expr(*check.expr)?,
+        })
+    }
+
     fn change_column_options(
         &self,
         context: &ColumnOptionContext<'_>,
@@ -409,6 +414,28 @@ impl Lower<'_> {
             });
         }
         Ok(changes)
+    }
+
+    fn table_constraint(
+        &self,
+        constraint: TableConstraint,
+    ) -> Result<ast::TableConstraint, DatabaseError> {
+        match constraint {
+            TableConstraint::PrimaryKey(primary) => self
+                .key_columns(primary.columns)
+                .map(ast::TableConstraint::PrimaryKey),
+            TableConstraint::Unique(unique) => {
+                check_unique_nulls(unique.nulls_distinct)?;
+                self.key_columns(unique.columns)
+                    .map(ast::TableConstraint::Unique)
+            }
+            TableConstraint::Check(check) => self
+                .check_constraint(check, None)
+                .map(|check| ast::TableConstraint::Check(Box::new(check))),
+            constraint => Err(unsupported(format!(
+                "this constraint is not supported: {constraint:?}"
+            ))),
+        }
     }
 
     fn alter_table_operation(
@@ -437,6 +464,28 @@ impl Lower<'_> {
                     if_exists,
                 }
             }
+            AlterTableOperation::AddConstraint {
+                constraint,
+                not_valid,
+            } => {
+                if not_valid {
+                    return Err(unsupported("ADD CONSTRAINT ... NOT VALID"));
+                }
+                match constraint {
+                    TableConstraint::Check(_) => {
+                        ast::AlterTableOperation::AddConstraint(self.table_constraint(constraint)?)
+                    }
+                    constraint => self.add_index(constraint)?,
+                }
+            }
+            AlterTableOperation::DropConstraint {
+                if_exists,
+                name,
+                drop_behavior: None,
+            } => ast::AlterTableOperation::DropConstraint {
+                name: self.ident(name),
+                if_exists,
+            },
             AlterTableOperation::RenameColumn {
                 old_column_name,
                 new_column_name,
@@ -528,21 +577,9 @@ impl Lower<'_> {
             } => ast::AlterTableOperation::RenameTable {
                 new_name: self.object_name(new_name)?,
             },
-            AlterTableOperation::AddConstraint {
-                constraint,
-                not_valid: false,
-            } => self.add_index(constraint)?,
             AlterTableOperation::DropIndex { name } => ast::AlterTableOperation::DropIndex {
                 name: self.ident(name),
                 if_exists: false,
-            },
-            AlterTableOperation::DropConstraint {
-                if_exists,
-                name,
-                drop_behavior: None,
-            } => ast::AlterTableOperation::DropIndex {
-                name: self.ident(name),
-                if_exists,
             },
             AlterTableOperation::DropPrimaryKey { .. } => {
                 return Err(unsupported(
@@ -827,9 +864,55 @@ mod tests {
             ast::AlterTableOperation::DropColumn { column_name, .. } => {
                 format!("drop column {column_name}")
             }
+            ast::AlterTableOperation::DropConstraint { name, if_exists } => {
+                format!("drop constraint {name} if exists: {if_exists}")
+            }
             operation => format!("{operation:?}"),
         }));
         operations
+    }
+
+    fn check_names(statements: Vec<ast::Statement>) -> Vec<Option<String>> {
+        let [ast::Statement::CreateTable(create)] = statements.as_slice() else {
+            panic!("expected a single CREATE TABLE, got {statements:?}");
+        };
+        let columns = create.columns.iter().flat_map(|column| &column.options);
+        let tables = create.constraints.iter();
+        columns
+            .filter_map(|option| match option {
+                ast::ColumnOption::Check(check) => Some(&**check),
+                _ => None,
+            })
+            .chain(tables.filter_map(|constraint| match constraint {
+                ast::TableConstraint::Check(check) => Some(&**check),
+                _ => None,
+            }))
+            .map(|check| check.name.as_ref().map(|name| name.value.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn create_table_lowers_check_constraints() -> Result<(), DatabaseError> {
+        let sql = "create table t (a int check (a > 0), b int constraint b_pos check (b > 0), \
+                   check (a < b), constraint a_small check (a < 10))";
+        let expected = vec![
+            None,
+            Some("b_pos".to_string()),
+            None,
+            Some("a_small".to_string()),
+        ];
+        assert_eq!(check_names(parse_sql(sql)?), expected);
+        #[cfg(feature = "sqlite-parser")]
+        assert_eq!(
+            check_names(crate::parser::sqlite::parse_sql(sql)?),
+            expected
+        );
+
+        assert_unsupported(
+            parse_sql("create table t (a int, check (a > 0) not enforced)").unwrap_err(),
+            "NOT ENFORCED",
+        );
+        Ok(())
     }
 
     #[test]
@@ -852,7 +935,7 @@ mod tests {
                 "alter table t1 drop constraint if exists uk, drop column c4",
                 vec![
                     "table t1",
-                    "drop index uk if exists: true",
+                    "drop constraint uk if exists: true",
                     "drop column c4",
                 ],
             ),
@@ -868,7 +951,7 @@ mod tests {
             ),
             ("alter table t1 add primary key (c1)", "ADD PRIMARY KEY"),
             (
-                "alter table t1 add constraint c check (c1 > 0)",
+                "alter table t1 add constraint c foreign key (c1) references t2 (c1)",
                 "adding this constraint",
             ),
         ] {

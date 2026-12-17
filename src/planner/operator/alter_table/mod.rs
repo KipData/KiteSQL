@@ -13,6 +13,8 @@
 // limitations under the License.
 
 pub mod add_column;
+pub mod add_constraint;
 pub mod change_column;
 pub mod drop_column;
+pub mod drop_constraint;
 pub mod rename_table;

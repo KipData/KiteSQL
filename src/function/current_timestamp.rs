@@ -62,6 +62,10 @@ impl ScalarFunctionImpl for CurrentTimeStamp {
         &LogicalType::TimeStamp(None, false)
     }
 
+    fn is_deterministic(&self) -> bool {
+        false
+    }
+
     fn summary(&self) -> &FunctionSummary {
         &self.summary
     }

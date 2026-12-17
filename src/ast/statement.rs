@@ -117,12 +117,20 @@ pub enum ColumnOption {
     Unique,
     Default(Expr),
     Identity,
+    Check(Box<CheckConstraint>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint {
     PrimaryKey(Vec<KeyColumn>),
     Unique(Vec<KeyColumn>),
+    Check(Box<CheckConstraint>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckConstraint {
+    pub name: Option<Ident>,
+    pub expr: Expr,
 }
 
 /// A column of a key constraint, with the prefix length of `col(n)`.
@@ -177,6 +185,11 @@ pub enum AlterTableOperation {
     },
     DropColumn {
         column_name: Ident,
+        if_exists: bool,
+    },
+    AddConstraint(TableConstraint),
+    DropConstraint {
+        name: Ident,
         if_exists: bool,
     },
     RenameColumn {

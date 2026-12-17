@@ -655,6 +655,22 @@ impl ImplementationRuleIndex {
                     RowCountOption::Unknown,
                 ))
             }
+            Operator::AddConstraint(_) if self.contains(ImplementationRuleImpl::AddConstraint) => {
+                Some(PhysicalOption::new(
+                    PlanImpl::AddConstraint,
+                    SortOption::None,
+                    RowCountOption::Unknown,
+                ))
+            }
+            Operator::DropConstraint(_)
+                if self.contains(ImplementationRuleImpl::DropConstraint) =>
+            {
+                Some(PhysicalOption::new(
+                    PlanImpl::DropConstraint,
+                    SortOption::None,
+                    RowCountOption::Unknown,
+                ))
+            }
             Operator::DropTable(_) if self.contains(ImplementationRuleImpl::DropTable) => {
                 Some(PhysicalOption::new(
                     PlanImpl::DropTable,

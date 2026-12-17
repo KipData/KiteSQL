@@ -16,7 +16,7 @@ use super::{is_valid_identifier, Binder};
 use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
-use crate::planner::operator::create_table::{CreateTableOperator, UniqueKey};
+use crate::planner::operator::create_table::{CheckDef, CreateTableOperator, UniqueKey};
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
@@ -31,6 +31,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: Vec<UniqueKey>,
+        checks: Vec<CheckDef>,
         if_not_exists: bool,
     ) -> Result<LogicalPlan, DatabaseError> {
         let mut names = HashSet::new();
@@ -56,6 +57,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 table_name,
                 columns,
                 composite_unique_keys,
+                checks,
                 if_not_exists,
             }),
             Childrens::None,

@@ -20,6 +20,7 @@ use crate::iter_ext::Itertools;
 use crate::planner::operator::copy_from_file::CopyFromFileOperator;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
+use crate::types::constraint::CheckConstraint;
 use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
 use std::fs::File;
@@ -112,6 +113,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CopyFromFile<'a> {
             if let Some(identity) = identity.as_mut() {
                 identity.fill_row(&mut chunk)?;
             }
+            CheckConstraint::check_row(&op.checks, plan_arena, &chunk)?;
             chunk.set_pk(Some(Tuple::primary_projection(
                 table.primary_key_indices(),
                 &chunk,
@@ -186,6 +188,7 @@ mod tests {
 
         let op = CopyFromFileOperator {
             table_id: 0,
+            checks: Vec::new(),
             source: ExtSource {
                 path: file.path().into(),
                 format: FileFormat::Csv {

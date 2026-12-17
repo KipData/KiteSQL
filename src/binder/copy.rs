@@ -93,10 +93,12 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 ))
             } else {
                 let schema_ref = table.columns().copied().collect();
+                let checks = table.checks().cloned().collect();
                 Ok(LogicalPlan::new(
                     Operator::CopyFromFile(CopyFromFileOperator {
                         source: ext_source,
                         schema_ref,
+                        checks,
                         table_id: table.id(),
                         identity_zero_generates: self.context.dialect.identity_zero_generates(),
                     }),

@@ -84,6 +84,10 @@ pub enum ScalarExpression {
         column: ColumnRef,
         position: usize,
     },
+    InputRef {
+        position: usize,
+        ty: LogicalType,
+    },
     Alias {
         expr: ExprRef,
         alias: AliasType,
@@ -498,7 +502,8 @@ impl TypeCast for ScalarExpression {
             ScalarExpression::Alias { expr, .. } => expr.return_type(arena),
             ScalarExpression::InitValue { ty, .. }
             | ScalarExpression::OuterValue { ty, .. }
-            | ScalarExpression::OuterParam { ty, .. } => Cow::Borrowed(ty),
+            | ScalarExpression::OuterParam { ty, .. }
+            | ScalarExpression::InputRef { ty, .. } => Cow::Borrowed(ty),
             ScalarExpression::Empty | ScalarExpression::TableFunction(_) => unreachable!(),
             ScalarExpression::Tuple(exprs) => Cow::Owned(LogicalType::Tuple(
                 exprs
@@ -585,6 +590,7 @@ impl Explain for ExprRef {
             ScalarExpression::ColumnRef { column, .. } => {
                 Explain::fmt(column, arena, type_visitor, f)
             }
+            ScalarExpression::InputRef { position, .. } => write!(f, "#{position}"),
             ScalarExpression::Alias { alias, expr } => match alias {
                 AliasType::Name(alias) => f.write_str(alias),
                 AliasType::Column(column) => {

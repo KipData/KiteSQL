@@ -22,9 +22,12 @@ use crate::planner::ExprRef;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
+use crate::types::constraint::CheckConstraint;
 use crate::types::index::Index;
-use crate::types::tuple::{Tuple, TupleImpl};
+use crate::types::tuple::{Input, Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
+use crate::types::value::DataValue;
+use std::borrow::Cow;
 use std::mem;
 
 pub struct Update<'a> {
@@ -32,6 +35,29 @@ pub struct Update<'a> {
     value_exprs: &'a [(usize, ExprRef)],
     input: ExecNode<'a>,
     done: bool,
+}
+
+struct UpdatedRow<'a> {
+    row: &'a TupleImpl,
+    value_exprs: &'a [(usize, ExprRef)],
+    values: &'a [DataValue],
+}
+
+impl Input for UpdatedRow<'_> {
+    fn width(&self) -> usize {
+        Input::width(self.row)
+    }
+
+    fn column(&self, position: usize) -> Cow<'_, DataValue> {
+        match self
+            .value_exprs
+            .iter()
+            .position(|(updated, _)| *updated == position)
+        {
+            Some(index) => Cow::Borrowed(&self.values[index]),
+            None => Input::column(self.row, position),
+        }
+    }
 }
 
 impl<'a> WriteExecutor<'a> for Update<'a> {
@@ -100,6 +126,12 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 }
                 values.push(value.into_owned());
             }
+            let new_row = UpdatedRow {
+                row: &tuple,
+                value_exprs,
+                values: &values,
+            };
+            CheckConstraint::check_row(&table.checks, plan_arena, &new_row)?;
             // A joined update reads joined columns after the target row; only the row is written.
             if tuple.len() > table.columns.len() {
                 let TupleImpl::Tuple(row) = &mut tuple else {

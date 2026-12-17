@@ -41,7 +41,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             .context
             .table(table_name)?
             .ok_or(DatabaseError::TableNotFound)?;
-        let table = catalog.dml_table(arena, |_| true)?;
+        let table = catalog.dml_table(arena, |_| true, |_, _| Ok(true))?;
         let mut sources = vec![None; table.columns.len()];
         for (position, target) in targets.iter().enumerate() {
             let column = arena.column(*target);

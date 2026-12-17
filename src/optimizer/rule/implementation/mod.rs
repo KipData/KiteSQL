@@ -24,9 +24,11 @@ use crate::optimizer::core::rule::{
 };
 use crate::optimizer::core::statistics_meta::StatisticMetaLoader;
 use crate::optimizer::rule::implementation::ddl::add_column::AddColumnImplementation;
+use crate::optimizer::rule::implementation::ddl::add_constraint::AddConstraintImplementation;
 use crate::optimizer::rule::implementation::ddl::change_column::ChangeColumnImplementation;
 use crate::optimizer::rule::implementation::ddl::create_table::CreateTableImplementation;
 use crate::optimizer::rule::implementation::ddl::drop_column::DropColumnImplementation;
+use crate::optimizer::rule::implementation::ddl::drop_constraint::DropConstraintImplementation;
 use crate::optimizer::rule::implementation::ddl::drop_table::DropTableImplementation;
 use crate::optimizer::rule::implementation::ddl::truncate::TruncateImplementation;
 use crate::optimizer::rule::implementation::dml::analyze::AnalyzeImplementation;
@@ -88,6 +90,8 @@ pub enum ImplementationRuleRootTag {
     ChangeColumn,
     CreateTable,
     DropColumn,
+    AddConstraint,
+    DropConstraint,
     DropTable,
     Truncate,
     Window,
@@ -126,6 +130,8 @@ impl ImplementationRuleRootTag {
             Operator::ChangeColumn(_) => Some(Self::ChangeColumn),
             Operator::CreateTable(_) => Some(Self::CreateTable),
             Operator::DropColumn(_) => Some(Self::DropColumn),
+            Operator::AddConstraint(_) => Some(Self::AddConstraint),
+            Operator::DropConstraint(_) => Some(Self::DropConstraint),
             Operator::DropTable(_) => Some(Self::DropTable),
             Operator::Truncate(_) => Some(Self::Truncate),
             Operator::Window(_) => Some(Self::Window),
@@ -178,6 +184,8 @@ pub enum ImplementationRuleImpl {
     ChangeColumn,
     CreateTable,
     DropColumn,
+    AddConstraint,
+    DropConstraint,
     DropTable,
     Truncate,
     Window,
@@ -213,6 +221,8 @@ impl MatchPattern for ImplementationRuleImpl {
             ImplementationRuleImpl::ChangeColumn => ChangeColumnImplementation.pattern(),
             ImplementationRuleImpl::CreateTable => CreateTableImplementation.pattern(),
             ImplementationRuleImpl::DropColumn => DropColumnImplementation.pattern(),
+            ImplementationRuleImpl::AddConstraint => AddConstraintImplementation.pattern(),
+            ImplementationRuleImpl::DropConstraint => DropConstraintImplementation.pattern(),
             ImplementationRuleImpl::DropTable => DropTableImplementation.pattern(),
             ImplementationRuleImpl::Truncate => TruncateImplementation.pattern(),
             ImplementationRuleImpl::Analyze => AnalyzeImplementation.pattern(),
@@ -254,6 +264,8 @@ impl ImplementationRuleImpl {
             ImplementationRuleImpl::ChangeColumn => ImplementationRuleRootTag::ChangeColumn,
             ImplementationRuleImpl::CreateTable => ImplementationRuleRootTag::CreateTable,
             ImplementationRuleImpl::DropColumn => ImplementationRuleRootTag::DropColumn,
+            ImplementationRuleImpl::AddConstraint => ImplementationRuleRootTag::AddConstraint,
+            ImplementationRuleImpl::DropConstraint => ImplementationRuleRootTag::DropConstraint,
             ImplementationRuleImpl::DropTable => ImplementationRuleRootTag::DropTable,
             ImplementationRuleImpl::Truncate => ImplementationRuleRootTag::Truncate,
             ImplementationRuleImpl::Window => ImplementationRuleRootTag::Window,
@@ -310,6 +322,8 @@ impl ImplementationRule for ImplementationRuleImpl {
             ImplementationRuleImpl::ChangeColumn => update!(ChangeColumnImplementation),
             ImplementationRuleImpl::CreateTable => update!(CreateTableImplementation),
             ImplementationRuleImpl::DropColumn => update!(DropColumnImplementation),
+            ImplementationRuleImpl::AddConstraint => update!(AddConstraintImplementation),
+            ImplementationRuleImpl::DropConstraint => update!(DropConstraintImplementation),
             ImplementationRuleImpl::DropTable => update!(DropTableImplementation),
             ImplementationRuleImpl::Truncate => update!(TruncateImplementation),
             ImplementationRuleImpl::Analyze => update!(AnalyzeImplementation),

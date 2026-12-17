@@ -17,11 +17,14 @@ use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::alter_table::add_column::AddColumnOperator;
+use crate::planner::operator::alter_table::add_constraint::AddConstraintOperator;
 use crate::planner::operator::alter_table::change_column::{
     ChangeColumnOperator, DefaultChange, NotNullChange,
 };
 use crate::planner::operator::alter_table::drop_column::DropColumnOperator;
+use crate::planner::operator::alter_table::drop_constraint::DropConstraintOperator;
 use crate::planner::operator::alter_table::rename_table::RenameTableOperator;
+use crate::planner::operator::create_table::CheckDef;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
@@ -69,6 +72,36 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
     ) -> Result<LogicalPlan, DatabaseError> {
         Ok(LogicalPlan::new(
             Operator::RenameTable(RenameTableOperator { old_name, new_name }),
+            Childrens::None,
+        ))
+    }
+
+    pub(crate) fn bind_add_constraint(
+        &mut self,
+        table_name: &str,
+        check: CheckDef,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        Ok(LogicalPlan::new(
+            Operator::AddConstraint(AddConstraintOperator {
+                table_id: self.context.table_id(table_name)?,
+                check,
+            }),
+            Childrens::None,
+        ))
+    }
+
+    pub(crate) fn bind_drop_constraint(
+        &mut self,
+        table_name: &str,
+        constraint_name: String,
+        if_exists: bool,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        Ok(LogicalPlan::new(
+            Operator::DropConstraint(DropConstraintOperator {
+                table_id: self.context.table_id(table_name)?,
+                constraint_name,
+                if_exists,
+            }),
             Childrens::None,
         ))
     }

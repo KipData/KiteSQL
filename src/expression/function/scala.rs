@@ -74,6 +74,10 @@ pub trait ScalarFunctionImpl: Debug + Send + Sync {
 
     fn return_type(&self) -> &LogicalType;
 
+    fn is_deterministic(&self) -> bool {
+        true
+    }
+
     fn summary(&self) -> &FunctionSummary;
 }
 

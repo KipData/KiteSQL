@@ -2433,6 +2433,147 @@ pub(crate) mod test {
     }
 
     #[test]
+    async fn test_check_constraint_rejections() -> Result<(), DatabaseError> {
+        let mut db = DataBaseBuilder::path(".").build_in_memory().await?;
+        for (sql, expected) in [
+            (
+                "create table t(id int primary key, v int check (v in (select 1)))",
+                "subqueries",
+            ),
+            (
+                "create table t(id int primary key, v int check (v > (select 1)))",
+                "subqueries",
+            ),
+            (
+                "create table t(id int primary key, v int check (count(v) > 0))",
+                "aggregate functions",
+            ),
+            (
+                "create table t(id int primary key, v int, check (v > 0) not enforced)",
+                "NOT ENFORCED",
+            ),
+        ] {
+            let err = db.ddl(sql).await.unwrap_err();
+            assert!(err.to_string().contains(expected), "{sql}: {err}");
+        }
+
+        // A rejected UPDATE leaves the row and its index entries as they were.
+        db.ddl("create table t(id int primary key, b int unique check (b < 100), c int)")
+            .await?;
+        db.run("insert into t values (1, 10, 1000)")
+            .await?
+            .done()
+            .await?;
+        let result = db
+            .run("update t set b = c where id = 1")
+            .await?
+            .done()
+            .await;
+        assert!(matches!(result, Err(DatabaseError::CheckViolation(name)) if name == "t_chk_1"));
+        assert_eq!(
+            read_single_i32(db.run("select id from t where b = 10").await?).await?,
+            1
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "rocksdb")]
+    #[test]
+    fn test_rocksdb_index_meta_survives_reopen() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        {
+            let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            kite_sql.ddl("create table t (id int primary key, v int)")?;
+        }
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t".to_string()))?;
+        kite_sql.ddl("create index i_v on t (v)")?;
+        assert!(matches!(
+            kite_sql.ddl("create index i_v on t (v)"),
+            Err(DatabaseError::DuplicateIndex(name)) if name == "i_v"
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "rocksdb")]
+    #[test]
+    fn test_check_constraints_survive_reopen() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let violation = |result: Result<(), DatabaseError>| match result {
+            Err(DatabaseError::CheckViolation(name)) => name,
+            other => panic!("expected a check violation, got {other:?}"),
+        };
+        {
+            let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            kite_sql.ddl(
+                "create table t_check (id int primary key, memo varchar, \
+                 name varchar check (char_length(name) > 1), \
+                 v int constraint v_positive check (v > 0))",
+            )?;
+            kite_sql
+                .run("insert into t_check values (1, 'm', 'ab', 1)")?
+                .done()?;
+        }
+
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
+        // The checks still read the right columns after an earlier column is dropped.
+        kite_sql.ddl("alter table t_check drop column memo")?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into t_check values (2, 'ab', 0)")
+                    .and_then(|iter| iter.done())
+            ),
+            "v_positive"
+        );
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("update t_check set name = 'a' where id = 1")
+                    .and_then(|iter| iter.done())
+            ),
+            "t_check_chk_1"
+        );
+        kite_sql
+            .run("insert into t_check values (2, 'ab', 2)")?
+            .done()?;
+
+        // Dropping `name` drops the check that reads only it; the rest survive a reopen.
+        kite_sql.ddl("alter table t_check drop column name")?;
+        drop(kite_sql);
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into t_check values (3, 0)")
+                    .and_then(|iter| iter.done())
+            ),
+            "v_positive"
+        );
+        kite_sql.run("insert into t_check values (3, 3)")?.done()?;
+
+        // Checks added and dropped by ALTER TABLE survive a reopen as well.
+        kite_sql.ddl("alter table t_check add constraint id_small check (id < 10)")?;
+        kite_sql.ddl("alter table t_check drop constraint v_positive")?;
+        drop(kite_sql);
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t_check".to_string()))?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into t_check values (10, 1)")
+                    .and_then(|iter| iter.done())
+            ),
+            "id_small"
+        );
+        kite_sql.run("insert into t_check values (4, 0)")?.done()?;
+
+        Ok(())
+    }
+
+    #[test]
     async fn test_run_sql() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
         let mut database = DataBaseBuilder::path(temp_dir.path())

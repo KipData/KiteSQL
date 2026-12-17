@@ -37,11 +37,12 @@ use crate::optimizer::core::cm_sketch::{
 use crate::optimizer::core::histogram::HistogramMeta;
 use crate::optimizer::core::statistics_meta::IndexStatistics;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
-use crate::planner::operator::create_table::UniqueKey;
+use crate::planner::operator::create_table::{CheckDef, UniqueKey};
 use crate::planner::{MetaArena, TableArenaCell};
 use crate::serdes::ReferenceDecodeContext;
 pub(crate) use crate::storage::staged_map::StagedMap;
 use crate::storage::table_codec::{Bytes, IndexStatisticsCodecType, TableCodec, BOUND_MAX_TAG};
+use crate::types::constraint::Constraint;
 use crate::types::index::{Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::mapped::MappedScope;
 use crate::types::serialize::{BytesPool, TupleValueSerializableImpl};
@@ -480,10 +481,18 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             return Err(DatabaseError::DuplicateColumn(new_column_name.to_string()));
         }
 
-        for column_ref in table.columns() {
+        for (position, column_ref) in table.columns().enumerate() {
             let mut new_column = plan_arena.column(*column_ref).clone();
             if new_column.name() == old_column_name {
                 found = true;
+                if new_column.datatype() != new_data_type {
+                    if let Some(check) = table.check_reading(position, plan_arena)? {
+                        return Err(DatabaseError::UnsupportedStmt(format!(
+                            "cannot change the type of column `{old_column_name}`: check constraint `{}` reads it",
+                            check.name
+                        )));
+                    }
+                }
                 new_column.set_name(new_column_name.to_string());
                 if new_column.is_identity() {
                     ColumnCatalog::check_identity_type(new_column_name, new_data_type)?;
@@ -527,6 +536,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             table.name().clone(),
             column_catalogs.clone().into_iter(),
             std::iter::empty(),
+            Vec::new(),
             plan_arena,
         )?;
         let index_metas = table
@@ -550,6 +560,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             table.name().clone(),
             column_catalogs.into_iter(),
             index_metas.into_iter(),
+            table.constraints().to_vec(),
             plan_arena,
         )?;
         self.rewrite_table_metadata(table_codec, plan_arena, &updated_table)
@@ -630,16 +641,49 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .load_table(table_codec, plan_arena, table_name, context)
             .await?
             .ok_or(DatabaseError::TableNotFound)?;
-        let column_id = {
-            let column = plan_arena.column(table_catalog.get_column_by_name(column_name).unwrap());
-            let column_id = column.id().unwrap();
-            table_codec.with_column(table_catalog.id(), column, false, plan_arena, |key, _| {
-                self.remove(key)
-            })?;
-            column_id
-        };
+        let column = table_catalog.get_column_by_name(column_name).unwrap();
+        let column_id = plan_arena.column(column).id().unwrap();
+        let (position, _) = table_catalog.get_column_by_id(&column_id).unwrap();
+        let mut changed = Vec::new();
+        for constraint in table_catalog.constraints() {
+            match constraint {
+                Constraint::Check(check) => {
+                    if check.reads(plan_arena, |read| read == position)? {
+                        if check.reads(plan_arena, |read| read != position)? {
+                            return Err(DatabaseError::UnsupportedStmt(format!(
+                                "cannot drop column `{column_name}`: check constraint `{}` also reads other columns",
+                                check.name
+                            )));
+                        }
+                        changed.push((check.id, None));
+                    } else if check.reads(plan_arena, |read| read > position)? {
+                        let check = check.drop_position(position, plan_arena)?;
+                        changed.push((check.id, Some(Constraint::Check(check))));
+                    }
+                }
+            }
+        }
+        table_codec.with_column(
+            table_catalog.id(),
+            plan_arena.column(column),
+            false,
+            plan_arena,
+            |key, _| self.remove(key),
+        )?;
 
         let table_id = table_catalog.id();
+        for (constraint_id, constraint) in changed {
+            table_codec.with_constraint(
+                table_id,
+                constraint_id,
+                constraint.as_ref(),
+                plan_arena,
+                |key, value| match constraint {
+                    Some(_) => self.set(key, value),
+                    None => self.remove(key),
+                },
+            )?;
+        }
         self.remove_column_statistics(table_codec, table_id, column_id, plan_arena)
             .await?;
         for index_meta in table_catalog.indexes.iter() {
@@ -730,6 +774,72 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         }
 
         Ok(Some(table_catalog))
+    }
+
+    fn create_checks(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table: &mut TableCatalog,
+        checks: &[CheckDef],
+    ) -> Result<(), DatabaseError> {
+        let table_id = table.id();
+        for check in checks {
+            let constraint = table.add_check(check.name.clone(), check.expr);
+            table_codec.with_constraint(
+                table_id,
+                constraint.id(),
+                Some(constraint),
+                plan_arena,
+                |key, value| self.set(key, value),
+            )?;
+        }
+        Ok(())
+    }
+
+    async fn add_check(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table_name: &str,
+        check: &CheckDef,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<TableCatalog, DatabaseError> {
+        let mut table = self
+            .load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)?;
+        self.create_checks(
+            table_codec,
+            plan_arena,
+            &mut table,
+            std::slice::from_ref(check),
+        )?;
+        Ok(table)
+    }
+
+    async fn drop_constraint(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table_name: &str,
+        constraint_name: &str,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<Option<TableCatalog>, DatabaseError> {
+        let table = self
+            .load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)?;
+        let Some(constraint_id) = table.constraint(constraint_name).map(Constraint::id) else {
+            return Ok(None);
+        };
+        table_codec.with_constraint(table.id(), constraint_id, None, plan_arena, |key, _| {
+            self.remove(key)
+        })?;
+        self.load_table(table_codec, plan_arena, table_name, context)
+            .await?
+            .ok_or(DatabaseError::TableNotFound)
+            .map(Some)
     }
 
     /// The table or view registered under `table_name`.
@@ -891,6 +1001,13 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
 
         table_codec
             .with_index_meta_bound(meta.id, async |min, max, pool| {
+                self.remove_range(Bound::Included(min), Bound::Included(max), pool)
+                    .await
+            })
+            .await?;
+
+        table_codec
+            .with_constraints_bound(meta.id, async |min, max, pool| {
                 self.remove_range(Bound::Included(min), Bound::Included(max), pool)
                     .await
             })
@@ -1089,12 +1206,13 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         };
         self.table_collect(table_codec, meta.id, arena, context)
             .await?
-            .map(|(columns, indexes)| {
+            .map(|(columns, indexes, constraints)| {
                 TableCatalog::reload(
                     meta.id,
                     meta.table_name,
                     columns.into_iter(),
                     indexes.into_iter(),
+                    constraints,
                     arena,
                 )
             })
@@ -1311,7 +1429,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_id: TableId,
         arena: &mut (impl MetaArena + ?Sized),
         context: &mut ReferenceDecodeContext<'_, Self>,
-    ) -> Result<Option<(Vec<ColumnCatalog>, Vec<IndexMeta>)>, DatabaseError> {
+    ) -> Result<Option<(Vec<ColumnCatalog>, Vec<IndexMeta>, Vec<Constraint>)>, DatabaseError> {
         table_codec
             .with_table_bound(table_id, async |table_min, table_max, pool| {
                 let mut column_iter = self
@@ -1320,19 +1438,27 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
 
                 let mut columns = Vec::new();
                 let mut index_metas = Vec::new();
+                let mut constraints = Vec::new();
 
-                // Tips: only `Column`, `IndexMeta`, `TableMeta`
+                // Tips: only `Column`, `IndexMeta`, `Constraint`
                 while let Some((key, value)) = column_iter.try_next().await.ok().flatten() {
                     if key.starts_with(table_min) {
                         let mut cursor = Cursor::new(value);
                         columns.push(TableCodec::decode_column(&mut cursor, arena, context)?);
+                    } else if TableCodec::is_constraint_key(key) {
+                        let mut cursor = Cursor::new(value);
+                        constraints.push(TableCodec::decode_constraint(
+                            &mut cursor,
+                            arena,
+                            context,
+                        )?);
                     } else {
                         index_metas.push(TableCodec::decode_index_meta::<Self>(value, arena)?);
                     }
                 }
                 column_iter.recycle(pool);
 
-                Ok((!columns.is_empty()).then_some((columns, index_metas)))
+                Ok((!columns.is_empty()).then_some((columns, index_metas, constraints)))
             })
             .await
     }
@@ -2993,6 +3119,10 @@ mod test {
     use crate::db::test::build_table;
     use crate::errors::DatabaseError;
     use crate::expression::range_detacher::Range;
+    use crate::expression::visitor_mut::ExprVisitorMut;
+    use crate::expression::BindEvaluator;
+    use crate::expression::{BinaryOperator, ScalarExpression};
+    use crate::planner::operator::create_table::CheckDef;
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::TableCodec;
     use crate::storage::NameMapping;
@@ -3001,6 +3131,7 @@ mod test {
         project_deserializers_for_test, IndexIter, IndexScanView, InnerIter, Iter, Storage,
         StorageTransaction, TableCache, TupleDeserializers,
     };
+    use crate::types::constraint::{CheckConstraint, Constraint};
     use crate::types::index::{Index, IndexType};
     use crate::types::tuple::Tuple;
     use crate::types::value::DataValue;
@@ -3164,6 +3295,104 @@ mod test {
             &reloaded_table_cache,
             &plan_arena,
         )?;
+
+        Ok(())
+    }
+
+    #[test]
+    async fn test_check_create_load_drop() -> Result<(), DatabaseError> {
+        let storage = crate::storage::new_test_storage().await;
+        let mut transaction = storage.transaction()?;
+        let table_arena = TableArenaCell::default();
+        let mut plan_arena = PlanArena::new(&table_arena);
+        let mut table_codec = TableCodec::default();
+        let columns = vec![
+            ColumnCatalog::new(
+                "c1".to_string(),
+                false,
+                ColumnDesc::new(LogicalType::Integer, Some(0), false, None)?,
+            ),
+            ColumnCatalog::new(
+                "c2".to_string(),
+                true,
+                ColumnDesc::new(LogicalType::Integer, None, false, None)?,
+            ),
+        ];
+        let mut table = transaction
+            .create_table(
+                &mut table_codec,
+                &mut plan_arena,
+                "t1".to_string(),
+                columns,
+                &[],
+                false,
+            )
+            .await?
+            .unwrap();
+        let left_expr = plan_arena.alloc_expression(ScalarExpression::InputRef {
+            position: 1,
+            ty: LogicalType::Integer,
+        });
+        let right_expr =
+            plan_arena.alloc_expression(ScalarExpression::Constant(DataValue::Int32(0)));
+        let mut expr = plan_arena.alloc_expression(ScalarExpression::Binary {
+            op: BinaryOperator::Gt,
+            left_expr,
+            right_expr,
+            evaluator: None,
+            ty: LogicalType::Boolean,
+        });
+        BindEvaluator.visit(&mut expr, &mut plan_arena)?;
+        transaction.create_checks(
+            &mut table_codec,
+            &mut plan_arena,
+            &mut table,
+            &[CheckDef {
+                name: "c2_positive".to_string(),
+                expr,
+            }],
+        )?;
+        assert!(table.check_reading(1, &plan_arena)?.is_some());
+        assert!(table.check_reading(0, &plan_arena)?.is_none());
+
+        let loaded = transaction
+            .load_table(
+                &mut table_codec,
+                &mut plan_arena,
+                "t1",
+                &mut Default::default(),
+            )
+            .await?
+            .unwrap();
+        let [Constraint::Check(check)] = loaded.constraints() else {
+            panic!("expected one check: {:?}", loaded.constraints());
+        };
+        assert_eq!(check.name, "c2_positive");
+        let checks = std::slice::from_ref(check);
+        let passing = [DataValue::Int32(1), DataValue::Int32(1)];
+        let failing = [DataValue::Int32(1), DataValue::Int32(-1)];
+        CheckConstraint::check_row(checks, &plan_arena, &passing[..])?;
+        assert!(matches!(
+            CheckConstraint::check_row(checks, &plan_arena, &failing[..]),
+            Err(DatabaseError::CheckViolation(name)) if name == "c2_positive"
+        ));
+
+        assert!(
+            transaction
+                .drop_table(&mut table_codec, &mut plan_arena, "t1".to_string(), false)
+                .await?
+        );
+        let has_constraints = table_codec
+            .with_constraints_bound(table.id(), async |min, max, pool| {
+                let mut iter = transaction
+                    .range(Bound::Included(min), Bound::Included(max), pool)
+                    .await?;
+                let found = iter.try_next().await?.is_some();
+                iter.recycle(pool);
+                Ok(found)
+            })
+            .await?;
+        assert!(!has_constraints);
 
         Ok(())
     }

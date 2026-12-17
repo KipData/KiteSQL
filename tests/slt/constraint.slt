@@ -1,0 +1,284 @@
+# CHECK constraints: column and table level, named and unnamed. A row is rejected when a
+# check is FALSE; NULL (unknown) passes.
+statement ok
+create table t_check (
+    id int primary key,
+    memo varchar,
+    qty int check (qty >= 0),
+    price int constraint price_positive check (price > 0),
+    discount int,
+    check (discount is null or discount <= price),
+    constraint qty_cap check (qty < 1000)
+)
+
+statement ok
+insert into t_check values (1, 'a', 10, 100, 5)
+
+statement ok
+insert into t_check values (2, 'b', null, null, null)
+
+statement error check constraint: `t_check_chk_1` is violated
+insert into t_check values (3, 'c', -1, 100, null)
+
+statement error check constraint: `price_positive` is violated
+insert into t_check values (3, 'c', 1, 0, null)
+
+statement error check constraint: `t_check_chk_2` is violated
+insert into t_check values (3, 'c', 1, 10, 11)
+
+statement error check constraint: `qty_cap` is violated
+insert into t_check(id, qty) values (3, 1000)
+
+statement error check constraint: `t_check_chk_1` is violated
+insert into t_check select 3, 'c', -1, 1, 1
+
+# UPDATE checks the new row.
+statement error check constraint: `t_check_chk_1` is violated
+update t_check set qty = -5 where id = 1
+
+statement error check constraint: `t_check_chk_2` is violated
+update t_check set discount = 200 where id = 1
+
+statement ok
+update t_check set qty = qty + 1, price = 200 where id = 1
+
+# INSERT OVERWRITE and REPLACE check the replacing row.
+statement error check constraint: `t_check_chk_1` is violated
+insert overwrite t_check values (1, 'a', -1, 100, null)
+
+statement error check constraint: `price_positive` is violated
+replace into t_check values (2, 'b', 1, -1, null)
+
+query ITIII rowsort
+select * from t_check
+----
+1 a 11 200 5
+2 b NULL NULL NULL
+
+# Defaults are filled in before the checks run.
+statement ok
+create table t_check_default (id int primary key, v int default 5 check (v > 0), w int default 0 check (w > 0))
+
+statement error check constraint: `t_check_default_chk_2` is violated
+insert into t_check_default(id) values (1)
+
+statement ok
+insert into t_check_default(id, w) values (1, 1)
+
+query III
+select * from t_check_default
+----
+1 5 1
+
+statement ok
+drop table t_check_default
+
+# A check may call scalar functions and read several columns.
+statement ok
+create table t_check_fn (id int primary key, a varchar, b varchar, check (char_length(a) < char_length(b)))
+
+statement ok
+insert into t_check_fn values (1, 'x', 'xy')
+
+statement error check constraint: `t_check_fn_chk_1` is violated
+insert into t_check_fn values (2, 'xy', 'x')
+
+statement error check constraint: `t_check_fn_chk_1` is violated
+update t_check_fn set b = 'x' where id = 1
+
+statement ok
+drop table t_check_fn
+
+# Invalid checks, none of which creates a table.
+statement error
+create table t_bad (id int primary key, v int check (w > 0))
+
+statement error
+create table t_bad (id int primary key, v int check (v in (select 1)))
+
+statement error
+create table t_bad (id int primary key, v int check (count(v) > 0))
+
+statement error check constraint `t_bad_chk_1` must be a boolean expression, not Integer
+create table t_bad (id int primary key, v int check (v + 1))
+
+# Checks are skipped on updates that leave their columns alone, so they must be deterministic.
+statement error check constraint `t_bad_chk_1` cannot contain non-deterministic functions
+create table t_bad (id int primary key, d date check (d >= current_date()))
+
+statement error check constraint `t_bad_chk_1` cannot contain non-deterministic functions
+create table t_bad (id int primary key, v int check (current_timestamp() is not null))
+
+statement error check constraint `c1` is specified more than once
+create table t_bad (id int primary key, v int, constraint c1 check (v > 0), constraint c1 check (v < 10))
+
+statement ok
+create table t_bad (id int primary key, v int)
+
+statement ok
+drop table t_bad
+
+# CHECK is not supported in ALTER TABLE ADD COLUMN yet.
+statement error
+alter table t_check add column extra int check (extra > 0)
+
+# A column cannot be dropped while a check reads it together with other columns, and cannot
+# change type while any check reads it; renaming keeps the check.
+statement error cannot drop column `discount`: check constraint `t_check_chk_2` also reads other columns
+alter table t_check drop column discount
+
+statement error cannot change the type of column `price`: check constraint `price_positive` reads it
+alter table t_check alter column price type bigint
+
+statement ok
+alter table t_check rename column qty to quantity
+
+statement error check constraint: `t_check_chk_1` is violated
+insert into t_check values (3, 'c', -1, 100, null)
+
+# Dropping an earlier column moves the positions the checks read.
+statement ok
+alter table t_check drop column memo
+
+statement error check constraint: `price_positive` is violated
+insert into t_check values (3, 1, 0, null)
+
+statement error check constraint: `t_check_chk_2` is violated
+insert into t_check values (3, 1, 10, 11)
+
+statement ok
+insert into t_check values (3, 1, 10, 10)
+
+query IIII rowsort
+select * from t_check
+----
+1 11 200 5
+2 NULL NULL NULL
+3 1 10 10
+
+# The checks that read only a dropped column go with it; the others stay.
+statement ok
+alter table t_check drop column quantity
+
+statement ok
+insert into t_check values (4, 10, null)
+
+statement error check constraint: `price_positive` is violated
+insert into t_check values (5, 0, null)
+
+statement error check constraint: `t_check_chk_2` is violated
+insert into t_check values (5, 10, 11)
+
+query III rowsort
+select * from t_check
+----
+1 200 5
+2 NULL NULL
+3 10 10
+4 10 NULL
+
+statement ok
+drop table t_check
+
+statement ok
+create table t_check (id int primary key, qty int)
+
+statement ok
+insert into t_check values (1, -1)
+
+statement ok
+drop table t_check
+
+# ALTER TABLE ADD CONSTRAINT checks the rows already in the table; DROP CONSTRAINT removes a
+# check, which also lets a column it read with others be dropped.
+statement ok
+create table t_alter (id int primary key, a int, b int check (b > 0))
+
+statement ok
+insert into t_alter values (1, 5, 1), (2, -1, 2)
+
+statement error check constraint: `a_positive` is violated
+alter table t_alter add constraint a_positive check (a > 0)
+
+statement ok
+insert into t_alter values (3, -2, 3)
+
+statement ok
+alter table t_alter add check (a < 100)
+
+statement error check constraint: `t_alter_chk_2` is violated
+insert into t_alter values (4, 100, 4)
+
+statement error constraint `t_alter_chk_1` already exists
+alter table t_alter add constraint t_alter_chk_1 check (a < 10)
+
+statement ok
+alter table t_alter add constraint a_b check (a < b + 10)
+
+statement error cannot drop column `a`: check constraint `a_b` also reads other columns
+alter table t_alter drop column a
+
+statement ok
+alter table t_alter drop constraint a_b
+
+statement ok
+alter table t_alter drop column a
+
+statement error check constraint: `t_alter_chk_1` is violated
+insert into t_alter values (4, 0)
+
+statement ok
+alter table t_alter drop constraint t_alter_chk_1
+
+statement ok
+insert into t_alter values (4, 0)
+
+statement error constraint `t_alter_chk_1` of table `t_alter` does not exist
+alter table t_alter drop constraint t_alter_chk_1
+
+statement ok
+alter table t_alter drop constraint if exists t_alter_chk_1
+
+statement ok
+alter table t_alter add check (b < 10)
+
+statement error check constraint: `t_alter_chk_1` is violated
+update t_alter set b = 10 where id = 1
+
+# ADD CONSTRAINT UNIQUE still builds an index, and DROP CONSTRAINT drops it by name.
+statement ok
+alter table t_alter add constraint u unique (b)
+
+statement ok
+alter table t_alter drop constraint u
+
+statement error cannot contain non-deterministic functions
+alter table t_alter add check (current_date() is not null)
+
+statement error
+alter table t_alter add check (b in (select 1))
+
+statement error
+alter table t_alter add check (w > 0)
+
+statement ok
+drop table t_alter
+
+# A multi-action ALTER TABLE is atomic: a CHECK added before a failing action is not kept.
+statement ok
+create table t_multi (id int primary key, b int)
+
+statement error
+alter table t_multi add check (b < 10), drop column missing_column
+
+statement ok
+insert into t_multi values (1, 50)
+
+statement ok
+alter table t_multi add column c int default 1, add check (c > 0)
+
+statement error check constraint
+insert into t_multi values (2, 1, 0)
+
+statement ok
+drop table t_multi

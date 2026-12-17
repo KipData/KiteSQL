@@ -17,7 +17,7 @@ use super::select::{
     BindPlanFrom, BindPlanProjected, BindPlanSelectList, BindPlanStart, JoinConstraintInput,
     TableAliasInput,
 };
-use super::{is_valid_identifier, Binder, CteBinding, QueryBindStep, SetOperatorKind};
+use super::{is_valid_identifier, Binder, CteBinding, QueryBindStep, SetOperatorKind, Source};
 #[cfg(feature = "copy")]
 use crate::ast::CopySource;
 use crate::ast::{
@@ -45,7 +45,7 @@ use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
 use crate::planner::operator::create_index::CreateIndexOperator;
-use crate::planner::operator::create_table::UniqueKey;
+use crate::planner::operator::create_table::{CheckDef, UniqueKey};
 use crate::planner::operator::join::{JoinCondition, JoinOperator as LJoinOperator, JoinType};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::project::ProjectOperator;
@@ -383,6 +383,39 @@ where
     arena: &'s mut PlanArena<'arena>,
 }
 
+struct CheckExprRewriter<'a> {
+    name: &'a str,
+}
+
+impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for CheckExprRewriter<'_> {
+    fn visit_expression(
+        &mut self,
+        expr: &mut ScalarExpression,
+        arena: &mut A,
+    ) -> Result<bool, DatabaseError> {
+        let unsupported = match expr {
+            ScalarExpression::ColumnRef { column, position } => {
+                *expr = ScalarExpression::InputRef {
+                    position: *position,
+                    ty: arena.column(*column).datatype().clone(),
+                };
+                return Ok(false);
+            }
+            ScalarExpression::Constant(value) if value.has_parameter() => "parameters",
+            ScalarExpression::AggCall { .. } => "aggregate functions",
+            ScalarExpression::ScalaFunction(function) if !function.inner.is_deterministic() => {
+                "non-deterministic functions"
+            }
+            ScalarExpression::InitValue { .. } => "subqueries",
+            _ => return Ok(true),
+        };
+        Err(DatabaseError::UnsupportedStmt(format!(
+            "check constraint `{}` cannot contain {unsupported}",
+            self.name
+        )))
+    }
+}
+
 struct BindStatementComplete {
     plan: LogicalPlan,
 }
@@ -518,6 +551,34 @@ where
             } => self
                 .binder
                 .bind_drop_column(&table_name, column_name.value.clone(), *if_exists),
+            AlterTableOperation::AddConstraint(TableConstraint::Check(check)) => {
+                let check = self.bind_add_check(&table_name, check)?;
+                self.binder.bind_add_constraint(&table_name, check)
+            }
+            AlterTableOperation::AddConstraint(_) => Err(DatabaseError::UnsupportedStmt(
+                "ALTER TABLE ADD CONSTRAINT only supports CHECK".to_string(),
+            )),
+            AlterTableOperation::DropConstraint { name, if_exists } => {
+                // MySQL's DROP CONSTRAINT drops a CHECK or a UNIQUE index of that name.
+                let name = lower_ident(name).into_owned();
+                let is_index = {
+                    let table = self
+                        .binder
+                        .context
+                        .table(&table_name)?
+                        .ok_or(DatabaseError::TableNotFound)?;
+                    table.constraint(&name).is_none()
+                        && table
+                            .indexes()
+                            .any(|index| self.arena.index(*index).name == name)
+                };
+                if is_index {
+                    self.binder.bind_drop_index(table_name, name, *if_exists)
+                } else {
+                    self.binder
+                        .bind_drop_constraint(&table_name, name, *if_exists)
+                }
+            }
             AlterTableOperation::RenameColumn {
                 old_column_name,
                 new_column_name,
@@ -817,15 +878,134 @@ where
                         });
                     }
                 },
+                TableConstraint::Check(_) => (),
             }
         }
+        let checks = self.bind_create_checks(&table_name, &columns, create)?;
 
         self.binder.bind_create_table(
             table_name,
             columns,
             composite_unique_keys,
+            checks,
             create.if_not_exists,
         )
+    }
+
+    fn bind_create_checks(
+        &mut self,
+        table_name: &str,
+        columns: &[ColumnCatalog],
+        create: &CreateTable,
+    ) -> Result<Vec<CheckDef>, DatabaseError> {
+        let column_checks = create
+            .columns
+            .iter()
+            .flat_map(|column| column.options.iter())
+            .filter_map(|option| match option {
+                ColumnOption::Check(check) => Some(&**check),
+                _ => None,
+            });
+        let table_checks = create
+            .constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                TableConstraint::Check(check) => Some(&**check),
+                _ => None,
+            });
+        let constraints = column_checks.chain(table_checks);
+        let len = constraints.clone().count();
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+
+        let source_id = self.arena.alloc_source();
+        let schema =
+            self.arena
+                .alloc_columns(columns.iter().enumerate().map(|(position, column)| {
+                    let mut column = column.clone();
+                    column.set_source(source_id, position as ColumnId, false);
+                    column
+                }));
+        self.binder.context.add_bound_source(
+            Cow::Owned(table_name.to_string()),
+            None,
+            None,
+            Source::Schema(schema),
+            self.arena,
+        );
+
+        let mut checks: Vec<CheckDef> = Vec::with_capacity(len);
+        let mut unnamed = 0;
+        for constraint in constraints {
+            let name = match &constraint.name {
+                Some(name) => lower_ident(name).into_owned(),
+                None => {
+                    unnamed += 1;
+                    format!("{table_name}_chk_{unnamed}")
+                }
+            };
+            if checks.iter().any(|check| check.name == name) {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "check constraint `{name}` is specified more than once"
+                )));
+            }
+            checks.push(self.bind_check(name, &constraint.expr)?);
+        }
+        Ok(checks)
+    }
+
+    fn bind_check(&mut self, name: String, expr: &Expr) -> Result<CheckDef, DatabaseError> {
+        let expr = self.binder.bind_expr(expr, self.arena)?;
+        let mut expr = self.arena.alloc_expression(expr);
+        expression::BindEvaluator.visit(&mut expr, self.arena)?;
+        let ty = expr.return_type(self.arena);
+        if !matches!(ty.as_ref(), LogicalType::Boolean | LogicalType::SqlNull) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "check constraint `{name}` must be a boolean expression, not {}",
+                ty.as_ref()
+            )));
+        }
+        CheckExprRewriter { name: &name }.visit(&mut expr, self.arena)?;
+        Ok(CheckDef { name, expr })
+    }
+
+    fn bind_add_check(
+        &mut self,
+        table_name: &str,
+        check: &crate::ast::CheckConstraint,
+    ) -> Result<CheckDef, DatabaseError> {
+        let table = self
+            .binder
+            .context
+            .table(table_name)?
+            .ok_or(DatabaseError::TableNotFound)?;
+        let name = match &check.name {
+            Some(name) => lower_ident(name).into_owned(),
+            None => {
+                let mut n = 1;
+                loop {
+                    let name = format!("{table_name}_chk_{n}");
+                    if table.constraint(&name).is_none() {
+                        break name;
+                    }
+                    n += 1;
+                }
+            }
+        };
+        if table.constraint(&name).is_some() {
+            return Err(DatabaseError::InvalidValue(format!(
+                "constraint `{name}` already exists"
+            )));
+        }
+        self.binder.context.add_bound_source(
+            Cow::Owned(table_name.to_string()),
+            None,
+            None,
+            Source::Table(table),
+            self.arena,
+        );
+        self.bind_check(name, &check.expr)
     }
 
     fn bind_column(
@@ -848,6 +1028,12 @@ where
                     is_primary = true;
                 }
                 ColumnOption::Unique => column_desc.set_unique(),
+                ColumnOption::Check(_) if column_index.is_some() => (),
+                ColumnOption::Check(_) => {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "CHECK constraints in ALTER TABLE ADD COLUMN".to_string(),
+                    ))
+                }
                 ColumnOption::Default(expr) => {
                     let mut expr = self
                         .binder
