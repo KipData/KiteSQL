@@ -2479,6 +2479,24 @@ pub(crate) mod test {
 
     #[cfg(feature = "rocksdb")]
     #[test]
+    fn test_rocksdb_index_meta_survives_reopen() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        {
+            let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            kite_sql.ddl("create table t (id int primary key, v int)")?;
+        }
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("t".to_string()))?;
+        kite_sql.ddl("create index i_v on t (v)")?;
+        assert!(matches!(
+            kite_sql.ddl("create index i_v on t (v)"),
+            Err(DatabaseError::DuplicateIndex(name)) if name == "i_v"
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "rocksdb")]
+    #[test]
     fn test_check_constraints_survive_reopen() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
         let violation = |result: Result<(), DatabaseError>| match result {
