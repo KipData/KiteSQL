@@ -117,6 +117,53 @@ select * from t_replace order by id
 statement ok
 drop table t_replace
 
+# Replacing a row removes the index entries of the row it replaces.
+statement ok
+create table t_replace_index (id int primary key, email varchar unique, n int)
+
+statement ok
+create index t_replace_index_n on t_replace_index (n)
+
+statement ok
+insert into t_replace_index values (1, 'a', 10)
+
+statement ok
+replace into t_replace_index values (1, 'z', 20)
+
+statement ok
+insert overwrite t_replace_index values (1, 'y', 30)
+
+query ITI
+select * from t_replace_index where email = 'a' or email = 'z'
+----
+
+query ITI
+select * from t_replace_index where n = 10 or n = 20
+----
+
+query ITI
+select * from t_replace_index where email = 'y' and n = 30
+----
+1 y 30
+
+statement ok
+insert into t_replace_index values (2, 'a', 10)
+
+statement ok
+replace into t_replace_index values (2, 'a', 10)
+
+statement error
+insert into t_replace_index values (3, 'a', 40)
+
+query ITI
+select * from t_replace_index order by id
+----
+1 y 30
+2 a 10
+
+statement ok
+drop table t_replace_index
+
 statement ok
 create table t1(id int primary key default 6, v1 bigint default 233)
 

@@ -41,6 +41,7 @@ pub struct Insert<'a> {
     table: &'a DmlTable,
     input: ExecNode<'a>,
     tuple: TupleImpl,
+    replaced: Tuple,
     done: bool,
     is_overwrite: bool,
     identity_zero_generates: bool,
@@ -69,6 +70,7 @@ impl<'a> WriteExecutor<'a> for Insert<'a> {
             table,
             input,
             tuple: TupleImpl::from(Tuple::new(None, Vec::with_capacity(table.columns_len))),
+            replaced: Tuple::new(None, Vec::with_capacity(table.columns_len)),
             done: false,
             is_overwrite: *is_overwrite,
             identity_zero_generates: *identity_zero_generates,
@@ -106,6 +108,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
             table,
             input,
             tuple,
+            replaced,
             is_overwrite,
             identity_zero_generates,
             return_rows,
@@ -146,6 +149,32 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 &table.primary_key_indices,
                 &*tuple,
             )));
+            if *is_overwrite {
+                let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+                let mut state = arena.local_state(plan_arena);
+                let (transaction, table_codec) = state.transaction_codec_mut();
+                let found = transaction
+                    .get_tuple_into(
+                        table_codec,
+                        table.table_id,
+                        tuple_id,
+                        &table.serializers,
+                        replaced,
+                    )
+                    .await?;
+                if found {
+                    for (index_meta, exprs) in table.index_exprs.iter() {
+                        arena.rewrite(exprs, plan_arena, Some(&*replaced))?;
+                        let mut state = arena.local_state(plan_arena);
+                        let (values, transaction, table_codec) =
+                            state.tuple_transaction_codec_mut();
+                        let index = Index::from_meta(plan_arena.index(*index_meta), values);
+                        transaction
+                            .del_index(table_codec, table.table_id, &index, tuple_id)
+                            .await?;
+                    }
+                }
+            }
             for (index_meta, exprs) in table.index_exprs.iter() {
                 let index_meta = plan_arena.index(*index_meta);
                 let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;

@@ -417,6 +417,37 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .await
     }
 
+    async fn get_tuple_into(
+        &self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+        tuple_id: &TupleId,
+        deserializers: &[TupleValueSerializableImpl],
+        tuple: &mut Tuple,
+    ) -> Result<bool, DatabaseError> {
+        table_codec
+            .with_tuple_unchecked(table_id, tuple_id, None, async |key, _, pool| {
+                let Some(bytes) = self.get_borrowed(key).await? else {
+                    return Ok(false);
+                };
+                // SAFETY: `bytes` is a row of `table_id` this crate wrote; without a scope its
+                // strings are copied.
+                unsafe {
+                    TableCodec::decode_tuple_into(
+                        tuple,
+                        deserializers,
+                        Some(tuple_id.clone()),
+                        bytes.as_ref(),
+                        deserializers.len(),
+                        pool,
+                        None,
+                    )?
+                };
+                Ok(true)
+            })
+            .await
+    }
+
     async fn rewrite_table_metadata(
         &mut self,
         table_codec: &mut TableCodec,
