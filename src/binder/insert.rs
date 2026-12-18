@@ -35,12 +35,18 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         &self,
         table_name: &str,
         targets: &[ColumnRef],
+        is_overwrite: bool,
         arena: &mut PlanArena<'_>,
     ) -> Result<(DmlTable, Vec<Option<usize>>), DatabaseError> {
         let catalog = self
             .context
             .table(table_name)?
             .ok_or(DatabaseError::TableNotFound)?;
+        if is_overwrite && !catalog.referenced_by().is_empty() {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "REPLACE and INSERT OVERWRITE into `{table_name}`, which a foreign key references"
+            )));
+        }
         let table = catalog.dml_table(arena, |_| true, |_, _| Ok(true))?;
         let mut sources = vec![None; table.columns.len()];
         for (position, target) in targets.iter().enumerate() {
@@ -63,7 +69,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         is_overwrite: bool,
         arena: &mut PlanArena<'_>,
     ) -> Result<LogicalPlan, DatabaseError> {
-        let (table, sources) = self.insert_table(table_name, &targets, arena)?;
+        let (table, sources) = self.insert_table(table_name, &targets, is_overwrite, arena)?;
         let mut values = Vec::with_capacity(row_count * table.columns.len());
         for row in rows.chunks(targets.len()) {
             for (&column, source) in table.columns.iter().zip(&sources) {
@@ -94,7 +100,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         is_overwrite: bool,
         arena: &mut PlanArena<'_>,
     ) -> Result<LogicalPlan, DatabaseError> {
-        let (table, sources) = self.insert_table(table_name, targets, arena)?;
+        let (table, sources) = self.insert_table(table_name, targets, is_overwrite, arena)?;
         // Project the input to all columns in table order, filling in defaults.
         let mut projection = Vec::with_capacity(table.columns.len());
         for (&column, source) in table.columns.iter().zip(&sources) {

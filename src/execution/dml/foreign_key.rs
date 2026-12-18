@@ -195,7 +195,7 @@ impl<'a> Link<'a> {
         table_codec: &mut TableCodec,
         values: impl Iterator<Item = Value<'v>>,
     ) -> Result<(), DatabaseError> {
-        write_index_key(table_codec, self.parent.id(), self.parent_index, values).await?;
+        encode_index_key(table_codec, self.parent.id(), self.parent_index, values).await?;
         let [key, value] = &mut table_codec.buffers;
         value.clear();
         match transaction.get_borrowed(key).await? {
@@ -213,7 +213,7 @@ impl<'a> Link<'a> {
         skipped: Option<&TupleId>,
     ) -> Result<bool, DatabaseError> {
         let prefix = self.prefix_values(parent);
-        write_index_key(table_codec, self.child.id(), self.child_index, prefix).await?;
+        encode_index_key(table_codec, self.child.id(), self.child_index, prefix).await?;
         let is_primary = matches!(self.child_index.ty, IndexType::PrimaryKey { .. });
         let pk_ty = self.child.primary_keys_type();
         let is_match = |key: &[u8], value: &[u8]| {
@@ -310,7 +310,7 @@ fn owned<'r>(values: impl Iterator<Item = Value<'r>>) -> Result<Vec<DataValue>, 
 }
 
 #[maybe_async]
-async fn write_index_key<'v>(
+async fn encode_index_key<'v>(
     table_codec: &mut TableCodec,
     table_id: TableId,
     index: &IndexMeta,

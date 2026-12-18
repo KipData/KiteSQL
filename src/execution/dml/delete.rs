@@ -15,6 +15,7 @@
 use crate::catalog::TableId;
 use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::check_children;
+use crate::execution::dml::remove_index_entries;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -22,7 +23,7 @@ use crate::planner::operator::delete::DeleteOperator;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
-use crate::types::index::{Index, IndexType};
+use crate::types::index::IndexType;
 use crate::types::tuple::TupleImpl;
 use crate::types::tuple_builder::TupleBuilder;
 use std::mem;
@@ -112,15 +113,15 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
                 None::<&TupleImpl>,
             )
             .await?;
-            for (index_meta, exprs) in index_templates.iter() {
-                arena.rewrite(exprs, plan_arena, Some(&tuple))?;
-                let mut state = arena.local_state(plan_arena);
-                let (values, transaction, table_codec) = state.tuple_transaction_codec_mut();
-                let index = Index::from_meta(plan_arena.index(*index_meta), values);
-                transaction
-                    .del_index(table_codec, table_id, &index, tuple_id)
-                    .await?;
-            }
+            remove_index_entries(
+                arena,
+                plan_arena,
+                table_id,
+                &index_templates,
+                &tuple,
+                tuple_id,
+            )
+            .await?;
 
             let mut state = arena.local_state(plan_arena);
 
