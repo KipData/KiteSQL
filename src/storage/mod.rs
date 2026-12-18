@@ -417,6 +417,42 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .await
     }
 
+    async fn get_tuple_by_id_into<I, S>(
+        &self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+        tuple_id: &TupleId,
+        deserializers: I,
+        total_len: usize,
+        tuple: &mut Tuple,
+    ) -> Result<bool, DatabaseError>
+    where
+        I: IntoIterator<Item = S> + MaybeSend,
+        I::IntoIter: MaybeSend,
+        S: Borrow<TupleValueSerializableImpl>,
+    {
+        table_codec
+            .with_tuple_unchecked(table_id, tuple_id, None, async |key, _, pool| {
+                let Some(bytes) = self.get_borrowed(key).await? else {
+                    return Ok(false);
+                };
+                // SAFETY: `bytes` was read from `self`.
+                unsafe {
+                    TableCodec::decode_tuple_into(
+                        tuple,
+                        deserializers,
+                        Some(tuple_id.clone()),
+                        bytes.as_ref(),
+                        total_len,
+                        pool,
+                        self.mapped_scope(),
+                    )?
+                };
+                Ok(true)
+            })
+            .await
+    }
+
     async fn rewrite_table_metadata(
         &mut self,
         table_codec: &mut TableCodec,
@@ -2138,35 +2174,6 @@ impl<T: StorageTransaction> IndexImplParams<'_, T> {
     pub(crate) fn index_meta(&self) -> &IndexMeta {
         self.meta_arena.index(self.index_meta)
     }
-
-    #[inline]
-    async fn get_tuple_by_id_into(
-        &self,
-        table_codec: &mut TableCodec,
-        tuple_id: &TupleId,
-        tuple: &mut Tuple,
-    ) -> Result<bool, DatabaseError> {
-        table_codec
-            .with_tuple_unchecked(self.table_id, tuple_id, None, async |key, _, pool| {
-                let Some(bytes) = self.tx.get_borrowed(key).await? else {
-                    return Ok(false);
-                };
-                // SAFETY: `bytes` was read from `self.tx`.
-                unsafe {
-                    TableCodec::decode_tuple_into(
-                        tuple,
-                        self.deserializers.deserializers(),
-                        Some(tuple_id.clone()),
-                        bytes.as_ref(),
-                        self.deserializers.total_len,
-                        pool,
-                        self.tx.mapped_scope(),
-                    )?
-                };
-                Ok(true)
-            })
-            .await
-    }
 }
 
 enum IndexResult<'a, T: StorageTransaction + 'a> {
@@ -2426,7 +2433,15 @@ async fn secondary_index_lookup<T: StorageTransaction>(
 ) -> Result<(), DatabaseError> {
     let tuple_id = TableCodec::decode_index(bytes)?;
     if params
-        .get_tuple_by_id_into(table_codec, &tuple_id, tuple)
+        .tx
+        .get_tuple_by_id_into(
+            table_codec,
+            params.table_id,
+            &tuple_id,
+            params.deserializers.deserializers(),
+            params.deserializers.total_len,
+            tuple,
+        )
         .await?
     {
         Ok(())
@@ -2480,15 +2495,8 @@ impl<T: StorageTransaction> IndexImpl<T> for UniqueIndexImpl {
         else {
             return Ok(IndexResult::Miss);
         };
-        let tuple_id = TableCodec::decode_index(bytes.as_ref())?;
-        if params
-            .get_tuple_by_id_into(table_codec, &tuple_id, tuple)
-            .await?
-        {
-            Ok(IndexResult::Hit)
-        } else {
-            Err(DatabaseError::TupleIdNotFound(tuple_id))
-        }
+        secondary_index_lookup(table_codec, tuple, bytes.as_ref(), params).await?;
+        Ok(IndexResult::Hit)
     }
 
     async fn bound_key(

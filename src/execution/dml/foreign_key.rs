@@ -84,10 +84,14 @@ where
             }
         }
         let skipped = link.is_self_reference().then(|| old.pk()).flatten();
-        if link
+        // The scan holds a storage iterator; boxing it keeps every executor future small.
+        #[cfg(feature = "async")]
+        let found = Box::pin(link.has_child(transaction, table_codec, old, skipped)).await?;
+        #[cfg(not(feature = "async"))]
+        let found = link
             .has_child(transaction, table_codec, old, skipped)
-            .await?
-        {
+            .await?;
+        if found {
             return Err(link.violation());
         }
     }

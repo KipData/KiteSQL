@@ -15,7 +15,8 @@
 use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
-use crate::execution::dml::foreign_key::check_parents;
+use crate::execution::dml::foreign_key::{check_children, check_parents};
+use crate::execution::dml::remove_index_entries;
 #[cfg(feature = "spill")]
 use crate::execution::spill::SpillVec;
 use crate::execution::{
@@ -153,6 +154,42 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 &table.primary_key_indices,
                 &*tuple,
             )));
+            if *is_overwrite {
+                let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+                let mut old = Tuple::new(None, Vec::with_capacity(table.columns_len));
+                let (transaction, table_codec) = arena.transaction_codec_mut();
+                if transaction
+                    .get_tuple_by_id_into(
+                        table_codec,
+                        table.table_id,
+                        tuple_id,
+                        &table.serializers,
+                        table.columns_len,
+                        &mut old,
+                    )
+                    .await?
+                {
+                    let old = TupleImpl::from(old);
+                    check_children(
+                        arena,
+                        plan_arena,
+                        catalog,
+                        catalog.referenced_by(),
+                        &old,
+                        Some(&*tuple),
+                    )
+                    .await?;
+                    remove_index_entries(
+                        arena,
+                        plan_arena,
+                        table.table_id,
+                        &table.index_exprs,
+                        &old,
+                        tuple_id,
+                    )
+                    .await?;
+                }
+            }
             for (index_meta, exprs) in table.index_exprs.iter() {
                 let index_meta = plan_arena.index(*index_meta);
                 let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;

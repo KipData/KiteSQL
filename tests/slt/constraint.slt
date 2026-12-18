@@ -347,11 +347,14 @@ insert into orders values (12, 2, 'b')
 statement error foreign key constraint: `fk_email` is violated
 update users set email = 'c' where id = 2
 
-statement error which a foreign key references
-replace into users values (2, 'b')
+statement error foreign key constraint: `fk_email` is violated
+replace into users values (2, 'c')
 
-statement error which a foreign key references
-insert overwrite users values (2, 'b')
+statement error foreign key constraint: `fk_email` is violated
+insert overwrite users values (2, 'c')
+
+statement ok
+replace into users values (2, 'b')
 
 statement ok
 replace into orders values (12, 2, 'b')
