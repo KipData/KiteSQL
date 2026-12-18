@@ -852,6 +852,21 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         foreign_key: &ForeignKeyDef,
         context: &mut ReferenceDecodeContext<'_, Self>,
     ) -> Result<Option<ReferencedByUpdate>, DatabaseError> {
+        let duplicate = |names: &[String]| {
+            names
+                .iter()
+                .enumerate()
+                .find(|(i, name)| names[..*i].contains(name))
+                .map(|(_, name)| name.clone())
+        };
+        if let Some(name) =
+            duplicate(&foreign_key.columns).or_else(|| duplicate(&foreign_key.parent_columns))
+        {
+            return Err(DatabaseError::InvalidValue(format!(
+                "foreign key `{}`: column `{}` is listed twice",
+                foreign_key.name, name
+            )));
+        }
         let parent = if foreign_key.parent_table == *table.name() {
             None
         } else {
@@ -901,20 +916,26 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     parent_index.column_ids.len()
                 )));
             }
-            let datatype = |table: &TableCatalog, id| {
+            let column = |table: &TableCatalog, id: &ColumnId| {
                 table
                     .get_column_by_id(id)
-                    .map(|(_, column)| plan_arena.column(column).datatype())
+                    .map(|(_, column)| plan_arena.column(column))
+                    .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))
             };
-            if column_ids
-                .iter()
-                .zip(&parent_index.column_ids)
-                .any(|(id, parent_id)| datatype(table, id) != datatype(parent, parent_id))
-            {
-                return Err(DatabaseError::InvalidValue(format!(
-                    "foreign key `{}`: a column and the column it references differ in type",
-                    foreign_key.name
-                )));
+            for (id, parent_id) in column_ids.iter().zip(&parent_index.column_ids) {
+                let (child_column, parent_column) =
+                    (column(table, id)?, column(parent, parent_id)?);
+                if child_column.datatype() != parent_column.datatype() {
+                    return Err(DatabaseError::InvalidValue(format!(
+                        "foreign key `{}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
+                        foreign_key.name,
+                        child_column.name(),
+                        child_column.datatype(),
+                        parent.name(),
+                        parent_column.name(),
+                        parent_column.datatype()
+                    )));
+                }
             }
             if !table
                 .indexes()

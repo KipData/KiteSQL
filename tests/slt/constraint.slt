@@ -386,8 +386,11 @@ delete from emp where id = 1
 statement error
 create table bad (id int primary key, u int references users(nope), index (u))
 
-statement error
+statement error column `u` \(Varchar\(None, CHARACTERS\)\) references `users`.`id` \(Integer\) of a different type
 create table bad (id int primary key, u varchar references users(id), index (u))
+
+statement error column `u` is listed twice
+create table bad (id int primary key, u int, foreign key (u, u) references users(id, email), index (u))
 
 statement error
 create table bad (id int primary key, u int references users(id) on delete cascade, index (u))
