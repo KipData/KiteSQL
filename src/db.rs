@@ -1230,8 +1230,6 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                     &self.state.table_functions,
                     &self.state.aggregate_functions,
                 );
-                // A cached table has its parents and children cached as well, since writes
-                // to it check them.
                 let mut pending = Vec::new();
                 let mut next = Some(name);
                 while let Some(name) = next {
@@ -2531,7 +2529,6 @@ pub(crate) mod test {
             )?;
             kite_sql.run("insert into users values (1), (2)")?.done()?;
             kite_sql.run("insert into orders values (10, 1)")?.done()?;
-            // The parent finds its renamed child by id after a reopen.
             kite_sql.ddl("alter table orders rename to purchases")?;
         }
         {

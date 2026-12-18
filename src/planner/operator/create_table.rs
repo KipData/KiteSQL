@@ -57,7 +57,6 @@ pub struct ForeignKeyDef {
     pub name: String,
     pub columns: Vec<String>,
     pub parent_table: TableName,
-    /// Empty for the parent's primary key.
     pub parent_columns: Vec<String>,
 }
 

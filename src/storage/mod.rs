@@ -658,7 +658,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             &format!("drop column `{column_name}`"),
             plan_arena,
         )?;
-        // Dropping the column drops the indexes on it.
         if let Some(foreign_key) = table_catalog
             .foreign_key_losing_index(|index| index.column_ids.contains(&column_id), plan_arena)
         {
@@ -845,7 +844,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(table)
     }
 
-    /// Returns the parent's references after the change when the parent is another table.
     async fn create_foreign_key(
         &mut self,
         table_codec: &mut TableCodec,
@@ -876,7 +874,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     })
                     .collect::<Result<Vec<_>, _>>()
             };
-            // No referenced columns reference the primary key.
             let referenced = ids(parent, &foreign_key.parent_columns)?;
             let parent_index = parent
                 .indexes()
@@ -919,7 +916,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     foreign_key.name
                 )));
             }
-            // Checking a parent row finds the rows referencing it through this index.
             if !table
                 .indexes()
                 .any(|index| plan_arena.index(*index).leads_with(&column_ids))
@@ -1194,7 +1190,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 "cannot drop table `{table_name}`: a foreign key of table `{child}` references it"
             )));
         }
-        // The parents of the table forget it.
         let mut updates = Vec::new();
         for foreign_key in table
             .foreign_keys()
@@ -1280,7 +1275,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     self.set(key, value)
                 })
                 .await?;
-            // A table in a foreign key is found by its id too.
             if self.table_name(table_codec, meta.id).await?.is_some() {
                 table_codec
                     .with_table_name(meta.id, Some(&new_name), |key, value| self.set(key, value))?;

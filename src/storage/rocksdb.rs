@@ -893,8 +893,6 @@ mod test {
         check_no_lost_update(&OptimisticRocksStorage::new(temp_dir.path())?)
     }
 
-    /// Keys of two fixed prefixes in two files, so a seek in prefix mode to a key of the first
-    /// would skip the file of the second.
     fn check_range_across_prefixes(
         storage: &impl Storage,
         flush: impl Fn(),

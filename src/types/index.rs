@@ -166,8 +166,6 @@ impl IndexMeta {
         self.value_ty.iter().any(|ty| ty.prefix_len.is_some())
     }
 
-    /// Whether the leading key parts are `column_ids` in some order, none of them a prefix, so a
-    /// range scan finds every key for values of `column_ids`.
     pub(crate) fn leads_with(&self, column_ids: &[ColumnId]) -> bool {
         let len = column_ids.len();
         let (Some(leading), Some(types)) = (self.column_ids.get(..len), self.value_ty.get(..len))

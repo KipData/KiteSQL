@@ -28,7 +28,6 @@ use std::borrow::Cow;
 use std::mem;
 use std::ops::Bound;
 
-/// Rejects `row` of `table` when one of `foreign_keys` finds no parent row.
 #[maybe_async]
 pub(crate) async fn check_parents<'f, 'a, T, M, R>(
     arena: &mut ExecContext<'_, 'a, '_, T>,
@@ -58,8 +57,6 @@ where
     Ok(())
 }
 
-/// Rejects removing `old`, or changing its referenced columns to those of `new`, while a row
-/// still references it.
 #[maybe_async]
 pub(crate) async fn check_children<'f, 'a, T, M, N>(
     arena: &mut ExecContext<'_, 'a, '_, T>,
@@ -97,11 +94,9 @@ where
     Ok(())
 }
 
-/// A foreign key with both of its tables resolved.
 struct Link<'a> {
     foreign_key: &'a ForeignKeyConstraint,
     child: &'a TableCatalog,
-    /// An index of the child led by the foreign key columns.
     child_index: &'a IndexMeta,
     parent: &'a TableCatalog,
     parent_index: &'a IndexMeta,
@@ -166,7 +161,6 @@ impl<'a> Link<'a> {
         DatabaseError::ForeignKeyViolation(self.foreign_key.name.clone())
     }
 
-    /// The foreign key columns of `row` of the child.
     fn child_values<'r, R: Input + ?Sized>(
         &'r self,
         row: &'r R,
@@ -174,7 +168,6 @@ impl<'a> Link<'a> {
         values(self.child, &self.foreign_key.column_ids, row)
     }
 
-    /// The referenced columns of `row` of the parent.
     fn parent_values<'r, R: Input + ?Sized>(
         &'r self,
         row: &'r R,
@@ -182,8 +175,6 @@ impl<'a> Link<'a> {
         values(self.parent, &self.parent_index.column_ids, row)
     }
 
-    /// The referenced columns of `row` of the parent, in the order the child index leads with
-    /// their foreign key columns. `new` makes sure each leading column has one.
     fn prefix_values<'r, R: Input + ?Sized>(
         &'r self,
         row: &'r R,
@@ -198,8 +189,6 @@ impl<'a> Link<'a> {
         values(self.parent, referenced, row)
     }
 
-    /// Fails unless the parent row of `values` exists, then writes it back unchanged, so a
-    /// concurrent delete of it conflicts.
     async fn lock_parent<'v, T: StorageTransaction>(
         &self,
         transaction: &mut T,
@@ -207,7 +196,6 @@ impl<'a> Link<'a> {
         values: impl Iterator<Item = Value<'v>>,
     ) -> Result<(), DatabaseError> {
         write_index_key(table_codec, self.parent.id(), self.parent_index, values).await?;
-        // The key is in the first buffer; the parent row is copied into the second to write back.
         let [key, value] = &mut table_codec.buffers;
         value.clear();
         match transaction.get_borrowed(key).await? {
@@ -217,7 +205,6 @@ impl<'a> Link<'a> {
         transaction.set(key, value)
     }
 
-    /// Whether a child row other than `skipped` references `parent`, a row of the parent.
     async fn has_child<T: StorageTransaction, R: Input + ?Sized>(
         &self,
         transaction: &T,
@@ -240,9 +227,6 @@ impl<'a> Link<'a> {
             };
             Ok(tuple_id != *skipped)
         };
-        // The scan borrows the pool of the codec, so its buffers are moved out of it meanwhile; the
-        // second, empty one holds the end of the prefix, which lets RocksDB use the prefix bloom
-        // filter and stop there.
         let [prefix, mut upper] = mem::take(&mut table_codec.buffers);
         let found = any_with_prefix(
             transaction,
@@ -258,8 +242,6 @@ impl<'a> Link<'a> {
     }
 }
 
-/// The least key above every key starting with `prefix`, written into `upper`. Unbounded when
-/// `prefix` is all `0xFF`, as no key is above them.
 #[inline]
 fn prefix_end<'u>(prefix: &[u8], upper: &'u mut Vec<u8>) -> Bound<&'u [u8]> {
     upper.clear();
@@ -274,8 +256,6 @@ fn prefix_end<'u>(prefix: &[u8], upper: &'u mut Vec<u8>) -> Bound<&'u [u8]> {
     }
 }
 
-/// The table `table_id` at the other end of a foreign key of `table`, `table` itself for a self
-/// reference.
 fn other_end<'a>(
     table_cache: &'a TableCache,
     table: &'a TableCatalog,
@@ -291,7 +271,6 @@ fn other_end<'a>(
 
 type Value<'r> = Result<Cow<'r, DataValue>, DatabaseError>;
 
-/// The values of `column_ids` of `row`, a row of `table`, borrowed from it where it holds them.
 fn values<'r, R: Input + ?Sized>(
     table: &'r TableCatalog,
     column_ids: impl IntoIterator<Item = &'r ColumnId, IntoIter: 'r>,
@@ -305,7 +284,6 @@ fn values<'r, R: Input + ?Sized>(
     })
 }
 
-/// Whether one of `values` is NULL, which a foreign key does not check.
 fn has_null<'r>(values: impl Iterator<Item = Value<'r>>) -> Result<bool, DatabaseError> {
     for value in values {
         if value?.is_null() {
@@ -331,9 +309,6 @@ fn owned<'r>(values: impl Iterator<Item = Value<'r>>) -> Result<Vec<DataValue>, 
     values.map(|value| value.map(Cow::into_owned)).collect()
 }
 
-/// Writes the key of `index` for `values`, its leading values, into the first buffer of
-/// `table_codec`; the second stays empty. A composite primary key is a tuple, even for a prefix of
-/// it.
 #[maybe_async]
 async fn write_index_key<'v>(
     table_codec: &mut TableCodec,
@@ -362,8 +337,6 @@ async fn write_index_key<'v>(
         .await
 }
 
-/// Whether a key starting with `prefix` matches. Keys with a prefix are adjacent, so the scan stops
-/// at the first key without it; `upper` bounds the scan.
 #[maybe_async]
 async fn any_with_prefix<T: StorageTransaction>(
     transaction: &T,
@@ -423,9 +396,6 @@ mod tests {
             .collect()
     }
 
-    /// `p(id, x, y)` with a unique key `(x, y)`; `c(id, a, b, note)` references it with `(a, b)`
-    /// through its index `(b, a, note)`; `k(pid, n)` references `p(id)` with the head of its
-    /// primary key.
     async fn tables<T: StorageTransaction>(
         transaction: &mut T,
         table_codec: &mut TableCodec,
@@ -530,7 +500,6 @@ mod tests {
             .find(|index| index.name == "c_ba")
             .unwrap()
             .clone();
-        // The row `c(1, a = 1, b = 2, note = 0)`.
         let values = [int(2), int(1), int(0)];
         transaction
             .add_index(
@@ -573,7 +542,6 @@ mod tests {
         let table_arena = TableArenaCell::default();
         let mut arena = PlanArena::new(&table_arena);
         let [parent, _, keyed] = tables(&mut transaction, &mut table_codec, &mut arena).await?;
-        // The row `k(pid = 1, n = 1)`.
         let tuple_id = DataValue::Tuple(vec![int(1), int(1)]);
         table_codec
             .with_tuple_unchecked(keyed.id(), &tuple_id, None, async |key, _, _| {
@@ -619,7 +587,6 @@ mod tests {
             .find(|index| index.ty == IndexType::Unique)
             .unwrap()
             .clone();
-        // The row `p(1, x = 1, y = 2)`.
         let values = [int(1), int(2)];
         transaction
             .add_index(

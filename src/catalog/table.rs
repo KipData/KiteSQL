@@ -214,8 +214,6 @@ impl TableCatalog {
         self.foreign_keys().find(|foreign_key| foreign_key.id == id)
     }
 
-    /// The references to this table whose referenced columns include one at a position `read`
-    /// accepts.
     pub(crate) fn referenced_by_reading<'s>(
         &'s self,
         read: impl Fn(usize) -> bool + 's,
@@ -234,8 +232,6 @@ impl TableCatalog {
         })
     }
 
-    /// A foreign key of this table left without an index led by its columns once the indexes
-    /// `dropped` are gone.
     pub(crate) fn foreign_key_losing_index(
         &self,
         dropped: impl Fn(&IndexMeta) -> bool,

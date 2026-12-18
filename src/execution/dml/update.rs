@@ -137,7 +137,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 values: &values,
             };
             CheckConstraint::check_row(&table.checks, plan_arena, &new_row)?;
-            // Only the foreign keys and references the updated columns take part in are checked.
             let is_updated = |position| value_exprs.iter().any(|(updated, _)| *updated == position);
             check_parents(
                 arena,
