@@ -134,6 +134,19 @@ insert into single_keys values (4,11,20);
 statement ok
 drop table single_keys;
 
+# A unique column inside a composite primary key keeps its own unique index.
+statement ok
+create table pk_unique (a int, b int unique, primary key (a, b));
+
+statement ok
+insert into pk_unique values (1, 1), (1, 2);
+
+statement error the column has been declared unique
+insert into pk_unique values (2, 1);
+
+statement ok
+drop table pk_unique;
+
 # MySQL-style type names map to the closest existing type.
 statement ok
 CREATE TABLE t_names (id INT PRIMARY KEY, a BOOL, b MEDIUMINT, c MEDIUMINT UNSIGNED, d TINYTEXT, e MEDIUMTEXT, f LONGTEXT, g NVARCHAR(10), h NVARCHAR(MAX), i TINYBLOB, j MEDIUMBLOB, k LONGBLOB)
