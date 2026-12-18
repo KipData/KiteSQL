@@ -17,6 +17,7 @@ use crate::errors::DatabaseError;
 use crate::execution::{DDLApply, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::add_constraint::AddConstraintOperator;
+use crate::planner::operator::create_table::ConstraintDef;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::constraint::check_expr;
@@ -52,7 +53,11 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
         arena: &mut ExecContext<'_, 'a, '_, T>,
         plan_arena: &mut ExecMetaArena<A>,
     ) -> Result<(), DatabaseError> {
-        let AddConstraintOperator { table_id, check } = self.op;
+        let AddConstraintOperator {
+            table_id,
+            constraint,
+        } = self.op;
+        let ConstraintDef::Check(check) = constraint;
         let table_catalog = arena
             .table_cache()
             .get(table_id)

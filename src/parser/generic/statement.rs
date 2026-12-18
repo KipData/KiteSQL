@@ -18,11 +18,12 @@ use crate::errors::DatabaseError;
 use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, CheckConstraint,
-    ColumnDef, ColumnOption, ContextModifier, CopyOption, CopySource, CopyTarget, CreateIndex,
-    CreateTable, DescribeAlias, Expr, FromTable, FunctionArg, FunctionArgExpr, FunctionArguments,
-    GeneratedAs, Ident, IndexColumn, IndexOption, IndexType, Insert, NullsDistinctOption,
-    ObjectNamePart, ObjectType, OnInsert, RenameTableNameKind, Set, Spanned, SqliteOnConflict,
-    Statement, TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
+    ColumnDef, ColumnOption, ConstraintReferenceMatchKind, ContextModifier, CopyOption, CopySource,
+    CopyTarget, CreateIndex, CreateTable, DescribeAlias, Expr, ForeignKeyConstraint, FromTable,
+    FunctionArg, FunctionArgExpr, FunctionArguments, GeneratedAs, Ident, IndexColumn, IndexOption,
+    IndexType, Insert, NullsDistinctOption, ObjectNamePart, ObjectType, OnInsert,
+    ReferentialAction, RenameTableNameKind, Set, Spanned, SqliteOnConflict, Statement,
+    TableConstraint, TableFactor, TableObject, TableWithJoins, Value,
 };
 
 use sqlparser::keywords::Keyword;
@@ -341,6 +342,9 @@ impl Lower<'_> {
                         ColumnOption::Check(check) => ast::ColumnOption::Check(Box::new(
                             self.check_constraint(check, option.name)?,
                         )),
+                        ColumnOption::ForeignKey(foreign_key) => ast::ColumnOption::ForeignKey(
+                            Box::new(self.foreign_key_constraint(foreign_key, option.name)?),
+                        ),
                         ColumnOption::DialectSpecific(tokens)
                             if matches!(
                                 tokens.as_slice(),
@@ -389,6 +393,48 @@ impl Lower<'_> {
         })
     }
 
+    fn foreign_key_constraint(
+        &self,
+        foreign_key: ForeignKeyConstraint,
+        option_name: Option<Ident>,
+    ) -> Result<ast::ForeignKeyConstraint, DatabaseError> {
+        let action_supported = |action: Option<ReferentialAction>| {
+            matches!(
+                action,
+                None | Some(ReferentialAction::Restrict | ReferentialAction::NoAction)
+            )
+        };
+        if !action_supported(foreign_key.on_delete) || !action_supported(foreign_key.on_update) {
+            return Err(unsupported(
+                "foreign key actions other than RESTRICT and NO ACTION",
+            ));
+        }
+        if !matches!(
+            foreign_key.match_kind,
+            None | Some(ConstraintReferenceMatchKind::Simple)
+        ) || foreign_key.characteristics.is_some()
+        {
+            return Err(unsupported("foreign key MATCH FULL/PARTIAL and DEFERRABLE"));
+        }
+        Ok(ast::ForeignKeyConstraint {
+            name: foreign_key
+                .name
+                .or(option_name)
+                .map(|name| self.ident(name)),
+            columns: foreign_key
+                .columns
+                .into_iter()
+                .map(|name| self.ident(name))
+                .collect(),
+            foreign_table: self.object_name(foreign_key.foreign_table)?,
+            referred_columns: foreign_key
+                .referred_columns
+                .into_iter()
+                .map(|name| self.ident(name))
+                .collect(),
+        })
+    }
+
     fn change_column_options(
         &self,
         context: &ColumnOptionContext<'_>,
@@ -429,9 +475,21 @@ impl Lower<'_> {
                 self.key_columns(unique.columns)
                     .map(ast::TableConstraint::Unique)
             }
+            TableConstraint::Index(index) => {
+                if index.index_type.is_some() || !index.index_options.is_empty() {
+                    return Err(unsupported("INDEX types and options"));
+                }
+                Ok(ast::TableConstraint::Index {
+                    name: index.name.map(|name| self.ident(name)),
+                    columns: self.key_columns(index.columns)?,
+                })
+            }
             TableConstraint::Check(check) => self
                 .check_constraint(check, None)
                 .map(|check| ast::TableConstraint::Check(Box::new(check))),
+            TableConstraint::ForeignKey(foreign_key) => self
+                .foreign_key_constraint(foreign_key, None)
+                .map(|foreign_key| ast::TableConstraint::ForeignKey(Box::new(foreign_key))),
             constraint => Err(unsupported(format!(
                 "this constraint is not supported: {constraint:?}"
             ))),
@@ -486,6 +544,12 @@ impl Lower<'_> {
                 name: self.ident(name),
                 if_exists,
             },
+            AlterTableOperation::DropForeignKey { name, .. } => {
+                ast::AlterTableOperation::DropConstraint {
+                    name: self.ident(name),
+                    if_exists: false,
+                }
+            }
             AlterTableOperation::RenameColumn {
                 old_column_name,
                 new_column_name,
@@ -698,11 +762,9 @@ impl Lower<'_> {
                     Expr::Identifier(ident) => (ident, None),
                     expr => match prefix_key_part(&expr) {
                         Some((ident, prefix_len)) => (ident.clone(), Some(prefix_len)),
-                        None => {
-                            return Err(unsupported(
-                                "only identifier columns are supported in `PRIMARY KEY/UNIQUE`",
-                            ))
-                        }
+                        None => return Err(unsupported(
+                            "only identifier columns are supported in `PRIMARY KEY/UNIQUE/INDEX`",
+                        )),
                     },
                 };
                 Ok(ast::KeyColumn {

@@ -15,6 +15,7 @@
 use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
+use crate::execution::dml::foreign_key::check_parents;
 #[cfg(feature = "spill")]
 use crate::execution::spill::SpillVec;
 use crate::execution::{
@@ -117,6 +118,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
         }
         let mut returned_rows = ReturnedRows::new();
         let mut inserted_count = 0;
+        let catalog = arena
+            .table_cache()
+            .get(&table.table_id)
+            .ok_or(DatabaseError::TableNotFound)?;
         let mut identity = Identity::load(
             arena,
             plan_arena,
@@ -142,6 +147,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                 tuple[i] = value;
             }
             CheckConstraint::check_row(&table.checks, plan_arena, &*tuple)?;
+            check_parents(arena, plan_arena, catalog, catalog.foreign_keys(), &*tuple).await?;
+
             tuple.set_pk(Some(Tuple::primary_projection(
                 &table.primary_key_indices,
                 &*tuple,

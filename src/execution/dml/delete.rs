@@ -14,6 +14,7 @@
 
 use crate::catalog::TableId;
 use crate::errors::DatabaseError;
+use crate::execution::dml::foreign_key::check_children;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -22,6 +23,7 @@ use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::index::{Index, IndexType};
+use crate::types::tuple::TupleImpl;
 use crate::types::tuple_builder::TupleBuilder;
 use std::mem;
 
@@ -72,30 +74,28 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
         let input = &mut self.input;
 
         let table_id = self.table_id;
-        let index_templates = {
-            let table = arena
-                .table_cache()
-                .get(&table_id)
-                .ok_or(DatabaseError::TableNotFound)?;
-            table
-                .indexes()
-                .filter(|index_meta| {
-                    !matches!(
-                        plan_arena.index(**index_meta).ty,
-                        IndexType::PrimaryKey { .. }
-                    )
-                })
-                .map(|&index_meta| {
-                    Ok((
-                        index_meta,
-                        plan_arena
-                            .index(index_meta)
-                            .column_exprs(table)
-                            .collect::<Result<Vec<_>, _>>()?,
-                    ))
-                })
-                .collect::<Result<Vec<_>, DatabaseError>>()?
-        };
+        let table = arena
+            .table_cache()
+            .get(&table_id)
+            .ok_or(DatabaseError::TableNotFound)?;
+        let index_templates = table
+            .indexes()
+            .filter(|index_meta| {
+                !matches!(
+                    plan_arena.index(**index_meta).ty,
+                    IndexType::PrimaryKey { .. }
+                )
+            })
+            .map(|&index_meta| {
+                Ok((
+                    index_meta,
+                    plan_arena
+                        .index(index_meta)
+                        .column_exprs(table)
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            })
+            .collect::<Result<Vec<_>, DatabaseError>>()?;
         let mut deleted_count = 0;
 
         while input.next_tuple(arena, plan_arena).await? {
@@ -103,6 +103,15 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
             let Some(tuple_id) = tuple.pk() else {
                 continue;
             };
+            check_children(
+                arena,
+                plan_arena,
+                table,
+                table.referenced_by(),
+                &tuple,
+                None::<&TupleImpl>,
+            )
+            .await?;
             for (index_meta, exprs) in index_templates.iter() {
                 arena.rewrite(exprs, plan_arena, Some(&tuple))?;
                 let mut state = arena.local_state(plan_arena);

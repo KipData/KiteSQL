@@ -812,7 +812,9 @@ pub(crate) mod tests {
                 table_name: "t1".into(),
                 columns: vec![column],
                 composite_unique_keys: Vec::new(),
+                indexes: Vec::new(),
                 checks: Vec::new(),
+                foreign_keys: Vec::new(),
                 if_not_exists: false,
             }),
             Operator::CreateIndex(CreateIndexOperator {

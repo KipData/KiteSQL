@@ -937,6 +937,7 @@ pub mod test {
                     ),
                 ],
                 &[],
+                &[],
                 false,
             )
             .await?
@@ -963,6 +964,7 @@ pub mod test {
                         ColumnDesc::new(Integer, None, false, None)?,
                     ),
                 ],
+                &[],
                 &[],
                 false,
             )

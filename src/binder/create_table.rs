@@ -16,7 +16,9 @@ use super::{is_valid_identifier, Binder};
 use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
-use crate::planner::operator::create_table::{CheckDef, CreateTableOperator, UniqueKey};
+use crate::planner::operator::create_table::{
+    CheckDef, CreateTableOperator, ForeignKeyDef, IndexKey, UniqueKey,
+};
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
@@ -26,12 +28,15 @@ use std::collections::HashSet;
 impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
     Binder<'_, '_, T, A, D>
 {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn bind_create_table(
         &mut self,
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: Vec<UniqueKey>,
+        indexes: Vec<IndexKey>,
         checks: Vec<CheckDef>,
+        foreign_keys: Vec<ForeignKeyDef>,
         if_not_exists: bool,
     ) -> Result<LogicalPlan, DatabaseError> {
         let mut names = HashSet::new();
@@ -57,7 +62,9 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 table_name,
                 columns,
                 composite_unique_keys,
+                indexes,
                 checks,
+                foreign_keys,
                 if_not_exists,
             }),
             Childrens::None,

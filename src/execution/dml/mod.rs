@@ -18,5 +18,6 @@ pub(crate) mod copy_from_file;
 #[cfg(feature = "copy")]
 pub(crate) mod copy_to_file;
 pub(crate) mod delete;
+pub(crate) mod foreign_key;
 pub(crate) mod insert;
 pub(crate) mod update;

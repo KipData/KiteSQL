@@ -71,7 +71,12 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for DropConstraint<'a> 
             )
             .await?;
         match table {
-            Some(table) => arena.push_ddl_apply(DDLApply::upsert_table(table, false)),
+            Some((table, update)) => {
+                arena.push_ddl_apply(DDLApply::upsert_table(table, false));
+                if let Some(update) = update {
+                    arena.push_ddl_apply(DDLApply::referenced_by(update));
+                }
+            }
             None if *if_exists => (),
             None => {
                 return Err(DatabaseError::InvalidValue(format!(

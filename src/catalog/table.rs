@@ -17,8 +17,10 @@ use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
 use crate::planner::{ExprRef, MetaArena, PlanArena};
-use crate::types::constraint::{CheckConstraint, Constraint};
-use crate::types::index::{IndexMeta, IndexMetaRef, IndexType, IndexValType};
+use crate::types::constraint::{
+    CheckConstraint, Constraint, ConstraintId, ForeignKeyConstraint, ForeignKeyRef,
+};
+use crate::types::index::{IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::serialize::TupleValueSerializableImpl;
 use crate::types::tuple::Schema;
 use crate::types::{ColumnId, LogicalType};
@@ -40,6 +42,7 @@ pub struct TableCatalog {
     column_refs: Vec<ColumnRef>,
     pub(crate) indexes: Vec<IndexMetaRef>,
     constraints: Vec<Constraint>,
+    referenced_by: Vec<ForeignKeyRef>,
 
     primary_keys: Vec<(usize, ColumnRef)>,
     primary_key_indices: Vec<usize>,
@@ -146,20 +149,141 @@ impl TableCatalog {
             .find(|constraint| constraint.name() == name)
     }
 
-    pub(crate) fn add_check(&mut self, name: String, expr: ExprRef) -> &Constraint {
-        let id = self
-            .constraints
+    fn next_constraint_id(&self) -> ConstraintId {
+        self.constraints
             .last()
             .map(|constraint| constraint.id() + 1)
-            .unwrap_or(0);
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn add_check(&mut self, name: String, expr: ExprRef) -> &Constraint {
+        let id = self.next_constraint_id();
         self.constraints
             .push_mut(Constraint::Check(CheckConstraint { id, name, expr }))
     }
 
+    pub(crate) fn add_foreign_key(
+        &mut self,
+        name: String,
+        column_ids: Vec<ColumnId>,
+        parent_table_id: TableId,
+        parent_index_id: IndexId,
+    ) -> &Constraint {
+        let id = self.next_constraint_id();
+        self.constraints
+            .push_mut(Constraint::ForeignKey(ForeignKeyConstraint {
+                id,
+                name,
+                column_ids,
+                parent_table_id,
+                parent_index_id,
+            }))
+    }
+
     pub(crate) fn checks(&self) -> impl Iterator<Item = &CheckConstraint> {
-        self.constraints.iter().map(|constraint| match constraint {
-            Constraint::Check(check) => check,
+        self.constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                Constraint::Check(check) => Some(check),
+                Constraint::ForeignKey(_) => None,
+            })
+    }
+
+    pub(crate) fn foreign_keys(&self) -> impl Iterator<Item = &ForeignKeyConstraint> {
+        self.constraints
+            .iter()
+            .filter_map(|constraint| match constraint {
+                Constraint::ForeignKey(foreign_key) => Some(foreign_key),
+                Constraint::Check(_) => None,
+            })
+    }
+
+    pub(crate) fn foreign_keys_reading(
+        &self,
+        read: impl Fn(usize) -> bool,
+    ) -> impl Iterator<Item = &ForeignKeyConstraint> {
+        self.foreign_keys().filter(move |foreign_key| {
+            foreign_key
+                .column_ids
+                .iter()
+                .any(|column_id| self.columns.get(column_id).is_some_and(|i| read(*i)))
         })
+    }
+
+    pub(crate) fn foreign_key(&self, id: ConstraintId) -> Option<&ForeignKeyConstraint> {
+        self.foreign_keys().find(|foreign_key| foreign_key.id == id)
+    }
+
+    /// The references to this table whose referenced columns include one at a position `read`
+    /// accepts.
+    pub(crate) fn referenced_by_reading<'s>(
+        &'s self,
+        read: impl Fn(usize) -> bool + 's,
+        arena: &'s (impl MetaArena + ?Sized),
+    ) -> impl Iterator<Item = &'s ForeignKeyRef> + 's {
+        self.referenced_by.iter().filter(move |reference| {
+            self.indexes()
+                .map(|index| arena.index(*index))
+                .find(|index| index.id == reference.index_id)
+                .is_some_and(|index| {
+                    index
+                        .column_ids
+                        .iter()
+                        .any(|column_id| self.columns.get(column_id).is_some_and(|i| read(*i)))
+                })
+        })
+    }
+
+    /// A foreign key of this table left without an index led by its columns once the indexes
+    /// `dropped` are gone.
+    pub(crate) fn foreign_key_losing_index(
+        &self,
+        dropped: impl Fn(&IndexMeta) -> bool,
+        arena: &(impl MetaArena + ?Sized),
+    ) -> Option<&ForeignKeyConstraint> {
+        self.foreign_keys().find(|foreign_key| {
+            !self
+                .indexes()
+                .map(|index| arena.index(*index))
+                .any(|index| !dropped(index) && index.leads_with(&foreign_key.column_ids))
+        })
+    }
+
+    pub(crate) fn ensure_no_foreign_key(
+        &self,
+        column_id: ColumnId,
+        action: &str,
+        arena: &(impl MetaArena + ?Sized),
+    ) -> Result<(), DatabaseError> {
+        if let Some(foreign_key) = self
+            .foreign_keys()
+            .find(|foreign_key| foreign_key.column_ids.contains(&column_id))
+        {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot {action}: foreign key `{}` reads it",
+                foreign_key.name
+            )));
+        }
+        let referenced = self.referenced_by.iter().any(|reference| {
+            self.indexes().any(|index| {
+                let index = arena.index(*index);
+                index.id == reference.index_id && index.column_ids.contains(&column_id)
+            })
+        });
+        if referenced {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot {action}: a foreign key references it"
+            )));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn referenced_by(&self) -> &[ForeignKeyRef] {
+        &self.referenced_by
+    }
+
+    pub(crate) fn set_referenced_by(&mut self, referenced_by: Vec<ForeignKeyRef>) {
+        self.referenced_by = referenced_by;
     }
 
     pub(crate) fn check_reading<A: MetaArena + ?Sized>(
@@ -301,6 +425,7 @@ impl TableCatalog {
             column_refs: vec![],
             indexes: vec![],
             constraints: Vec::new(),
+            referenced_by: Vec::new(),
             primary_keys: vec![],
             primary_key_indices: Default::default(),
             primary_key_type: LogicalType::SqlNull,
@@ -335,6 +460,7 @@ impl TableCatalog {
         column_catalogs: I,
         indexes: I2,
         constraints: Vec<Constraint>,
+        referenced_by: Vec<ForeignKeyRef>,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<TableCatalog, DatabaseError>
     where
@@ -367,6 +493,7 @@ impl TableCatalog {
             column_refs,
             indexes,
             constraints,
+            referenced_by,
             primary_keys,
             primary_key_indices,
             primary_key_type,
@@ -393,6 +520,7 @@ impl TableCatalog {
             column_catalogs.into_iter(),
             index_metas.into_iter(),
             self.constraints.clone(),
+            self.referenced_by.clone(),
             source_arena.table_arena_cell().borrow_mut(),
         )
     }

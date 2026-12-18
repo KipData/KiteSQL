@@ -893,6 +893,59 @@ mod test {
         check_no_lost_update(&OptimisticRocksStorage::new(temp_dir.path())?)
     }
 
+    /// Keys of two fixed prefixes in two files, so a seek in prefix mode to a key of the first
+    /// would skip the file of the second.
+    fn check_range_across_prefixes(
+        storage: &impl Storage,
+        flush: impl Fn(),
+    ) -> Result<(), DatabaseError> {
+        let key = |tag: u8, i: u8| [0, 0, 0, 0, 0, 0, 0, 0, tag, i];
+        for tag in *b"08" {
+            let mut transaction = storage.transaction()?;
+            for i in 0..10 {
+                transaction.set(&key(tag, i), b"v")?;
+            }
+            transaction.commit()?;
+            flush();
+        }
+        let mut transaction = storage.transaction()?;
+        let mut pool = BytesPool::default();
+        let (start, end) = (key(b'0', 5), key(b'8', 4));
+        {
+            let mut iter =
+                transaction.range(Bound::Included(&start), Bound::Included(&end), &mut pool)?;
+            let mut forward = 0;
+            while iter.try_next()?.is_some() {
+                forward += 1;
+            }
+            let mut iter =
+                transaction.range_rev(Bound::Included(&start), Bound::Included(&end), &mut pool)?;
+            let mut reverse = 0;
+            while iter.try_next()?.is_some() {
+                reverse += 1;
+            }
+            assert_eq!((forward, reverse), (10, 10));
+        }
+        transaction.remove_range(
+            Bound::Included(&key(b'0', 0)),
+            Bound::Included(&key(b'8', 9)),
+            &mut pool,
+        )?;
+        let mut iter = transaction.range(Bound::Unbounded, Bound::Unbounded, &mut pool)?;
+        assert!(iter.try_next()?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn test_rocksdb_range_across_prefixes() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let storage = RocksStorage::new(temp_dir.path())?;
+        check_range_across_prefixes(&storage, || storage.inner.flush().unwrap())?;
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let storage = OptimisticRocksStorage::new(temp_dir.path())?;
+        check_range_across_prefixes(&storage, || storage.inner.flush().unwrap())
+    }
+
     #[test]
     fn test_rocksdb_remove_range() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
@@ -973,6 +1026,7 @@ mod test {
             &mut plan_arena,
             "test".to_string(),
             source_columns,
+            &[],
             &[],
             false,
         )? {

@@ -14,6 +14,7 @@
 
 use crate::catalog::table::DmlTable;
 use crate::errors::DatabaseError;
+use crate::execution::dml::foreign_key::{check_children, check_parents};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -106,6 +107,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
         } = self;
         let mut updated_count = 0;
         let mut values = Vec::with_capacity(value_exprs.len());
+        let catalog = arena
+            .table_cache()
+            .get(&table.table_id)
+            .ok_or(DatabaseError::TableNotFound)?;
 
         while input.next_tuple(arena, plan_arena).await? {
             let mut is_overwrite = true;
@@ -132,6 +137,25 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 values: &values,
             };
             CheckConstraint::check_row(&table.checks, plan_arena, &new_row)?;
+            // Only the foreign keys and references the updated columns take part in are checked.
+            let is_updated = |position| value_exprs.iter().any(|(updated, _)| *updated == position);
+            check_parents(
+                arena,
+                plan_arena,
+                catalog,
+                catalog.foreign_keys_reading(is_updated),
+                &new_row,
+            )
+            .await?;
+            check_children(
+                arena,
+                plan_arena,
+                catalog,
+                catalog.referenced_by_reading(is_updated, plan_arena),
+                &tuple,
+                Some(&new_row),
+            )
+            .await?;
             // A joined update reads joined columns after the target row; only the row is written.
             if tuple.len() > table.columns.len() {
                 let TupleImpl::Tuple(row) = &mut tuple else {

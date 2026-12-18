@@ -50,6 +50,18 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Truncate<'a> {
         plan_arena: &mut ExecMetaArena<A>,
     ) -> Result<(), DatabaseError> {
         let TruncateOperator { table_id } = *self.op;
+        if let Some(table) = arena.table_cache().get(&table_id) {
+            if table
+                .referenced_by()
+                .iter()
+                .any(|reference| reference.table_id != table_id)
+            {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "cannot truncate table `{}`: a foreign key of another table references it",
+                    table.name()
+                )));
+            }
+        }
         let mut state = arena.local_state(plan_arena);
         let (transaction, table_codec) = state.transaction_codec_mut();
         transaction.drop_data(table_codec, table_id).await?;

@@ -24,7 +24,7 @@ use crate::planner::operator::alter_table::change_column::{
 use crate::planner::operator::alter_table::drop_column::DropColumnOperator;
 use crate::planner::operator::alter_table::drop_constraint::DropConstraintOperator;
 use crate::planner::operator::alter_table::rename_table::RenameTableOperator;
-use crate::planner::operator::create_table::CheckDef;
+use crate::planner::operator::create_table::ConstraintDef;
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
@@ -79,12 +79,12 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
     pub(crate) fn bind_add_constraint(
         &mut self,
         table_name: &str,
-        check: CheckDef,
+        constraint: ConstraintDef,
     ) -> Result<LogicalPlan, DatabaseError> {
         Ok(LogicalPlan::new(
             Operator::AddConstraint(AddConstraintOperator {
                 table_id: self.context.table_id(table_name)?,
-                check,
+                constraint,
             }),
             Childrens::None,
         ))

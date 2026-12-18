@@ -37,12 +37,12 @@ use crate::optimizer::core::cm_sketch::{
 use crate::optimizer::core::histogram::HistogramMeta;
 use crate::optimizer::core::statistics_meta::IndexStatistics;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
-use crate::planner::operator::create_table::{CheckDef, UniqueKey};
+use crate::planner::operator::create_table::{CheckDef, ForeignKeyDef, IndexKey, UniqueKey};
 use crate::planner::{MetaArena, TableArenaCell};
 use crate::serdes::ReferenceDecodeContext;
 pub(crate) use crate::storage::staged_map::StagedMap;
 use crate::storage::table_codec::{Bytes, IndexStatisticsCodecType, TableCodec, BOUND_MAX_TAG};
-use crate::types::constraint::Constraint;
+use crate::types::constraint::{Constraint, ForeignKeyRef, ReferencedByUpdate};
 use crate::types::index::{Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
 use crate::types::mapped::MappedScope;
 use crate::types::serialize::{BytesPool, TupleValueSerializableImpl};
@@ -486,6 +486,13 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             if new_column.name() == old_column_name {
                 found = true;
                 if new_column.datatype() != new_data_type {
+                    if let Some(column_id) = new_column.id() {
+                        table.ensure_no_foreign_key(
+                            column_id,
+                            &format!("change the type of column `{old_column_name}`"),
+                            plan_arena,
+                        )?;
+                    }
                     if let Some(check) = table.check_reading(position, plan_arena)? {
                         return Err(DatabaseError::UnsupportedStmt(format!(
                             "cannot change the type of column `{old_column_name}`: check constraint `{}` reads it",
@@ -537,6 +544,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             column_catalogs.clone().into_iter(),
             std::iter::empty(),
             Vec::new(),
+            Vec::new(),
             plan_arena,
         )?;
         let index_metas = table
@@ -561,6 +569,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             column_catalogs.into_iter(),
             index_metas.into_iter(),
             table.constraints().to_vec(),
+            table.referenced_by().to_vec(),
             plan_arena,
         )?;
         self.rewrite_table_metadata(table_codec, plan_arena, &updated_table)
@@ -644,6 +653,20 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         let column = table_catalog.get_column_by_name(column_name).unwrap();
         let column_id = plan_arena.column(column).id().unwrap();
         let (position, _) = table_catalog.get_column_by_id(&column_id).unwrap();
+        table_catalog.ensure_no_foreign_key(
+            column_id,
+            &format!("drop column `{column_name}`"),
+            plan_arena,
+        )?;
+        // Dropping the column drops the indexes on it.
+        if let Some(foreign_key) = table_catalog
+            .foreign_key_losing_index(|index| index.column_ids.contains(&column_id), plan_arena)
+        {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot drop column `{column_name}`: foreign key `{}` needs an index on it",
+                foreign_key.name
+            )));
+        }
         let mut changed = Vec::new();
         for constraint in table_catalog.constraints() {
             match constraint {
@@ -661,6 +684,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         changed.push((check.id, Some(Constraint::Check(check))));
                     }
                 }
+                Constraint::ForeignKey(_) => (),
             }
         }
         table_codec.with_column(
@@ -731,6 +755,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(view_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_table(
         &mut self,
         table_codec: &mut TableCodec,
@@ -738,6 +763,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: &[UniqueKey],
+        indexes: &[IndexKey],
         if_not_exists: bool,
     ) -> Result<Option<TableCatalog>, DatabaseError> {
         match self
@@ -762,6 +788,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             plan_arena,
             &mut table_catalog,
             composite_unique_keys,
+            indexes,
         )?;
 
         for column in table_catalog
@@ -818,6 +845,136 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(table)
     }
 
+    /// Returns the parent's references after the change when the parent is another table.
+    async fn create_foreign_key(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table: &mut TableCatalog,
+        foreign_key: &ForeignKeyDef,
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<Option<ReferencedByUpdate>, DatabaseError> {
+        let parent = if foreign_key.parent_table == *table.name() {
+            None
+        } else {
+            let parent = self
+                .load_table(table_codec, plan_arena, &foreign_key.parent_table, context)
+                .await?
+                .ok_or(DatabaseError::TableNotFound)?;
+            Some(parent)
+        };
+        let (column_ids, parent_index_id) = {
+            let parent = parent.as_ref().unwrap_or(table);
+            let ids = |table: &TableCatalog, names: &[String]| {
+                names
+                    .iter()
+                    .map(|name| {
+                        table
+                            .get_column_by_name(name)
+                            .and_then(|column| plan_arena.column(column).id())
+                            .ok_or_else(|| DatabaseError::column_not_found(name.clone()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            };
+            // No referenced columns reference the primary key.
+            let referenced = ids(parent, &foreign_key.parent_columns)?;
+            let parent_index = parent
+                .indexes()
+                .map(|index| plan_arena.index(*index))
+                .find(|index| match index.ty {
+                    IndexType::PrimaryKey { .. } => {
+                        referenced.is_empty() || index.column_ids == referenced
+                    }
+                    IndexType::Unique => index.column_ids == referenced,
+                    IndexType::Normal | IndexType::Composite => false,
+                })
+                .ok_or_else(|| {
+                    DatabaseError::UnsupportedStmt(format!(
+                        "foreign key `{}`: the referenced columns are not the primary key or a unique key of `{}`",
+                        foreign_key.name,
+                        parent.name()
+                    ))
+                })?;
+            let column_ids = ids(table, &foreign_key.columns)?;
+            if column_ids.len() != parent_index.column_ids.len() {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "foreign key `{}` has {} columns but references {}",
+                    foreign_key.name,
+                    column_ids.len(),
+                    parent_index.column_ids.len()
+                )));
+            }
+            let datatype = |table: &TableCatalog, id| {
+                table
+                    .get_column_by_id(id)
+                    .map(|(_, column)| plan_arena.column(column).datatype())
+            };
+            if column_ids
+                .iter()
+                .zip(&parent_index.column_ids)
+                .any(|(id, parent_id)| datatype(table, id) != datatype(parent, parent_id))
+            {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "foreign key `{}`: a column and the column it references differ in type",
+                    foreign_key.name
+                )));
+            }
+            // Checking a parent row finds the rows referencing it through this index.
+            if !table
+                .indexes()
+                .any(|index| plan_arena.index(*index).leads_with(&column_ids))
+            {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "foreign key `{}`: no index of `{}` leads with its columns",
+                    foreign_key.name,
+                    table.name()
+                )));
+            }
+            (column_ids, parent_index.id)
+        };
+        let table_id = table.id();
+        let parent_table_id = parent.as_ref().map_or(table_id, TableCatalog::id);
+        let constraint = table.add_foreign_key(
+            foreign_key.name.clone(),
+            column_ids,
+            parent_table_id,
+            parent_index_id,
+        );
+        let reference = ForeignKeyRef {
+            table_id,
+            constraint_id: constraint.id(),
+            index_id: parent_index_id,
+        };
+        table_codec.with_constraint(
+            table_id,
+            reference.constraint_id,
+            Some(constraint),
+            plan_arena,
+            |key, value| self.set(key, value),
+        )?;
+        table_codec.with_referenced_by(parent_table_id, &reference, |key, value| {
+            self.set(key, value)
+        })?;
+        for related in [Some(&*table), parent.as_ref()].into_iter().flatten() {
+            table_codec.with_table_name(related.id(), Some(related.name()), |key, value| {
+                self.set(key, value)
+            })?;
+        }
+        Ok(match parent {
+            None => {
+                let mut referenced_by = table.referenced_by().to_vec();
+                referenced_by.push(reference);
+                table.set_referenced_by(referenced_by);
+                None
+            }
+            Some(parent) => {
+                let mut referenced_by = parent.referenced_by().to_vec();
+                referenced_by.push(reference);
+                Some((parent_table_id, referenced_by))
+            }
+        })
+    }
+
     async fn drop_constraint(
         &mut self,
         table_codec: &mut TableCodec,
@@ -825,21 +982,37 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_name: &str,
         constraint_name: &str,
         context: &mut ReferenceDecodeContext<'_, Self>,
-    ) -> Result<Option<TableCatalog>, DatabaseError> {
+    ) -> Result<Option<(TableCatalog, Option<ReferencedByUpdate>)>, DatabaseError> {
         let table = self
             .load_table(table_codec, plan_arena, table_name, context)
             .await?
             .ok_or(DatabaseError::TableNotFound)?;
-        let Some(constraint_id) = table.constraint(constraint_name).map(Constraint::id) else {
+        let Some(constraint) = table.constraint(constraint_name) else {
             return Ok(None);
         };
-        table_codec.with_constraint(table.id(), constraint_id, None, plan_arena, |key, _| {
+        table_codec.with_constraint(table.id(), constraint.id(), None, plan_arena, |key, _| {
             self.remove(key)
         })?;
-        self.load_table(table_codec, plan_arena, table_name, context)
+        let mut update = None;
+        if let Constraint::ForeignKey(foreign_key) = constraint {
+            let reference = ForeignKeyRef {
+                table_id: table.id(),
+                constraint_id: foreign_key.id,
+                index_id: foreign_key.parent_index_id,
+            };
+            let parent_table_id = foreign_key.parent_table_id;
+            table_codec
+                .with_referenced_by(parent_table_id, &reference, |key, _| self.remove(key))?;
+            if parent_table_id != table.id() {
+                let referenced_by = self.referenced_by(table_codec, parent_table_id).await?;
+                update = Some((parent_table_id, referenced_by));
+            }
+        }
+        let table = self
+            .load_table(table_codec, plan_arena, table_name, context)
             .await?
-            .ok_or(DatabaseError::TableNotFound)
-            .map(Some)
+            .ok_or(DatabaseError::TableNotFound)?;
+        Ok(Some((table, update)))
     }
 
     /// The table or view registered under `table_name`.
@@ -949,6 +1122,23 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             IndexType::PrimaryKey { .. } => return Err(DatabaseError::InvalidIndex),
             IndexType::Unique | IndexType::Normal | IndexType::Composite => (),
         }
+        if table
+            .referenced_by()
+            .iter()
+            .any(|reference| reference.index_id == index_meta.id)
+        {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot drop index `{index_name}`: a foreign key references it"
+            )));
+        }
+        if let Some(foreign_key) =
+            table.foreign_key_losing_index(|index| index.id == index_meta.id, plan_arena)
+        {
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot drop index `{index_name}`: foreign key `{}` needs it",
+                foreign_key.name
+            )));
+        }
 
         let index_id = index_meta.id;
         table_codec.with_index_meta(table.id(), index_id, None, plan_arena, |key, _| {
@@ -978,40 +1168,79 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         plan_arena: &mut (dyn MetaArena + '_),
         table_name: TableName,
         if_exists: bool,
-    ) -> Result<bool, DatabaseError> {
-        let Some(meta) = self
-            .root_table(table_codec, &table_name, plan_arena)
+        context: &mut ReferenceDecodeContext<'_, Self>,
+    ) -> Result<Option<Vec<ReferencedByUpdate>>, DatabaseError> {
+        let Some(table) = self
+            .load_table(table_codec, plan_arena, &table_name, context)
             .await?
-            .filter(|meta| !meta.is_view)
         else {
             if if_exists {
-                return Ok(false);
+                return Ok(None);
             } else {
                 return Err(DatabaseError::TableNotFound);
             }
         };
-        self.drop_data(table_codec, meta.id).await?;
+        let table_id = table.id();
+        if let Some(reference) = table
+            .referenced_by()
+            .iter()
+            .find(|reference| reference.table_id != table_id)
+        {
+            let child = self
+                .table_name(table_codec, reference.table_id)
+                .await?
+                .unwrap_or_else(|| reference.table_id.to_string());
+            return Err(DatabaseError::UnsupportedStmt(format!(
+                "cannot drop table `{table_name}`: a foreign key of table `{child}` references it"
+            )));
+        }
+        // The parents of the table forget it.
+        let mut updates = Vec::new();
+        for foreign_key in table
+            .foreign_keys()
+            .filter(|foreign_key| foreign_key.parent_table_id != table_id)
+        {
+            let parent_id = foreign_key.parent_table_id;
+            let reference = ForeignKeyRef {
+                table_id,
+                constraint_id: foreign_key.id,
+                index_id: foreign_key.parent_index_id,
+            };
+            table_codec.with_referenced_by(parent_id, &reference, |key, _| self.remove(key))?;
+            updates.push((parent_id, self.referenced_by(table_codec, parent_id).await?));
+        }
+
+        self.drop_data(table_codec, table_id).await?;
 
         table_codec
-            .with_columns_bound(meta.id, async |min, max, pool| {
+            .with_columns_bound(table_id, async |min, max, pool| {
                 self.remove_range(Bound::Included(min), Bound::Included(max), pool)
                     .await
             })
             .await?;
 
         table_codec
-            .with_index_meta_bound(meta.id, async |min, max, pool| {
+            .with_index_meta_bound(table_id, async |min, max, pool| {
                 self.remove_range(Bound::Included(min), Bound::Included(max), pool)
                     .await
             })
             .await?;
 
         table_codec
-            .with_constraints_bound(meta.id, async |min, max, pool| {
+            .with_constraints_bound(table_id, async |min, max, pool| {
                 self.remove_range(Bound::Included(min), Bound::Included(max), pool)
                     .await
             })
             .await?;
+
+        table_codec
+            .with_referenced_by_bound(table_id, async |min, max, pool| {
+                self.remove_range(Bound::Included(min), Bound::Included(max), pool)
+                    .await
+            })
+            .await?;
+
+        table_codec.with_table_name(table_id, None, |key, _| self.remove(key))?;
 
         table_codec
             .with_root_table(table_name.as_ref(), None, plan_arena, async |key, _| {
@@ -1019,7 +1248,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             })
             .await?;
 
-        Ok(true)
+        Ok(Some(updates))
     }
 
     /// Moves the table to `new_name`; rows, columns and indexes are keyed by id and stay put.
@@ -1051,6 +1280,11 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     self.set(key, value)
                 })
                 .await?;
+            // A table in a foreign key is found by its id too.
+            if self.table_name(table_codec, meta.id).await?.is_some() {
+                table_codec
+                    .with_table_name(meta.id, Some(&new_name), |key, value| self.set(key, value))?;
+            }
         }
         self.load_table(table_codec, plan_arena, &new_name, context)
             .await?
@@ -1204,19 +1438,55 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         else {
             return Ok(None);
         };
-        self.table_collect(table_codec, meta.id, arena, context)
+        let Some((columns, indexes, constraints)) = self
+            .table_collect(table_codec, meta.id, arena, context)
             .await?
-            .map(|(columns, indexes, constraints)| {
-                TableCatalog::reload(
-                    meta.id,
-                    meta.table_name,
-                    columns.into_iter(),
-                    indexes.into_iter(),
-                    constraints,
-                    arena,
-                )
+        else {
+            return Ok(None);
+        };
+        let referenced_by = self.referenced_by(table_codec, meta.id).await?;
+        TableCatalog::reload(
+            meta.id,
+            meta.table_name,
+            columns.into_iter(),
+            indexes.into_iter(),
+            constraints,
+            referenced_by,
+            arena,
+        )
+        .map(Some)
+    }
+
+    async fn referenced_by(
+        &self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+    ) -> Result<Vec<ForeignKeyRef>, DatabaseError> {
+        table_codec
+            .with_referenced_by_bound(table_id, async |min, max, pool| {
+                let mut iter = self
+                    .range(Bound::Included(min), Bound::Included(max), pool)
+                    .await?;
+                let mut referenced_by = Vec::new();
+                while let Some((key, value)) = iter.try_next().await? {
+                    referenced_by.push(TableCodec::decode_referenced_by(key, value)?);
+                }
+                iter.recycle(pool);
+                Ok(referenced_by)
             })
-            .transpose()
+            .await
+    }
+
+    async fn table_name(
+        &self,
+        table_codec: &mut TableCodec,
+        table_id: TableId,
+    ) -> Result<Option<TableName>, DatabaseError> {
+        let key = table_codec.with_table_name(table_id, None, |key, _| Ok(key.to_vec()))?;
+        Ok(self
+            .get_borrowed(&key)
+            .await?
+            .map(|bytes| String::from_utf8_lossy(bytes.as_ref()).into_owned()))
     }
 
     async fn tables<'a>(
@@ -1430,37 +1700,51 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         arena: &mut (impl MetaArena + ?Sized),
         context: &mut ReferenceDecodeContext<'_, Self>,
     ) -> Result<Option<(Vec<ColumnCatalog>, Vec<IndexMeta>, Vec<Constraint>)>, DatabaseError> {
-        table_codec
-            .with_table_bound(table_id, async |table_min, table_max, pool| {
-                let mut column_iter = self
-                    .range(Bound::Included(table_min), Bound::Included(table_max), pool)
+        let columns = table_codec
+            .with_columns_bound(table_id, async |min, max, pool| {
+                let mut iter = self
+                    .range(Bound::Included(min), Bound::Included(max), pool)
                     .await?;
-
                 let mut columns = Vec::new();
-                let mut index_metas = Vec::new();
-                let mut constraints = Vec::new();
-
-                // Tips: only `Column`, `IndexMeta`, `Constraint`
-                while let Some((key, value)) = column_iter.try_next().await.ok().flatten() {
-                    if key.starts_with(table_min) {
-                        let mut cursor = Cursor::new(value);
-                        columns.push(TableCodec::decode_column(&mut cursor, arena, context)?);
-                    } else if TableCodec::is_constraint_key(key) {
-                        let mut cursor = Cursor::new(value);
-                        constraints.push(TableCodec::decode_constraint(
-                            &mut cursor,
-                            arena,
-                            context,
-                        )?);
-                    } else {
-                        index_metas.push(TableCodec::decode_index_meta::<Self>(value, arena)?);
-                    }
+                while let Some((_, value)) = iter.try_next().await? {
+                    let mut cursor = Cursor::new(value);
+                    columns.push(TableCodec::decode_column(&mut cursor, arena, context)?);
                 }
-                column_iter.recycle(pool);
-
-                Ok((!columns.is_empty()).then_some((columns, index_metas, constraints)))
+                iter.recycle(pool);
+                Ok::<_, DatabaseError>(columns)
             })
-            .await
+            .await?;
+        if columns.is_empty() {
+            return Ok(None);
+        }
+        let index_metas = table_codec
+            .with_index_meta_bound(table_id, async |min, max, pool| {
+                let mut iter = self
+                    .range(Bound::Included(min), Bound::Included(max), pool)
+                    .await?;
+                let mut index_metas = Vec::new();
+                while let Some((_, value)) = iter.try_next().await? {
+                    index_metas.push(TableCodec::decode_index_meta::<Self>(value, arena)?);
+                }
+                iter.recycle(pool);
+                Ok::<_, DatabaseError>(index_metas)
+            })
+            .await?;
+        let constraints = table_codec
+            .with_constraints_bound(table_id, async |min, max, pool| {
+                let mut iter = self
+                    .range(Bound::Included(min), Bound::Included(max), pool)
+                    .await?;
+                let mut constraints = Vec::new();
+                while let Some((_, value)) = iter.try_next().await? {
+                    let mut cursor = Cursor::new(value);
+                    constraints.push(TableCodec::decode_constraint(&mut cursor, arena, context)?);
+                }
+                iter.recycle(pool);
+                Ok::<_, DatabaseError>(constraints)
+            })
+            .await?;
+        Ok(Some((columns, index_metas, constraints)))
     }
 
     fn create_table_indexes(
@@ -1469,6 +1753,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         arena: &mut (impl MetaArena + ?Sized),
         table: &mut TableCatalog,
         composite_unique_keys: &[UniqueKey],
+        indexes: &[IndexKey],
     ) -> Result<(), DatabaseError> {
         let table_id = table.id();
 
@@ -1508,9 +1793,12 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             arena,
         )?;
 
-        for (i, key) in composite_unique_keys.iter().enumerate() {
-            let column_ids = key
-                .column_positions
+        fn column_ids(
+            table: &TableCatalog,
+            arena: &(impl MetaArena + ?Sized),
+            positions: &[usize],
+        ) -> Result<Vec<ColumnId>, DatabaseError> {
+            positions
                 .iter()
                 .map(|&position| {
                     table
@@ -1518,10 +1806,23 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         .and_then(|column| arena.column(column).id())
                         .ok_or(DatabaseError::InvalidIndex)
                 })
-                .collect::<Result<_, _>>()?;
+                .collect()
+        }
+        for (i, key) in composite_unique_keys.iter().enumerate() {
+            let column_ids = column_ids(table, arena, &key.column_positions)?;
             let name = format!("uk_composite_index_{}", i + 1);
             let value_ty = key.index_val_ty.clone();
             table.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
+        }
+        for index in indexes {
+            let column_ids = column_ids(table, arena, &index.column_positions)?;
+            let ty = if column_ids.len() == 1 {
+                IndexType::Normal
+            } else {
+                IndexType::Composite
+            };
+            let value_ty = index.index_val_ty.clone();
+            table.add_index_meta(index.name.clone(), column_ids, value_ty, ty, arena)?;
         }
 
         for &meta_ref in table.indexes() {
@@ -3325,6 +3626,7 @@ mod test {
                 "t1".to_string(),
                 columns,
                 &[],
+                &[],
                 false,
             )
             .await?
@@ -3377,11 +3679,16 @@ mod test {
             Err(DatabaseError::CheckViolation(name)) if name == "c2_positive"
         ));
 
-        assert!(
-            transaction
-                .drop_table(&mut table_codec, &mut plan_arena, "t1".to_string(), false)
-                .await?
-        );
+        assert!(transaction
+            .drop_table(
+                &mut table_codec,
+                &mut plan_arena,
+                "t1".to_string(),
+                false,
+                &mut Default::default(),
+            )
+            .await?
+            .is_some());
         let has_constraints = table_codec
             .with_constraints_bound(table.id(), async |min, max, pool| {
                 let mut iter = transaction

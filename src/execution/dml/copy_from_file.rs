@@ -14,6 +14,7 @@
 
 use crate::binder::copy::FileFormat;
 use crate::errors::DatabaseError;
+use crate::execution::dml::foreign_key::check_parents;
 use crate::execution::dml::insert::Identity;
 use crate::execution::{ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor};
 use crate::iter_ext::Itertools;
@@ -114,6 +115,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CopyFromFile<'a> {
                 identity.fill_row(&mut chunk)?;
             }
             CheckConstraint::check_row(&op.checks, plan_arena, &chunk)?;
+            check_parents(arena, plan_arena, table, table.foreign_keys(), &chunk).await?;
+
             chunk.set_pk(Some(Tuple::primary_projection(
                 table.primary_key_indices(),
                 &chunk,

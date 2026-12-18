@@ -30,7 +30,7 @@ use crate::ast::{
 };
 #[cfg(feature = "copy")]
 use crate::binder::copy::{ExtSource, FileFormat};
-use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableName};
+use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableCatalog, TableName};
 use crate::db::{
     BindSource, ConsumeMut, Database, DatabaseIter, Executor, OwnedPtr, State, Transaction,
     TransactionIter,
@@ -45,7 +45,9 @@ use crate::expression::{AliasType, ScalarExpression, TypeCast};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
 use crate::planner::operator::create_index::CreateIndexOperator;
-use crate::planner::operator::create_table::{CheckDef, UniqueKey};
+use crate::planner::operator::create_table::{
+    CheckDef, ConstraintDef, ForeignKeyDef, IndexKey, UniqueKey,
+};
 use crate::planner::operator::join::{JoinCondition, JoinOperator as LJoinOperator, JoinType};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
 use crate::planner::operator::project::ProjectOperator;
@@ -517,7 +519,8 @@ where
         operation: &AlterTableOperation,
     ) -> Result<LogicalPlan, DatabaseError> {
         let table_name = sql_table_name(table)?;
-        self.binder
+        let catalog = self
+            .binder
             .context
             .table(&table_name)?
             .ok_or(DatabaseError::TableNotFound)?;
@@ -552,8 +555,9 @@ where
                 .binder
                 .bind_drop_column(&table_name, column_name.value.clone(), *if_exists),
             AlterTableOperation::AddConstraint(TableConstraint::Check(check)) => {
-                let check = self.bind_add_check(&table_name, check)?;
-                self.binder.bind_add_constraint(&table_name, check)
+                let check = self.bind_add_check(catalog, check)?;
+                self.binder
+                    .bind_add_constraint(&table_name, ConstraintDef::Check(check))
             }
             AlterTableOperation::AddConstraint(_) => Err(DatabaseError::UnsupportedStmt(
                 "ALTER TABLE ADD CONSTRAINT only supports CHECK".to_string(),
@@ -842,6 +846,7 @@ where
             }
         }
         let mut composite_unique_keys = Vec::new();
+        let mut indexes = Vec::new();
         for constraint in &create.constraints {
             match constraint {
                 TableConstraint::PrimaryKey(parts) => {
@@ -862,34 +867,69 @@ where
                         columns[position].desc_mut().set_unique();
                     }
                     parts => {
-                        let mut column_positions = Vec::with_capacity(parts.len());
-                        let mut index_val_ty = Vec::with_capacity(parts.len());
-                        for part in parts {
-                            let position = Self::constraint_column(&columns, part)?;
-                            column_positions.push(position);
-                            index_val_ty.push(IndexValType::new(
-                                columns[position].datatype().clone(),
-                                part.prefix_len,
-                            )?);
-                        }
+                        let (column_positions, index_val_ty) = Self::key_parts(&columns, parts)?;
                         composite_unique_keys.push(UniqueKey {
                             column_positions,
                             index_val_ty,
                         });
                     }
                 },
-                TableConstraint::Check(_) => (),
+                TableConstraint::Index {
+                    name,
+                    columns: parts,
+                } => {
+                    if parts.is_empty() {
+                        return Err(DatabaseError::InvalidIndex);
+                    }
+                    let (column_positions, index_val_ty) = Self::key_parts(&columns, parts)?;
+                    let name = match name {
+                        Some(name) => lower_ident(name).into_owned(),
+                        None => format!(
+                            "{}_index",
+                            column_positions
+                                .iter()
+                                .map(|&position| columns[position].name())
+                                .join("_")
+                        ),
+                    };
+                    indexes.push(IndexKey {
+                        name,
+                        column_positions,
+                        index_val_ty,
+                    });
+                }
+                TableConstraint::Check(_) | TableConstraint::ForeignKey(_) => (),
             }
         }
         let checks = self.bind_create_checks(&table_name, &columns, create)?;
+        let foreign_keys = self.bind_create_foreign_keys(&table_name, create, &checks)?;
 
         self.binder.bind_create_table(
             table_name,
             columns,
             composite_unique_keys,
+            indexes,
             checks,
+            foreign_keys,
             create.if_not_exists,
         )
+    }
+
+    fn key_parts(
+        columns: &[ColumnCatalog],
+        parts: &[KeyColumn],
+    ) -> Result<(Vec<usize>, Vec<IndexValType>), DatabaseError> {
+        let mut positions = Vec::with_capacity(parts.len());
+        let mut types = Vec::with_capacity(parts.len());
+        for part in parts {
+            let position = Self::constraint_column(columns, part)?;
+            positions.push(position);
+            types.push(IndexValType::new(
+                columns[position].datatype().clone(),
+                part.prefix_len,
+            )?);
+        }
+        Ok((positions, types))
     }
 
     fn bind_create_checks(
@@ -972,20 +1012,32 @@ where
 
     fn bind_add_check(
         &mut self,
-        table_name: &str,
+        table: &'a TableCatalog,
         check: &crate::ast::CheckConstraint,
     ) -> Result<CheckDef, DatabaseError> {
-        let table = self
-            .binder
-            .context
-            .table(table_name)?
-            .ok_or(DatabaseError::TableNotFound)?;
-        let name = match &check.name {
+        let name = Self::new_constraint_name(table, check.name.as_ref(), "chk")?;
+        self.binder.context.add_bound_source(
+            Cow::Owned(table.name().to_string()),
+            None,
+            None,
+            Source::Table(table),
+            self.arena,
+        );
+        self.bind_check(name, &check.expr)
+    }
+
+    fn new_constraint_name(
+        table: &TableCatalog,
+        name: Option<&Ident>,
+        kind: &str,
+    ) -> Result<String, DatabaseError> {
+        let table_name = table.name();
+        let name = match name {
             Some(name) => lower_ident(name).into_owned(),
             None => {
                 let mut n = 1;
                 loop {
-                    let name = format!("{table_name}_chk_{n}");
+                    let name = format!("{table_name}_{kind}_{n}");
                     if table.constraint(&name).is_none() {
                         break name;
                     }
@@ -998,14 +1050,87 @@ where
                 "constraint `{name}` already exists"
             )));
         }
-        self.binder.context.add_bound_source(
-            Cow::Owned(table_name.to_string()),
-            None,
-            None,
-            Source::Table(table),
-            self.arena,
-        );
-        self.bind_check(name, &check.expr)
+        Ok(name)
+    }
+
+    fn foreign_key_def(
+        &self,
+        table_name: &str,
+        name: String,
+        column: Option<&Ident>,
+        foreign_key: &crate::ast::ForeignKeyConstraint,
+    ) -> Result<ForeignKeyDef, DatabaseError> {
+        let parent_table = sql_table_name(&foreign_key.foreign_table)?;
+        if parent_table != table_name {
+            self.binder
+                .context
+                .table(&parent_table)?
+                .ok_or(DatabaseError::TableNotFound)?;
+        }
+        let names = |idents: &[Ident]| {
+            idents
+                .iter()
+                .map(|ident| lower_ident(ident).into_owned())
+                .collect::<Vec<_>>()
+        };
+        Ok(ForeignKeyDef {
+            name,
+            columns: match column {
+                Some(column) => vec![lower_ident(column).into_owned()],
+                None => names(&foreign_key.columns),
+            },
+            parent_table,
+            parent_columns: names(&foreign_key.referred_columns),
+        })
+    }
+
+    fn bind_create_foreign_keys(
+        &self,
+        table_name: &str,
+        create: &CreateTable,
+        checks: &[CheckDef],
+    ) -> Result<Vec<ForeignKeyDef>, DatabaseError> {
+        let column_foreign_keys = create.columns.iter().flat_map(|column| {
+            column
+                .options
+                .iter()
+                .filter_map(move |option| match option {
+                    ColumnOption::ForeignKey(foreign_key) => {
+                        Some((Some(&column.name), &**foreign_key))
+                    }
+                    _ => None,
+                })
+        });
+        let table_foreign_keys =
+            create
+                .constraints
+                .iter()
+                .filter_map(|constraint| match constraint {
+                    TableConstraint::ForeignKey(foreign_key) => Some((None, &**foreign_key)),
+                    _ => None,
+                });
+        let mut foreign_keys: Vec<ForeignKeyDef> = Vec::new();
+        let mut unnamed = 0;
+        for (column, foreign_key) in column_foreign_keys.chain(table_foreign_keys) {
+            let name = match &foreign_key.name {
+                Some(name) => lower_ident(name).into_owned(),
+                None => {
+                    unnamed += 1;
+                    format!("{table_name}_fk_{unnamed}")
+                }
+            };
+            if checks.iter().any(|check| check.name == name)
+                || foreign_keys
+                    .iter()
+                    .any(|foreign_key| foreign_key.name == name)
+            {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "constraint `{name}` is specified more than once"
+                )));
+            }
+            foreign_keys.push(self.foreign_key_def(table_name, name, column, foreign_key)?);
+        }
+        Ok(foreign_keys)
     }
 
     fn bind_column(
@@ -1028,10 +1153,10 @@ where
                     is_primary = true;
                 }
                 ColumnOption::Unique => column_desc.set_unique(),
-                ColumnOption::Check(_) if column_index.is_some() => (),
-                ColumnOption::Check(_) => {
+                ColumnOption::Check(_) | ColumnOption::ForeignKey(_) if column_index.is_some() => {}
+                ColumnOption::Check(_) | ColumnOption::ForeignKey(_) => {
                     return Err(DatabaseError::UnsupportedStmt(
-                        "CHECK constraints in ALTER TABLE ADD COLUMN".to_string(),
+                        "CHECK and FOREIGN KEY constraints in ALTER TABLE ADD COLUMN".to_string(),
                     ))
                 }
                 ColumnOption::Default(expr) => {

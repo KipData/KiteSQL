@@ -12,13 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::catalog::TableId;
 use crate::errors::DatabaseError;
 use crate::expression::visitor::ExprVisitor;
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::planner::{ExprRef, MetaArena};
+use crate::types::index::IndexId;
 use crate::types::tuple::Input;
 use crate::types::value::DataValue;
-use crate::types::LogicalType;
+use crate::types::{ColumnId, LogicalType};
 use kite_sql_serde_macros::ReferenceSerialization;
 
 pub type ConstraintId = u32;
@@ -26,20 +28,41 @@ pub type ConstraintId = u32;
 #[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
 pub enum Constraint {
     Check(CheckConstraint),
+    ForeignKey(ForeignKeyConstraint),
 }
 
 impl Constraint {
     pub(crate) fn id(&self) -> ConstraintId {
         match self {
             Constraint::Check(check) => check.id,
+            Constraint::ForeignKey(foreign_key) => foreign_key.id,
         }
     }
 
     pub(crate) fn name(&self) -> &str {
         match self {
             Constraint::Check(check) => &check.name,
+            Constraint::ForeignKey(foreign_key) => &foreign_key.name,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
+pub struct ForeignKeyConstraint {
+    pub(crate) id: ConstraintId,
+    pub(crate) name: String,
+    pub(crate) column_ids: Vec<ColumnId>,
+    pub(crate) parent_table_id: TableId,
+    pub(crate) parent_index_id: IndexId,
+}
+
+pub(crate) type ReferencedByUpdate = (TableId, Vec<ForeignKeyRef>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ForeignKeyRef {
+    pub(crate) table_id: TableId,
+    pub(crate) constraint_id: ConstraintId,
+    pub(crate) index_id: IndexId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, ReferenceSerialization)]
