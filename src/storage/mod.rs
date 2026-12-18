@@ -1471,6 +1471,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         composite_unique_keys: &[UniqueKey],
     ) -> Result<(), DatabaseError> {
         let table_id = table.id();
+        let single_primary_key = table.primary_keys().len() == 1;
 
         let mut i = 0;
         while i < table.columns_len() {
@@ -1478,7 +1479,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             i += 1;
             let col = arena.column(column);
             let col_id = col.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
-            if col.desc().is_primary() || !col.desc().is_unique() {
+            if (single_primary_key && col.desc().is_primary()) || !col.desc().is_unique() {
                 continue;
             }
             let index_name = format!("uk_{}_index", col.name());
