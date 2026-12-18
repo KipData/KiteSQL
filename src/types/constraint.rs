@@ -56,7 +56,11 @@ pub struct ForeignKeyConstraint {
     pub(crate) parent_index_id: IndexId,
 }
 
-pub(crate) type ReferencedByUpdate = (TableId, Vec<ForeignKeyRef>);
+#[derive(Debug, Clone, Copy)]
+pub enum ReferencedByUpdate {
+    Add(TableId, ForeignKeyRef),
+    Remove(TableId, ForeignKeyRef),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ForeignKeyRef {

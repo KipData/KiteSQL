@@ -278,8 +278,12 @@ impl TableCatalog {
         &self.referenced_by
     }
 
-    pub(crate) fn set_referenced_by(&mut self, referenced_by: Vec<ForeignKeyRef>) {
-        self.referenced_by = referenced_by;
+    pub(crate) fn add_referenced_by(&mut self, reference: ForeignKeyRef) {
+        self.referenced_by.push(reference);
+    }
+
+    pub(crate) fn drop_referenced_by(&mut self, reference: &ForeignKeyRef) {
+        self.referenced_by.retain(|r| r != reference);
     }
 
     pub(crate) fn check_reading<A: MetaArena + ?Sized>(

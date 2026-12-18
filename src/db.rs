@@ -61,6 +61,7 @@ use crate::storage::{
     CheckpointableStorage, NameMapping, StatisticsMetaCache, Storage, StorageTransaction,
     TableCache, TransactionIsolationLevel, ViewCache,
 };
+use crate::types::constraint::ReferencedByUpdate;
 use crate::types::tuple::{Schema, SchemaView, TupleImpl};
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
@@ -1107,13 +1108,17 @@ impl DDLApply {
             } => {
                 state.meta_cache.columns.insert((table_id, column_id), meta);
             }
-            DDLApply::ReferencedBy {
-                table_id,
-                referenced_by,
-            } => {
+            DDLApply::ReferencedBy(update) => {
+                let (ReferencedByUpdate::Add(table_id, _)
+                | ReferencedByUpdate::Remove(table_id, _)) = update;
                 let table_arena = state.table_arena.borrow_mut();
                 if let Some(mut table) = table_arena.tables.get(&table_id).cloned() {
-                    table.set_referenced_by(referenced_by);
+                    match update {
+                        ReferencedByUpdate::Add(_, reference) => table.add_referenced_by(reference),
+                        ReferencedByUpdate::Remove(_, reference) => {
+                            table.drop_referenced_by(&reference)
+                        }
+                    }
                     table_arena.tables.insert(table_id, table);
                 }
                 catalog_changed = true;

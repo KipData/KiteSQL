@@ -1015,16 +1015,10 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         }
         Ok(match parent {
             None => {
-                let mut referenced_by = table.referenced_by().to_vec();
-                referenced_by.push(reference);
-                table.set_referenced_by(referenced_by);
+                table.add_referenced_by(reference);
                 None
             }
-            Some(parent) => {
-                let mut referenced_by = parent.referenced_by().to_vec();
-                referenced_by.push(reference);
-                Some((parent_table_id, referenced_by))
-            }
+            Some(_) => Some(ReferencedByUpdate::Add(parent_table_id, reference)),
         })
     }
 
@@ -1057,8 +1051,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             table_codec
                 .with_referenced_by(parent_table_id, &reference, |key, _| self.remove(key))?;
             if parent_table_id != table.id() {
-                let referenced_by = self.referenced_by(table_codec, parent_table_id).await?;
-                update = Some((parent_table_id, referenced_by));
+                update = Some(ReferencedByUpdate::Remove(parent_table_id, reference));
             }
         }
         let table = self
@@ -1259,7 +1252,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 index_id: foreign_key.parent_index_id,
             };
             table_codec.with_referenced_by(parent_id, &reference, |key, _| self.remove(key))?;
-            updates.push((parent_id, self.referenced_by(table_codec, parent_id).await?));
+            updates.push(ReferencedByUpdate::Remove(parent_id, reference));
         }
 
         self.drop_data(table_codec, table_id).await?;
