@@ -395,6 +395,9 @@ create table bad (id int primary key, u int, foreign key (u, u) references users
 statement error
 create table bad (id int primary key, u int references users(id) on delete cascade, index (u))
 
+statement error an index name in FOREIGN KEY is not supported
+create table bad (id int primary key, u int, foreign key bad_u (u) references users(id), index (u))
+
 statement ok
 drop table orders
 

@@ -416,6 +416,11 @@ impl Lower<'_> {
         {
             return Err(unsupported("foreign key MATCH FULL/PARTIAL and DEFERRABLE"));
         }
+        if foreign_key.index_name.is_some() {
+            return Err(unsupported(
+                "an index name in FOREIGN KEY is not supported, declare the index with INDEX",
+            ));
+        }
         Ok(ast::ForeignKeyConstraint {
             name: foreign_key
                 .name
