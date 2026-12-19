@@ -33,6 +33,34 @@ pub struct CheckDef {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
+pub enum ConstraintDef {
+    Check(CheckDef),
+}
+
+impl ConstraintDef {
+    pub fn name(&self) -> &str {
+        match self {
+            ConstraintDef::Check(check) => &check.name,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
+pub struct IndexKey {
+    pub name: String,
+    pub column_positions: Vec<usize>,
+    pub index_val_ty: Vec<IndexValType>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
+pub struct ForeignKeyDef {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub parent_table: TableName,
+    pub parent_columns: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct CreateTableOperator {
     /// Table name to insert to
     pub table_name: TableName,
@@ -40,7 +68,9 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
+    pub indexes: Vec<IndexKey>,
     pub checks: Vec<CheckDef>,
+    pub foreign_keys: Vec<ForeignKeyDef>,
     pub if_not_exists: bool,
 }
 

@@ -452,6 +452,8 @@ async fn execute_create_table<S: Storage, D: SqlDialect, M: Model>(
                 columns,
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
+                Vec::new(),
                 if_not_exists,
             )
         })

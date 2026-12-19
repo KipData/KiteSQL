@@ -61,6 +61,7 @@ use crate::storage::{
     CheckpointableStorage, NameMapping, StatisticsMetaCache, Storage, StorageTransaction,
     TableCache, TransactionIsolationLevel, ViewCache,
 };
+use crate::types::constraint::ReferencedByUpdate;
 use crate::types::tuple::{Schema, SchemaView, TupleImpl};
 use crate::types::value::DataValue;
 use crate::types::LogicalType;
@@ -1107,6 +1108,21 @@ impl DDLApply {
             } => {
                 state.meta_cache.columns.insert((table_id, column_id), meta);
             }
+            DDLApply::ReferencedBy(update) => {
+                let (ReferencedByUpdate::Add(table_id, _)
+                | ReferencedByUpdate::Remove(table_id, _)) = update;
+                let table_arena = state.table_arena.borrow_mut();
+                if let Some(mut table) = table_arena.tables.get(&table_id).cloned() {
+                    match update {
+                        ReferencedByUpdate::Add(_, reference) => table.add_referenced_by(reference),
+                        ReferencedByUpdate::Remove(_, reference) => {
+                            table.drop_referenced_by(&reference)
+                        }
+                    }
+                    table_arena.tables.insert(table_id, table);
+                }
+                catalog_changed = true;
+            }
         }
         Ok(catalog_changed)
     }
@@ -1219,62 +1235,86 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
                     &self.state.table_functions,
                     &self.state.aggregate_functions,
                 );
-                let table = transaction
-                    .load_table(
-                        &mut table_codec,
-                        self.state.table_arena.borrow_mut(),
-                        &name,
-                        &mut decode,
-                    )
-                    .await?
-                    .ok_or(DatabaseError::TableNotFound)?;
-                let mut indexes = Vec::new();
-                let mut columns = Vec::new();
-                for index in table.indexes() {
-                    let index_id = self.state.table_arena.borrow().index(*index).id;
-                    if let Some(meta) = transaction
-                        .index_statistics(
+                let mut pending = Vec::new();
+                let mut next = Some(name);
+                while let Some(name) = next {
+                    let table = transaction
+                        .load_table(
                             &mut table_codec,
-                            table.id(),
-                            index_id,
                             self.state.table_arena.borrow_mut(),
+                            &name,
+                            &mut decode,
                         )
                         .await?
-                    {
-                        indexes.push((index_id, meta));
+                        .ok_or(DatabaseError::TableNotFound)?;
+                    pending.extend(
+                        table
+                            .foreign_keys()
+                            .map(|foreign_key| foreign_key.parent_table_id)
+                            .chain(table.referenced_by().iter().map(|r| r.table_id)),
+                    );
+                    let mut indexes = Vec::new();
+                    let mut columns = Vec::new();
+                    for index in table.indexes() {
+                        let index_id = self.state.table_arena.borrow().index(*index).id;
+                        if let Some(meta) = transaction
+                            .index_statistics(
+                                &mut table_codec,
+                                table.id(),
+                                index_id,
+                                self.state.table_arena.borrow_mut(),
+                            )
+                            .await?
+                        {
+                            indexes.push((index_id, meta));
+                        }
+                    }
+                    for column in table.columns() {
+                        let column_id = {
+                            let table_arena = self.state.table_arena.borrow();
+                            let column = table_arena.column(*column);
+                            column
+                                .id()
+                                .ok_or_else(|| DatabaseError::invalid_column(column.name()))?
+                        };
+                        if let Some(meta) = transaction
+                            .column_statistics(
+                                &mut table_codec,
+                                table.id(),
+                                column_id,
+                                self.state.table_arena.borrow_mut(),
+                            )
+                            .await?
+                        {
+                            columns.push((column_id, meta));
+                        }
+                    }
+                    let table_id = table.id();
+                    self.state.meta_cache.remove_table(table_id);
+                    self.state
+                        .meta_cache
+                        .indexes
+                        .extend(indexes.into_iter().map(|(id, meta)| ((table_id, id), meta)));
+                    self.state
+                        .meta_cache
+                        .columns
+                        .extend(columns.into_iter().map(|(id, meta)| ((table_id, id), meta)));
+                    self.state.table_arena.borrow_mut().insert_table(table);
+                    next = None;
+                    while let Some(related) = pending.pop() {
+                        if !self
+                            .state
+                            .table_arena
+                            .borrow()
+                            .tables
+                            .contains_key(&related)
+                        {
+                            let name = transaction.table_name(&mut table_codec, related).await?;
+                            next = Some(name.ok_or(DatabaseError::TableNotFound)?);
+                            break;
+                        }
                     }
                 }
-                for column in table.columns() {
-                    let column_id = {
-                        let table_arena = self.state.table_arena.borrow();
-                        let column = table_arena.column(*column);
-                        column
-                            .id()
-                            .ok_or_else(|| DatabaseError::invalid_column(column.name()))?
-                    };
-                    if let Some(meta) = transaction
-                        .column_statistics(
-                            &mut table_codec,
-                            table.id(),
-                            column_id,
-                            self.state.table_arena.borrow_mut(),
-                        )
-                        .await?
-                    {
-                        columns.push((column_id, meta));
-                    }
-                }
-                let table_id = table.id();
-                self.state.meta_cache.remove_table(table_id);
-                self.state
-                    .meta_cache
-                    .indexes
-                    .extend(indexes.into_iter().map(|(id, meta)| ((table_id, id), meta)));
-                self.state
-                    .meta_cache
-                    .columns
-                    .extend(columns.into_iter().map(|(id, meta)| ((table_id, id), meta)));
-                self.state.table_arena.borrow_mut().insert_table(table);
                 self.state.recycle_table_arena()?;
                 Ok(())
             }
@@ -2343,6 +2383,7 @@ pub(crate) mod test {
                 "t1".to_string(),
                 columns,
                 &[],
+                &[],
                 false,
             )
             .await?
@@ -2474,6 +2515,75 @@ pub(crate) mod test {
             read_single_i32(db.run("select id from t where b = 10").await?).await?,
             1
         );
+        Ok(())
+    }
+
+    #[cfg(feature = "rocksdb")]
+    #[test]
+    fn test_foreign_keys_load_related_tables() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let violation = |result: Result<(), DatabaseError>| match result {
+            Err(DatabaseError::ForeignKeyViolation(name)) => name,
+            other => panic!("expected a foreign key violation, got {other:?}"),
+        };
+        {
+            let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            kite_sql.ddl("create table users (id int primary key)")?;
+            kite_sql.ddl(
+                "create table orders (id int primary key, user_id int references users(id), index (user_id))",
+            )?;
+            kite_sql.run("insert into users values (1), (2)")?.done()?;
+            kite_sql.run("insert into orders values (10, 1)")?.done()?;
+            kite_sql.ddl("alter table orders rename to purchases")?;
+        }
+        {
+            let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+            kite_sql.load(CatalogKind::Table("users".to_string()))?;
+            assert_eq!(
+                violation(
+                    kite_sql
+                        .run("delete from users where id = 1")
+                        .and_then(|iter| iter.done())
+                ),
+                "orders_fk_1"
+            );
+        }
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.load(CatalogKind::Table("purchases".to_string()))?;
+        assert_eq!(
+            violation(
+                kite_sql
+                    .run("insert into purchases values (11, 3)")
+                    .and_then(|iter| iter.done())
+            ),
+            "orders_fk_1"
+        );
+        kite_sql.run("delete from users where id = 2")?.done()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "rocksdb")]
+    #[test]
+    fn test_foreign_key_child_insert_conflicts_with_parent_delete() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
+        kite_sql.ddl("create table users (id int primary key)")?;
+        kite_sql.ddl(
+            "create table orders (id int primary key, user_id int references users(id), index (user_id))",
+        )?;
+        kite_sql.run("insert into users values (1)")?.done()?;
+
+        let mut insert_child = kite_sql.new_transaction(false)?;
+        let mut delete_parent = kite_sql.new_transaction(false)?;
+        insert_child
+            .run("insert into orders values (10, 1)")?
+            .done()?;
+        let deleted = delete_parent
+            .run("delete from users where id = 1")
+            .and_then(|iter| iter.done())
+            .and_then(|_| delete_parent.commit());
+        let inserted = insert_child.commit();
+        assert!(deleted.is_err() || inserted.is_err());
         Ok(())
     }
 

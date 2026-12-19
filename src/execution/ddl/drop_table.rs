@@ -54,14 +54,24 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for DropTable<'a> {
             if_exists,
         } = self.op;
 
+        let mut decode = arena.decode_context();
         let (transaction, table_codec) = arena.transaction_codec_mut();
-        if transaction
-            .drop_table(table_codec, plan_arena, table_name.clone(), *if_exists)
+        if let Some(updates) = transaction
+            .drop_table(
+                table_codec,
+                plan_arena,
+                table_name.clone(),
+                *if_exists,
+                &mut decode,
+            )
             .await?
         {
             arena.push_ddl_apply(DDLApply::DropTable {
                 name: table_name.clone(),
             });
+            for update in updates {
+                arena.push_ddl_apply(DDLApply::referenced_by(update));
+            }
         }
 
         arena.finish();

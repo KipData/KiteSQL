@@ -166,6 +166,16 @@ impl IndexMeta {
         self.value_ty.iter().any(|ty| ty.prefix_len.is_some())
     }
 
+    pub(crate) fn leads_with(&self, column_ids: &[ColumnId]) -> bool {
+        let len = column_ids.len();
+        let (Some(leading), Some(types)) = (self.column_ids.get(..len), self.value_ty.get(..len))
+        else {
+            return false;
+        };
+        leading.iter().all(|id| column_ids.contains(id))
+            && types.iter().all(|ty| ty.prefix_len.is_none())
+    }
+
     pub(crate) fn truncate_key(
         &self,
         value: Cow<'_, DataValue>,

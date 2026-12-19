@@ -16,6 +16,7 @@ use crate::catalog::view::View;
 use crate::catalog::{TableCatalog, TableId, TableName};
 use crate::optimizer::core::histogram::HistogramMeta;
 use crate::optimizer::core::statistics_meta::IndexStatistics;
+use crate::types::constraint::ReferencedByUpdate;
 use crate::types::index::IndexId;
 use crate::types::ColumnId;
 
@@ -53,6 +54,7 @@ pub(crate) enum DDLApply {
         column_id: ColumnId,
         meta: HistogramMeta,
     },
+    ReferencedBy(ReferencedByUpdate),
 }
 
 impl DDLApply {
@@ -61,6 +63,10 @@ impl DDLApply {
             table,
             clear_statistics,
         }
+    }
+
+    pub(crate) fn referenced_by(update: ReferencedByUpdate) -> Self {
+        Self::ReferencedBy(update)
     }
 
     pub(crate) fn upsert_view(id: TableId, view: View) -> Self {

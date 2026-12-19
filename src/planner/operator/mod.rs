@@ -1541,7 +1541,9 @@ mod tests {
                 )?,
             )],
             composite_unique_keys: Vec::new(),
+            indexes: Vec::new(),
             checks: Vec::new(),
+            foreign_keys: Vec::new(),
             if_not_exists: false,
         });
         assert!(referenced_columns(&create_table, &mut arena)?.is_empty());
@@ -1733,7 +1735,9 @@ mod tests {
                     table_name: "users".into(),
                     columns: vec![column_catalog("id"), column_catalog("name")],
                     composite_unique_keys: Vec::new(),
+                    indexes: Vec::new(),
                     checks: Vec::new(),
+                    foreign_keys: Vec::new(),
                     if_not_exists: true,
                 }),
                 "Create users -> [id, name], If Not Exists: true",

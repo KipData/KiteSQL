@@ -24,7 +24,7 @@ use crate::optimizer::core::top_n::ColumnTopN;
 use crate::planner::MetaArena;
 use crate::serdes::{ReferenceDecodeContext, ReferenceSerialization};
 use crate::storage::StorageTransaction;
-use crate::types::constraint::{Constraint, ConstraintId};
+use crate::types::constraint::{Constraint, ConstraintId, ForeignKeyRef};
 use crate::types::index::{Index, IndexId, IndexMeta, IndexType, IndexValType, INDEX_ID_LEN};
 use crate::types::mapped::MappedScope;
 use crate::types::serialize::{BytesPool, TupleValueSerializableImpl};
@@ -70,7 +70,7 @@ type TupleValueWriter<'a> = (
 
 #[derive(Default)]
 pub struct TableCodec {
-    buffers: [Bytes; 2],
+    pub(crate) buffers: [Bytes; 2],
     stamp: u64,
     bytes_pool: BytesPool,
 }
@@ -96,6 +96,8 @@ enum CodecType {
     Column,
     IndexMeta,
     Constraint,
+    ReferencedBy,
+    TableName,
     Index,
     Statistics,
     IdentityCounter,
@@ -256,6 +258,14 @@ impl TableCodec {
             CodecType::Constraint => {
                 out.extend_from_slice(&prefix);
                 out.push(CONSTRAINT_TAG);
+            }
+            CodecType::ReferencedBy => {
+                out.extend_from_slice(&prefix);
+                out.push(b'4');
+            }
+            CodecType::TableName => {
+                out.extend_from_slice(&prefix);
+                out.push(b'6');
             }
             CodecType::Statistics => {
                 out.extend_from_slice(&prefix);
@@ -544,24 +554,6 @@ impl TableCodec {
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
     }
 
-    /// Range bounds spanning a table's `Column`, `IndexMeta` and `Constraint` metadata.
-    pub async fn with_table_bound<R>(
-        &mut self,
-        table_id: TableId,
-        f: impl AsyncFnOnce(&[u8], &[u8], &mut BytesPool) -> Result<R, DatabaseError>,
-    ) -> Result<R, DatabaseError> {
-        self.clear_buffers();
-        let prefix = table_id.to_be_bytes();
-        let [lower, upper] = &mut self.buffers;
-        Self::write_key_prefix(lower, CodecType::Column, prefix);
-        lower.push(BOUND_MIN_TAG);
-
-        Self::write_key_prefix(upper, CodecType::Constraint, prefix);
-        upper.push(BOUND_MAX_TAG);
-
-        f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
-    }
-
     pub fn with_constraint<R>(
         &mut self,
         table_id: TableId,
@@ -601,8 +593,81 @@ impl TableCodec {
         f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
     }
 
-    pub(crate) fn is_constraint_key(key: &[u8]) -> bool {
-        key.get(TABLE_ID_LEN) == Some(&CONSTRAINT_TAG)
+    /// Key: `{ParentTableId}{REFERENCED_BY_TAG}{BOUND_MIN_TAG}{ChildTableId}{ConstraintId}`, value:
+    /// the id of the parent index the foreign key references.
+    pub fn with_referenced_by<R>(
+        &mut self,
+        parent_table_id: TableId,
+        reference: &ForeignKeyRef,
+        f: impl FnOnce(&[u8], &[u8]) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        self.with_table_buffers(parent_table_id, |lower, prefix, value| {
+            Self::write_key_prefix(lower, CodecType::ReferencedBy, prefix);
+            lower.push(BOUND_MIN_TAG);
+            lower.extend_from_slice(&reference.table_id.to_be_bytes());
+            lower.extend_from_slice(&reference.constraint_id.to_be_bytes());
+            value.extend_from_slice(&reference.index_id.to_be_bytes());
+            f(lower.as_slice(), value.as_slice())
+        })
+    }
+
+    pub async fn with_referenced_by_bound<R>(
+        &mut self,
+        table_id: TableId,
+        f: impl AsyncFnOnce(&[u8], &[u8], &mut BytesPool) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        let prefix = table_id.to_be_bytes();
+        let [lower, upper] = &mut self.buffers;
+        Self::write_key_prefix(lower, CodecType::ReferencedBy, prefix);
+        lower.push(BOUND_MIN_TAG);
+
+        Self::write_key_prefix(upper, CodecType::ReferencedBy, prefix);
+        upper.push(BOUND_MAX_TAG);
+
+        f(lower.as_slice(), upper.as_slice(), &mut self.bytes_pool).await
+    }
+
+    pub fn decode_referenced_by(key: &[u8], value: &[u8]) -> Result<ForeignKeyRef, DatabaseError> {
+        let invalid = || DatabaseError::InvalidValue("referenced-by key".to_string());
+        let start = TABLE_ID_LEN + 2;
+        let table_id = key
+            .get(start..start + TABLE_ID_LEN)
+            .ok_or_else(invalid)?
+            .try_into()
+            .map(TableId::from_be_bytes)
+            .map_err(|_| invalid())?;
+        let constraint_id = key
+            .get(start + TABLE_ID_LEN..)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .map(ConstraintId::from_be_bytes)
+            .ok_or_else(invalid)?;
+        let index_id = <[u8; 4]>::try_from(value)
+            .map(IndexId::from_be_bytes)
+            .map_err(|_| invalid())?;
+        Ok(ForeignKeyRef {
+            table_id,
+            constraint_id,
+            index_id,
+        })
+    }
+
+    /// Key: `{TableId}{TABLE_NAME_TAG}`, value: the table's name, so a table can be found by id.
+    pub fn with_table_name<R>(
+        &mut self,
+        table_id: TableId,
+        name: Option<&str>,
+        f: impl FnOnce(&[u8], &[u8]) -> Result<R, DatabaseError>,
+    ) -> Result<R, DatabaseError> {
+        self.clear_buffers();
+        self.with_table_buffers(table_id, |lower, prefix, value| {
+            Self::write_key_prefix(lower, CodecType::TableName, prefix);
+            if let Some(name) = name {
+                value.extend_from_slice(name.as_bytes());
+            }
+            f(lower.as_slice(), value.as_slice())
+        })
     }
 
     pub fn decode_constraint<T: StorageTransaction, R: Read>(

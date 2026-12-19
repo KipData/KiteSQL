@@ -118,19 +118,33 @@ pub enum ColumnOption {
     Default(Expr),
     Identity,
     Check(Box<CheckConstraint>),
+    ForeignKey(Box<ForeignKeyConstraint>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TableConstraint {
     PrimaryKey(Vec<KeyColumn>),
     Unique(Vec<KeyColumn>),
+    Index {
+        name: Option<Ident>,
+        columns: Vec<KeyColumn>,
+    },
     Check(Box<CheckConstraint>),
+    ForeignKey(Box<ForeignKeyConstraint>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckConstraint {
     pub name: Option<Ident>,
     pub expr: Expr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ForeignKeyConstraint {
+    pub name: Option<Ident>,
+    pub columns: Vec<Ident>,
+    pub foreign_table: ObjectName,
+    pub referred_columns: Vec<Ident>,
 }
 
 /// A column of a key constraint, with the prefix length of `col(n)`.

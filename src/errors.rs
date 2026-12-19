@@ -69,6 +69,7 @@ pub enum DatabaseError {
     },
     ChannelClose,
     CheckViolation(String),
+    ForeignKeyViolation(String),
     ColumnsEmpty,
     ColumnIdNotFound(String),
     ColumnNotFound {
@@ -169,6 +170,9 @@ impl fmt::Display for DatabaseError {
             }
             Self::ChannelClose => f.write_str("channel close"),
             Self::CheckViolation(name) => write!(f, "check constraint: `{name}` is violated"),
+            Self::ForeignKeyViolation(name) => {
+                write!(f, "foreign key constraint: `{name}` is violated")
+            }
             Self::ColumnsEmpty => f.write_str("columns empty"),
             Self::ColumnIdNotFound(value) => write!(f, "column id: `{value}` not found"),
             Self::ColumnNotFound { name, span } => {

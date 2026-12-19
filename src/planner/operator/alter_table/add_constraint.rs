@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use crate::catalog::TableId;
-use crate::planner::operator::create_table::CheckDef;
+use crate::planner::operator::create_table::ConstraintDef;
 use crate::planner::{fmt_table, Explain, MetaArena};
 use crate::types::visitor::TypeDisplayVisitor;
 use kite_sql_serde_macros::ReferenceSerialization;
@@ -21,7 +21,7 @@ use kite_sql_serde_macros::ReferenceSerialization;
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct AddConstraintOperator {
     pub table_id: TableId,
-    pub check: CheckDef,
+    pub constraint: ConstraintDef,
 }
 
 impl Explain for AddConstraintOperator {
@@ -31,7 +31,7 @@ impl Explain for AddConstraintOperator {
         _type_visitor: &dyn TypeDisplayVisitor,
         f: &mut std::fmt::Formatter<'_>,
     ) -> std::fmt::Result {
-        write!(f, "Add Constraint {} -> ", self.check.name)?;
+        write!(f, "Add Constraint {} -> ", self.constraint.name())?;
         fmt_table(self.table_id, arena, f)
     }
 }
