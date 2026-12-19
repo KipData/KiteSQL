@@ -934,6 +934,20 @@ mod tests {
             ast::AlterTableOperation::DropConstraint { name, if_exists } => {
                 format!("drop constraint {name} if exists: {if_exists}")
             }
+            ast::AlterTableOperation::AddConstraint(ast::TableConstraint::ForeignKey(
+                foreign_key,
+            )) => {
+                fn names(idents: &[ast::Ident]) -> Vec<&str> {
+                    idents.iter().map(|ident| ident.value.as_str()).collect()
+                }
+                format!(
+                    "add foreign key {:?} {:?} references {} {:?}",
+                    foreign_key.name.as_ref().map(|name| name.value.as_str()),
+                    names(&foreign_key.columns),
+                    foreign_key.foreign_table,
+                    names(&foreign_key.referred_columns)
+                )
+            }
             operation => format!("{operation:?}"),
         }));
         operations
@@ -1006,6 +1020,15 @@ mod tests {
                     "drop column c4",
                 ],
             ),
+            (
+                "alter table t1 add constraint c foreign key (c1) references t2 (c1), \
+                 add foreign key (c2, c3) references t3",
+                vec![
+                    "table t1",
+                    "add foreign key Some(\"c\") [\"c1\"] references t2 [\"c1\"]",
+                    "add foreign key None [\"c2\", \"c3\"] references t3 []",
+                ],
+            ),
         ];
         for (sql, expected) in cases {
             assert_eq!(alter_operations(sql), expected, "{sql}");
@@ -1017,10 +1040,6 @@ mod tests {
                 "only renaming a single table",
             ),
             ("alter table t1 add primary key (c1)", "ADD PRIMARY KEY"),
-            (
-                "alter table t1 add constraint c foreign key (c1) references t2 (c1)",
-                "adding this constraint",
-            ),
         ] {
             assert_unsupported(parse_sql(sql).unwrap_err(), expected);
         }
