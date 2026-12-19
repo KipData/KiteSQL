@@ -559,8 +559,14 @@ where
                 self.binder
                     .bind_add_constraint(&table_name, ConstraintDef::Check(check))
             }
+            AlterTableOperation::AddConstraint(TableConstraint::ForeignKey(foreign_key)) => {
+                let name = Self::new_constraint_name(catalog, foreign_key.name.as_ref(), "fk")?;
+                let foreign_key = self.foreign_key_def(&table_name, name, None, foreign_key)?;
+                self.binder
+                    .bind_add_constraint(&table_name, ConstraintDef::ForeignKey(foreign_key))
+            }
             AlterTableOperation::AddConstraint(_) => Err(DatabaseError::UnsupportedStmt(
-                "ALTER TABLE ADD CONSTRAINT only supports CHECK".to_string(),
+                "ALTER TABLE ADD CONSTRAINT only supports CHECK and FOREIGN KEY".to_string(),
             )),
             AlterTableOperation::DropConstraint { name, if_exists } => {
                 // MySQL's DROP CONSTRAINT drops a CHECK or a UNIQUE index of that name.

@@ -535,7 +535,7 @@ impl Lower<'_> {
                     return Err(unsupported("ADD CONSTRAINT ... NOT VALID"));
                 }
                 match constraint {
-                    TableConstraint::Check(_) => {
+                    TableConstraint::Check(_) | TableConstraint::ForeignKey(_) => {
                         ast::AlterTableOperation::AddConstraint(self.table_constraint(constraint)?)
                     }
                     constraint => self.add_index(constraint)?,

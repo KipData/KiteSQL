@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::visit_table_in_batches;
+use super::{read_tuple_batch, REWRITE_BATCH_SIZE};
 use crate::errors::DatabaseError;
+use crate::execution::dml::foreign_key::check_parents;
 use crate::execution::{DDLApply, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::add_constraint::AddConstraintOperator;
 use crate::planner::operator::create_table::ConstraintDef;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
-use crate::types::constraint::check_expr;
+use crate::types::constraint::{check_expr, Constraint};
+use std::slice;
 
 pub struct AddConstraint<'a> {
     op: &'a AddConstraintOperator,
@@ -57,44 +59,80 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
             table_id,
             constraint,
         } = self.op;
-        let ConstraintDef::Check(check) = constraint;
-        let table_catalog = arena
+        let mut table = arena
             .table_cache()
             .get(table_id)
-            .ok_or(DatabaseError::TableNotFound)?;
-        let serializers = table_catalog
-            .columns()
-            .map(|column| plan_arena.column(*column).datatype().serializable())
-            .collect_vec();
-        let pk_ty = table_catalog.primary_keys_type().clone();
-
-        {
-            let rows_arena: &ExecMetaArena<A> = plan_arena;
-            let (transaction, table_codec) = arena.transaction_codec_mut();
-            visit_table_in_batches(
-                transaction,
-                table_codec,
-                *table_id,
-                &pk_ty,
-                &serializers,
-                |tuple| check_expr(&check.name, check.expr, rows_arena, tuple),
-            )
-            .await?;
-        }
+            .ok_or(DatabaseError::TableNotFound)?
+            .clone();
 
         let mut decode = arena.decode_context();
         let (transaction, table_codec) = arena.transaction_codec_mut();
-        let table = transaction
-            .add_check(
+        let update = match constraint {
+            ConstraintDef::Check(check) => {
+                transaction.create_checks(
+                    table_codec,
+                    plan_arena,
+                    &mut table,
+                    slice::from_ref(check),
+                )?;
+                None
+            }
+            ConstraintDef::ForeignKey(foreign_key) => {
+                transaction
+                    .create_foreign_key(
+                        table_codec,
+                        plan_arena,
+                        &mut table,
+                        foreign_key,
+                        &mut decode,
+                    )
+                    .await?
+            }
+        };
+
+        // Every existing row must satisfy the new constraint.
+        let added = table
+            .constraint(constraint.name())
+            .ok_or(DatabaseError::TableNotFound)?;
+        let serializers = table
+            .columns()
+            .map(|column| plan_arena.column(*column).datatype().serializable())
+            .collect_vec();
+        let mut last_pk = None;
+        let mut batch = Vec::with_capacity(REWRITE_BATCH_SIZE);
+        loop {
+            let (transaction, table_codec) = arena.transaction_codec_mut();
+            let batch_len = read_tuple_batch(
+                transaction,
                 table_codec,
-                plan_arena,
-                table_catalog.name(),
-                check,
-                &mut decode,
+                *table_id,
+                table.primary_keys_type(),
+                &serializers,
+                last_pk.as_ref(),
+                &mut batch,
+                REWRITE_BATCH_SIZE,
             )
             .await?;
-        arena.push_ddl_apply(DDLApply::upsert_table(table, false));
+            for tuple in batch.iter().take(batch_len) {
+                match added {
+                    Constraint::Check(check) => {
+                        check_expr(&check.name, check.expr, plan_arena, tuple)?
+                    }
+                    Constraint::ForeignKey(foreign_key) => {
+                        check_parents(arena, plan_arena, &table, [foreign_key], tuple).await?
+                    }
+                }
+            }
+            if batch_len < REWRITE_BATCH_SIZE {
+                break;
+            }
+            last_pk = batch[batch_len - 1].pk().cloned();
+        }
 
+        if let Some(update) = update {
+            arena.push_ddl_apply(DDLApply::referenced_by(update));
+        }
+        arena.push_ddl_apply(DDLApply::upsert_table(table, false));
         arena.finish();
         Ok(())
     }

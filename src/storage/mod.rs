@@ -859,27 +859,6 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(())
     }
 
-    async fn add_check(
-        &mut self,
-        table_codec: &mut TableCodec,
-        plan_arena: &mut (dyn MetaArena + '_),
-        table_name: &str,
-        check: &CheckDef,
-        context: &mut ReferenceDecodeContext<'_, Self>,
-    ) -> Result<TableCatalog, DatabaseError> {
-        let mut table = self
-            .load_table(table_codec, plan_arena, table_name, context)
-            .await?
-            .ok_or(DatabaseError::TableNotFound)?;
-        self.create_checks(
-            table_codec,
-            plan_arena,
-            &mut table,
-            std::slice::from_ref(check),
-        )?;
-        Ok(table)
-    }
-
     async fn create_foreign_key(
         &mut self,
         table_codec: &mut TableCodec,
