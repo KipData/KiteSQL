@@ -914,27 +914,27 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         };
         let (column_ids, parent_index_id) = {
             let parent = parent.as_ref().unwrap_or(table);
-            let ids = |table: &TableCatalog, names: &[String]| {
-                names
-                    .iter()
-                    .map(|name| {
-                        table
-                            .get_column_by_name(name)
-                            .and_then(|column| plan_arena.column(column).id())
-                            .ok_or_else(|| DatabaseError::column_not_found(name.clone()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-            };
-            let referenced = ids(parent, &foreign_key.parent_columns)?;
             let parent_index = parent
                 .indexes()
                 .map(|index| plan_arena.index(*index))
-                .find(|index| match index.ty {
-                    IndexType::PrimaryKey { .. } => {
-                        referenced.is_empty() || index.column_ids == referenced
+                .find(|index| {
+                    let references = || {
+                        index.column_ids.len() == foreign_key.parent_columns.len()
+                            && index.column_ids.iter().zip(&foreign_key.parent_columns).all(
+                                |(id, name)| {
+                                    parent.get_column_by_id(id).is_some_and(|(_, column)| {
+                                        plan_arena.column(column).name() == name
+                                    })
+                                },
+                            )
+                    };
+                    match index.ty {
+                        IndexType::PrimaryKey { .. } => {
+                            foreign_key.parent_columns.is_empty() || references()
+                        }
+                        IndexType::Unique => references(),
+                        IndexType::Normal | IndexType::Composite => false,
                     }
-                    IndexType::Unique => index.column_ids == referenced,
-                    IndexType::Normal | IndexType::Composite => false,
                 })
                 .ok_or_else(|| {
                     DatabaseError::UnsupportedStmt(format!(
@@ -943,24 +943,24 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         parent.name()
                     ))
                 })?;
-            let column_ids = ids(table, &foreign_key.columns)?;
-            if column_ids.len() != parent_index.column_ids.len() {
+            if foreign_key.columns.len() != parent_index.column_ids.len() {
                 return Err(DatabaseError::InvalidValue(format!(
                     "foreign key `{}` has {} columns but references {}",
                     foreign_key.name,
-                    column_ids.len(),
+                    foreign_key.columns.len(),
                     parent_index.column_ids.len()
                 )));
             }
-            let column = |table: &TableCatalog, id: &ColumnId| {
-                table
-                    .get_column_by_id(id)
+            let mut column_ids = Vec::with_capacity(foreign_key.columns.len());
+            for (name, parent_id) in foreign_key.columns.iter().zip(&parent_index.column_ids) {
+                let child_column = table
+                    .get_column_by_name(name)
+                    .map(|column| plan_arena.column(column))
+                    .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?;
+                let parent_column = parent
+                    .get_column_by_id(parent_id)
                     .map(|(_, column)| plan_arena.column(column))
-                    .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))
-            };
-            for (id, parent_id) in column_ids.iter().zip(&parent_index.column_ids) {
-                let (child_column, parent_column) =
-                    (column(table, id)?, column(parent, parent_id)?);
+                    .ok_or_else(|| DatabaseError::column_not_found(parent_id.to_string()))?;
                 if child_column.datatype() != parent_column.datatype() {
                     return Err(DatabaseError::InvalidValue(format!(
                         "foreign key `{}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
@@ -972,6 +972,11 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         parent_column.datatype()
                     )));
                 }
+                column_ids.push(
+                    child_column
+                        .id()
+                        .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?,
+                );
             }
             if !table
                 .indexes()
