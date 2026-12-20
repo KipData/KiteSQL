@@ -67,7 +67,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
             .ok_or(DatabaseError::TableNotFound)?
             .clone();
 
-        let mut decode = arena.decode_context();
         let (transaction, table_codec) = arena.transaction_codec_mut();
         let (update, created_index) = match constraint {
             ConstraintDef::Check(check) => {
@@ -80,15 +79,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
                 (None, None)
             }
             ConstraintDef::ForeignKey(foreign_key) => {
-                transaction
-                    .create_foreign_key(
-                        table_codec,
-                        plan_arena,
-                        &mut table,
-                        foreign_key,
-                        &mut decode,
-                    )
-                    .await?
+                transaction.create_foreign_key(table_codec, plan_arena, &mut table, foreign_key)?
             }
         };
 

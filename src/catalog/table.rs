@@ -16,6 +16,7 @@ use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation};
 use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
+use crate::planner::operator::create_table::{IndexKey, UniqueKey};
 use crate::planner::{ExprRef, MetaArena, PlanArena};
 use crate::types::constraint::{
     CheckConstraint, Constraint, ConstraintId, ForeignKeyConstraint, ForeignKeyRef,
@@ -406,6 +407,88 @@ impl TableCatalog {
         let index_ref = arena.alloc_index(index);
         self.indexes.push(index_ref);
         Ok(index_ref)
+    }
+
+    pub(crate) fn add_create_indexes(
+        &mut self,
+        composite_unique_keys: &[UniqueKey],
+        indexes: &[IndexKey],
+        arena: &mut (impl MetaArena + ?Sized),
+    ) -> Result<(), DatabaseError> {
+        let single_primary_key = self.primary_keys().len() == 1;
+
+        let mut i = 0;
+        while i < self.columns_len() {
+            let column = self.column_ref(i).unwrap();
+            i += 1;
+            let col = arena.column(column);
+            let col_id = col.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+            if (single_primary_key && col.desc().is_primary()) || !col.desc().is_unique() {
+                continue;
+            }
+            let index_name = format!("uk_{}_index", col.name());
+            let value_ty = vec![col.datatype().clone().into()];
+            self.add_index_meta(index_name, vec![col_id], value_ty, IndexType::Unique, arena)?;
+        }
+        let (primary_keys, pk_value_ty): (Vec<_>, Vec<_>) = self
+            .primary_keys()
+            .iter()
+            .map(|(_, column)| {
+                let column = arena.column(*column);
+                (column.id().unwrap(), column.datatype().clone().into())
+            })
+            .unzip();
+        let pk_index_ty = IndexType::PrimaryKey {
+            is_multiple: !single_primary_key,
+        };
+        self.add_index_meta(
+            "pk_index".to_string(),
+            primary_keys,
+            pk_value_ty,
+            pk_index_ty,
+            arena,
+        )?;
+
+        for (i, key) in composite_unique_keys.iter().enumerate() {
+            let column_ids = self.column_ids_at(&key.column_positions, arena)?;
+            let name = format!("uk_composite_index_{}", i + 1);
+            let value_ty = key.index_val_ty.clone();
+            self.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
+        }
+        for index in indexes {
+            self.add_index_key(index, arena)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn add_index_key(
+        &mut self,
+        index: &IndexKey,
+        arena: &mut (impl MetaArena + ?Sized),
+    ) -> Result<IndexMetaRef, DatabaseError> {
+        let column_ids = self.column_ids_at(&index.column_positions, arena)?;
+        let ty = if column_ids.len() == 1 {
+            IndexType::Normal
+        } else {
+            IndexType::Composite
+        };
+        let value_ty = index.index_val_ty.clone();
+        self.add_index_meta(index.name.clone(), column_ids, value_ty, ty, arena)
+    }
+
+    fn column_ids_at(
+        &self,
+        positions: &[usize],
+        arena: &(impl MetaArena + ?Sized),
+    ) -> Result<Vec<ColumnId>, DatabaseError> {
+        positions
+            .iter()
+            .map(|&position| {
+                self.column_ref(position)
+                    .and_then(|column| arena.column(column).id())
+                    .ok_or(DatabaseError::InvalidIndex)
+            })
+            .collect()
     }
 
     pub fn new(

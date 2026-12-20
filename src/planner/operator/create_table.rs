@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{ColumnCatalog, TableName};
+use crate::catalog::{ColumnCatalog, TableId, TableName};
 use crate::iter_ext::Itertools;
 use crate::planner::ExprRef;
-use crate::types::index::IndexValType;
+use crate::types::index::{IndexId, IndexValType};
+use crate::types::ColumnId;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
 use std::fmt::Formatter;
@@ -57,10 +58,10 @@ pub struct IndexKey {
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct ForeignKeyDef {
     pub name: String,
-    pub columns: Vec<String>,
-    pub parent_table: TableName,
-    pub parent_columns: Vec<String>,
-    pub index: Option<String>,
+    pub column_ids: Vec<ColumnId>,
+    pub parent_table: Option<(TableId, TableName)>,
+    pub parent_index_id: IndexId,
+    pub index: Option<IndexKey>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]

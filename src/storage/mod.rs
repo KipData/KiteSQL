@@ -29,7 +29,6 @@ use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::expression::range_detacher::{Range, RangeValue};
 use crate::expression::TypeCast;
-use crate::iter_ext::Itertools;
 use crate::maybe_async::{MaybeSend, MaybeStatic, MaybeSync};
 use crate::optimizer::core::cm_sketch::{
     CountMinSketch, CountMinSketchPage, COUNT_MIN_SKETCH_STORAGE_PAGE_LEN,
@@ -881,124 +880,17 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         Ok(())
     }
 
-    async fn create_foreign_key(
+    fn create_foreign_key(
         &mut self,
         table_codec: &mut TableCodec,
         plan_arena: &mut (dyn MetaArena + '_),
         table: &mut TableCatalog,
         foreign_key: &ForeignKeyDef,
-        context: &mut ReferenceDecodeContext<'_, Self>,
     ) -> Result<(Option<ReferencedByUpdate>, Option<IndexMetaRef>), DatabaseError> {
-        let duplicate = |names: &[String]| {
-            names
-                .iter()
-                .enumerate()
-                .find(|(i, name)| names[..*i].contains(name))
-                .map(|(_, name)| name.clone())
-        };
-        if let Some(name) =
-            duplicate(&foreign_key.columns).or_else(|| duplicate(&foreign_key.parent_columns))
-        {
-            return Err(DatabaseError::InvalidValue(format!(
-                "foreign key `{}`: column `{}` is listed twice",
-                foreign_key.name, name
-            )));
-        }
-        let parent = if foreign_key.parent_table == *table.name() {
-            None
-        } else {
-            let parent = self
-                .load_table(table_codec, plan_arena, &foreign_key.parent_table, context)
-                .await?
-                .ok_or(DatabaseError::TableNotFound)?;
-            Some(parent)
-        };
-        let (column_ids, value_ty, parent_index_id) = {
-            let parent = parent.as_ref().unwrap_or(table);
-            let parent_index = parent
-                .indexes()
-                .map(|index| plan_arena.index(*index))
-                .find(|index| {
-                    let references = || {
-                        index.column_ids.len() == foreign_key.parent_columns.len()
-                            && index.column_ids.iter().zip(&foreign_key.parent_columns).all(
-                                |(id, name)| {
-                                    parent.get_column_by_id(id).is_some_and(|(_, column)| {
-                                        plan_arena.column(column).name() == name
-                                    })
-                                },
-                            )
-                    };
-                    match index.ty {
-                        IndexType::PrimaryKey { .. } => {
-                            foreign_key.parent_columns.is_empty() || references()
-                        }
-                        IndexType::Unique => references(),
-                        IndexType::Normal | IndexType::Composite => false,
-                    }
-                })
-                .ok_or_else(|| {
-                    DatabaseError::UnsupportedStmt(format!(
-                        "foreign key `{}`: the referenced columns are not the primary key or a unique key of `{}`",
-                        foreign_key.name,
-                        parent.name()
-                    ))
-                })?;
-            if foreign_key.columns.len() != parent_index.column_ids.len() {
-                return Err(DatabaseError::InvalidValue(format!(
-                    "foreign key `{}` has {} columns but references {}",
-                    foreign_key.name,
-                    foreign_key.columns.len(),
-                    parent_index.column_ids.len()
-                )));
-            }
-            let mut column_ids = Vec::with_capacity(foreign_key.columns.len());
-            let mut value_ty = Vec::with_capacity(foreign_key.columns.len());
-            for (name, parent_id) in foreign_key.columns.iter().zip(&parent_index.column_ids) {
-                let child_column = table
-                    .get_column_by_name(name)
-                    .map(|column| plan_arena.column(column))
-                    .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?;
-                let parent_column = parent
-                    .get_column_by_id(parent_id)
-                    .map(|(_, column)| plan_arena.column(column))
-                    .ok_or_else(|| DatabaseError::column_not_found(parent_id.to_string()))?;
-                if child_column.datatype() != parent_column.datatype() {
-                    return Err(DatabaseError::InvalidValue(format!(
-                        "foreign key `{}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
-                        foreign_key.name,
-                        child_column.name(),
-                        child_column.datatype(),
-                        parent.name(),
-                        parent_column.name(),
-                        parent_column.datatype()
-                    )));
-                }
-                column_ids.push(
-                    child_column
-                        .id()
-                        .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?,
-                );
-                value_ty.push(child_column.datatype().clone().into());
-            }
-            (column_ids, value_ty, parent_index.id)
-        };
         let created_index = match &foreign_key.index {
-            _ if table
-                .indexes()
-                .any(|index| plan_arena.index(*index).leads_with(&column_ids)) =>
-            {
-                None
-            }
-            None => {
-                return Err(DatabaseError::UnsupportedStmt(format!(
-                    "foreign key `{}`: no index of `{}` leads with its columns",
-                    foreign_key.name,
-                    table.name()
-                )))
-            }
-            Some(index_name) => {
-                let ty = if column_ids.len() > 1 {
+            None => None,
+            Some(index) => {
+                let ty = if foreign_key.column_ids.len() > 1 {
                     IndexType::Composite
                 } else {
                     IndexType::Normal
@@ -1007,25 +899,28 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     table_codec,
                     plan_arena,
                     table,
-                    index_name.clone(),
-                    column_ids.clone(),
-                    value_ty,
+                    index.name.clone(),
+                    foreign_key.column_ids.clone(),
+                    index.index_val_ty.clone(),
                     ty,
                 )?)
             }
         };
         let table_id = table.id();
-        let parent_table_id = parent.as_ref().map_or(table_id, TableCatalog::id);
+        let parent_table_id = foreign_key
+            .parent_table
+            .as_ref()
+            .map_or(table_id, |(id, _)| *id);
         let constraint = table.add_foreign_key(
             foreign_key.name.clone(),
-            column_ids,
+            foreign_key.column_ids.clone(),
             parent_table_id,
-            parent_index_id,
+            foreign_key.parent_index_id,
         );
         let reference = ForeignKeyRef {
             table_id,
             constraint_id: constraint.id(),
-            index_id: parent_index_id,
+            index_id: foreign_key.parent_index_id,
         };
         table_codec.with_constraint(
             table_id,
@@ -1037,10 +932,15 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_codec.with_referenced_by(parent_table_id, &reference, |key, value| {
             self.set(key, value)
         })?;
-        for related in [Some(&*table), parent.as_ref()].into_iter().flatten() {
-            table_codec.with_table_name(related.id(), Some(related.name()), |key, value| {
-                self.set(key, value)
-            })?;
+        let parent = foreign_key.parent_table.as_ref();
+        for (id, name) in [
+            Some((table_id, table.name())),
+            parent.map(|(id, name)| (*id, name)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            table_codec.with_table_name(id, Some(name), |key, value| self.set(key, value))?;
         }
         let update = match parent {
             None => {
@@ -1830,76 +1730,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         indexes: &[IndexKey],
     ) -> Result<(), DatabaseError> {
         let table_id = table.id();
-        let single_primary_key = table.primary_keys().len() == 1;
-
-        let mut i = 0;
-        while i < table.columns_len() {
-            let column = table.column_ref(i).unwrap();
-            i += 1;
-            let col = arena.column(column);
-            let col_id = col.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
-            if (single_primary_key && col.desc().is_primary()) || !col.desc().is_unique() {
-                continue;
-            }
-            let index_name = format!("uk_{}_index", col.name());
-            let value_ty = vec![col.datatype().clone().into()];
-            table.add_index_meta(index_name, vec![col_id], value_ty, IndexType::Unique, arena)?;
-        }
-        let primary_keys = table
-            .primary_keys()
-            .iter()
-            .map(|(_, column)| arena.column(*column).id().unwrap())
-            .collect_vec();
-        let pk_index_ty = IndexType::PrimaryKey {
-            is_multiple: primary_keys.len() != 1,
-        };
-        let pk_value_ty = table
-            .primary_keys_type()
-            .as_slice()
-            .iter()
-            .cloned()
-            .map(IndexValType::from)
-            .collect();
-        table.add_index_meta(
-            "pk_index".to_string(),
-            primary_keys,
-            pk_value_ty,
-            pk_index_ty,
-            arena,
-        )?;
-
-        fn column_ids(
-            table: &TableCatalog,
-            arena: &(impl MetaArena + ?Sized),
-            positions: &[usize],
-        ) -> Result<Vec<ColumnId>, DatabaseError> {
-            positions
-                .iter()
-                .map(|&position| {
-                    table
-                        .column_ref(position)
-                        .and_then(|column| arena.column(column).id())
-                        .ok_or(DatabaseError::InvalidIndex)
-                })
-                .collect()
-        }
-        for (i, key) in composite_unique_keys.iter().enumerate() {
-            let column_ids = column_ids(table, arena, &key.column_positions)?;
-            let name = format!("uk_composite_index_{}", i + 1);
-            let value_ty = key.index_val_ty.clone();
-            table.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
-        }
-        for index in indexes {
-            let column_ids = column_ids(table, arena, &index.column_positions)?;
-            let ty = if column_ids.len() == 1 {
-                IndexType::Normal
-            } else {
-                IndexType::Composite
-            };
-            let value_ty = index.index_val_ty.clone();
-            table.add_index_meta(index.name.clone(), column_ids, value_ty, ty, arena)?;
-        }
-
+        table.add_create_indexes(composite_unique_keys, indexes, arena)?;
         for &meta_ref in table.indexes() {
             let meta = arena.index(meta_ref);
             table_codec.with_index_meta(table_id, meta.id, Some(meta), arena, |key, value| {

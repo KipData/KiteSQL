@@ -92,13 +92,6 @@ impl LogicalType {
         }
     }
 
-    pub(crate) fn as_slice(&self) -> &[Self] {
-        match self {
-            Self::Tuple(types) => types,
-            ty => std::slice::from_ref(ty),
-        }
-    }
-
     pub fn type_trans<T: 'static>() -> Option<LogicalType> {
         let type_id = TypeId::of::<T>();
 
