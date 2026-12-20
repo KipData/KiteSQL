@@ -373,7 +373,7 @@ mod tests {
     use super::Link;
     use crate::catalog::{ColumnCatalog, ColumnDesc, TableCatalog};
     use crate::errors::DatabaseError;
-    use crate::planner::operator::create_table::{ForeignKeyDef, IndexKey, UniqueKey};
+    use crate::planner::operator::create_table::{ForeignKeyDef, IndexDef, UniqueKey};
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::TableCodec;
     use crate::storage::{Storage, StorageTransaction};
@@ -429,7 +429,7 @@ mod tests {
             .await?
             .unwrap();
         let (column_positions, index_val_ty) = key(vec![2, 1, 3]);
-        let index = [IndexKey {
+        let index = [IndexDef {
             name: "c_ba".to_string(),
             column_positions,
             index_val_ty,
@@ -458,25 +458,31 @@ mod tests {
             )
             .await?
             .unwrap();
-        for (table, columns, parent_columns) in [
-            (&mut child, vec!["a", "b"], vec!["x", "y"]),
-            (&mut keyed, vec!["pid"], vec![]),
+        for (table, columns, parent_index) in [
+            (&mut child, ["a", "b"].as_slice(), IndexType::Unique),
+            (
+                &mut keyed,
+                &["pid"],
+                IndexType::PrimaryKey { is_multiple: false },
+            ),
         ] {
+            let parent_index_id = parent
+                .indexes()
+                .map(|index| arena.index(*index))
+                .find(|index| index.ty == parent_index)
+                .unwrap()
+                .id;
             let foreign_key = ForeignKeyDef {
                 name: "fk".to_string(),
-                columns: columns.into_iter().map(String::from).collect(),
-                parent_table: "p".to_string(),
-                parent_columns: parent_columns.into_iter().map(String::from).collect(),
+                column_ids: columns
+                    .iter()
+                    .map(|name| *table.get_column_id_by_name(name).unwrap())
+                    .collect(),
+                parent_table: Some((parent.id(), "p".to_string())),
+                parent_index_id,
+                index: None,
             };
-            transaction
-                .create_foreign_key(
-                    table_codec,
-                    arena,
-                    table,
-                    &foreign_key,
-                    &mut Default::default(),
-                )
-                .await?;
+            transaction.create_foreign_key(table_codec, arena, table, &foreign_key)?;
         }
         Ok([parent, child, keyed])
     }

@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{ColumnCatalog, TableName};
+use crate::catalog::{ColumnCatalog, TableId, TableName};
 use crate::iter_ext::Itertools;
 use crate::planner::ExprRef;
-use crate::types::index::IndexValType;
+use crate::types::index::{IndexId, IndexValType};
+use crate::types::ColumnId;
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
 use std::fmt::Formatter;
@@ -48,7 +49,7 @@ impl ConstraintDef {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
-pub struct IndexKey {
+pub struct IndexDef {
     pub name: String,
     pub column_positions: Vec<usize>,
     pub index_val_ty: Vec<IndexValType>,
@@ -57,9 +58,10 @@ pub struct IndexKey {
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct ForeignKeyDef {
     pub name: String,
-    pub columns: Vec<String>,
-    pub parent_table: TableName,
-    pub parent_columns: Vec<String>,
+    pub column_ids: Vec<ColumnId>,
+    pub parent_table: Option<(TableId, TableName)>,
+    pub parent_index_id: IndexId,
+    pub index: Option<IndexDef>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -70,7 +72,7 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
-    pub indexes: Vec<IndexKey>,
+    pub indexes: Vec<IndexDef>,
     pub checks: Vec<CheckDef>,
     pub foreign_keys: Vec<ForeignKeyDef>,
     pub if_not_exists: bool,

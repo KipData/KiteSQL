@@ -402,6 +402,16 @@ create table bad (id int primary key, u varchar references users(id), index (u))
 statement error column `u` is listed twice
 create table bad (id int primary key, u int, foreign key (u, u) references users(id, email), index (u))
 
+statement error foreign key `bad_fk_1` has 2 columns but references 1
+create table bad (id int primary key, u int, v int, foreign key (u, v) references users, index (u, v))
+
+statement error column: `nope` not found
+create table bad (id int primary key, u int, foreign key (nope) references users(id), index (u))
+
+# A plain index of the parent is not a key a foreign key can reference.
+statement error the referenced columns are not the primary key or a unique key of `orders`
+create table bad (id int primary key, e varchar references orders(email), index (e))
+
 statement error
 create table bad (id int primary key, u int references users(id) on delete cascade, index (u))
 

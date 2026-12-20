@@ -30,6 +30,7 @@ use crate::ast::{
 };
 #[cfg(feature = "copy")]
 use crate::binder::copy::{ExtSource, FileFormat};
+use crate::binder::create_table::check_create_columns;
 use crate::catalog::{ColumnCatalog, ColumnDesc, ColumnRef, TableCatalog, TableName};
 use crate::db::{
     BindSource, ConsumeMut, Database, DatabaseIter, Executor, OwnedPtr, State, Transaction,
@@ -46,7 +47,7 @@ use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
 use crate::planner::operator::create_index::CreateIndexOperator;
 use crate::planner::operator::create_table::{
-    CheckDef, ConstraintDef, ForeignKeyDef, IndexKey, UniqueKey,
+    CheckDef, ConstraintDef, ForeignKeyDef, IndexDef, UniqueKey,
 };
 use crate::planner::operator::join::{JoinCondition, JoinOperator as LJoinOperator, JoinType};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
@@ -57,7 +58,7 @@ use crate::planner::operator::{CommandType, Operator};
 use crate::planner::MetaArena;
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
 use crate::storage::{Storage, StorageTransaction};
-use crate::types::index::IndexValType;
+use crate::types::index::{IndexType, IndexValType};
 use crate::types::value::{DataValue, Utf8Type};
 use crate::types::{CharLengthUnits, ColumnId, LogicalType};
 use std::borrow::Cow;
@@ -561,7 +562,7 @@ where
             }
             AlterTableOperation::AddConstraint(TableConstraint::ForeignKey(foreign_key)) => {
                 let name = Self::new_constraint_name(catalog, foreign_key.name.as_ref(), "fk")?;
-                let foreign_key = self.foreign_key_def(&table_name, name, None, foreign_key)?;
+                let foreign_key = self.foreign_key_def(catalog, name, None, foreign_key)?;
                 self.binder
                     .bind_add_constraint(&table_name, ConstraintDef::ForeignKey(foreign_key))
             }
@@ -898,7 +899,7 @@ where
                                 .join("_")
                         ),
                     };
-                    indexes.push(IndexKey {
+                    indexes.push(IndexDef {
                         name,
                         column_positions,
                         index_val_ty,
@@ -908,7 +909,13 @@ where
             }
         }
         let checks = self.bind_create_checks(&table_name, &columns, create)?;
-        let foreign_keys = self.bind_create_foreign_keys(&table_name, create, &checks)?;
+        let foreign_keys = self.bind_create_foreign_keys(
+            create,
+            &checks,
+            &columns,
+            &composite_unique_keys,
+            &mut indexes,
+        )?;
 
         self.binder.bind_create_table(
             table_name,
@@ -1061,40 +1068,161 @@ where
 
     fn foreign_key_def(
         &self,
-        table_name: &str,
+        table: &TableCatalog,
         name: String,
         column: Option<&Ident>,
         foreign_key: &crate::ast::ForeignKeyConstraint,
     ) -> Result<ForeignKeyDef, DatabaseError> {
         let parent_table = sql_table_name(&foreign_key.foreign_table)?;
-        if parent_table != table_name {
-            self.binder
+        let parent = if parent_table == *table.name() {
+            None
+        } else {
+            let parent = self
+                .binder
                 .context
                 .table(&parent_table)?
                 .ok_or(DatabaseError::TableNotFound)?;
-        }
-        let names = |idents: &[Ident]| {
+            Some(parent)
+        };
+        let columns = column.map_or(foreign_key.columns.as_slice(), slice::from_ref);
+        let parent_columns = foreign_key.referred_columns.as_slice();
+        let index = match &foreign_key.index_name {
+            _ if !self.binder.context.dialect.foreign_key_creates_index() => {
+                if foreign_key.index_name.is_some() {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "an index name in FOREIGN KEY is not supported, declare the index with INDEX"
+                            .to_string(),
+                    ));
+                }
+                None
+            }
+            Some(index_name) => Some(lower_ident(index_name).into_owned()),
+            None => Some(format!(
+                "{}_index",
+                columns.iter().map(lower_ident).join("_")
+            )),
+        };
+        fn duplicate(idents: &[Ident]) -> Option<Cow<'_, str>> {
             idents
                 .iter()
-                .map(|ident| lower_ident(ident).into_owned())
-                .collect::<Vec<_>>()
+                .enumerate()
+                .find(|(i, ident)| {
+                    idents[..*i]
+                        .iter()
+                        .any(|other| lower_ident(other) == lower_ident(ident))
+                })
+                .map(|(_, ident)| lower_ident(ident))
+        }
+        if let Some(column) = duplicate(columns).or_else(|| duplicate(parent_columns)) {
+            return Err(DatabaseError::InvalidValue(format!(
+                "foreign key `{name}`: column `{column}` is listed twice"
+            )));
+        }
+        let arena = &*self.arena;
+        let parent_or_self = parent.unwrap_or(table);
+        let parent_index = parent_or_self
+            .indexes()
+            .map(|index| arena.index(*index))
+            .find(|index| {
+                let references = || {
+                    index.column_ids.len() == parent_columns.len()
+                        && index
+                            .column_ids
+                            .iter()
+                            .zip(parent_columns)
+                            .all(|(id, ident)| {
+                                parent_or_self.get_column_by_id(id).is_some_and(|(_, column)| {
+                                    lower_ident(ident) == arena.column(column).name()
+                                })
+                            })
+                };
+                match index.ty {
+                    IndexType::PrimaryKey { .. } => parent_columns.is_empty() || references(),
+                    IndexType::Unique => references(),
+                    IndexType::Normal | IndexType::Composite => false,
+                }
+            })
+            .ok_or_else(|| {
+                DatabaseError::UnsupportedStmt(format!(
+                    "foreign key `{name}`: the referenced columns are not the primary key or a unique key of `{}`",
+                    parent_or_self.name()
+                ))
+            })?;
+        if columns.len() != parent_index.column_ids.len() {
+            return Err(DatabaseError::InvalidValue(format!(
+                "foreign key `{name}` has {} columns but references {}",
+                columns.len(),
+                parent_index.column_ids.len()
+            )));
+        }
+        let mut column_ids = Vec::with_capacity(columns.len());
+        let mut column_positions = Vec::with_capacity(columns.len());
+        let mut value_ty = Vec::with_capacity(columns.len());
+        for (column, parent_id) in columns.iter().zip(&parent_index.column_ids) {
+            let column = lower_ident(column);
+            let child_column = table
+                .get_column_by_name(&column)
+                .map(|column| arena.column(column))
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
+            let parent_column = parent_or_self
+                .get_column_by_id(parent_id)
+                .map(|(_, column)| arena.column(column))
+                .ok_or_else(|| DatabaseError::column_not_found(parent_id.to_string()))?;
+            if child_column.datatype() != parent_column.datatype() {
+                return Err(DatabaseError::InvalidValue(format!(
+                    "foreign key `{name}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
+                    child_column.name(),
+                    child_column.datatype(),
+                    parent_or_self.name(),
+                    parent_column.name(),
+                    parent_column.datatype()
+                )));
+            }
+            let id = child_column
+                .id()
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
+            let (position, _) = table
+                .get_column_by_id(&id)
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
+            column_ids.push(id);
+            column_positions.push(position);
+            value_ty.push(child_column.datatype().clone().into());
+        }
+        let index = match index {
+            _ if table
+                .indexes()
+                .any(|index| arena.index(*index).leads_with(&column_ids)) =>
+            {
+                None
+            }
+            None => {
+                return Err(DatabaseError::UnsupportedStmt(format!(
+                    "foreign key `{name}`: no index of `{}` leads with its columns",
+                    table.name()
+                )))
+            }
+            Some(index_name) => Some(IndexDef {
+                name: index_name,
+                column_positions,
+                index_val_ty: value_ty,
+            }),
         };
         Ok(ForeignKeyDef {
             name,
-            columns: match column {
-                Some(column) => vec![lower_ident(column).into_owned()],
-                None => names(&foreign_key.columns),
-            },
-            parent_table,
-            parent_columns: names(&foreign_key.referred_columns),
+            column_ids,
+            parent_table: parent.map(|parent| (parent.id(), parent.name().clone())),
+            parent_index_id: parent_index.id,
+            index,
         })
     }
 
     fn bind_create_foreign_keys(
-        &self,
-        table_name: &str,
+        &mut self,
         create: &CreateTable,
         checks: &[CheckDef],
+        columns: &[ColumnCatalog],
+        composite_unique_keys: &[UniqueKey],
+        indexes: &mut Vec<IndexDef>,
     ) -> Result<Vec<ForeignKeyDef>, DatabaseError> {
         let column_foreign_keys = create.columns.iter().flat_map(|column| {
             column
@@ -1115,9 +1243,17 @@ where
                     TableConstraint::ForeignKey(foreign_key) => Some((None, &**foreign_key)),
                     _ => None,
                 });
+        let mut declared = column_foreign_keys.chain(table_foreign_keys).peekable();
+        if declared.peek().is_none() {
+            return Ok(Vec::new());
+        }
+        check_create_columns(columns)?;
+        let table_name = sql_table_name(&create.name)?;
+        let mut table = TableCatalog::new(0, table_name.clone(), columns.to_vec(), self.arena)?;
+        table.add_create_indexes(composite_unique_keys, indexes, self.arena)?;
         let mut foreign_keys: Vec<ForeignKeyDef> = Vec::new();
         let mut unnamed = 0;
-        for (column, foreign_key) in column_foreign_keys.chain(table_foreign_keys) {
+        for (column, foreign_key) in declared {
             let name = match &foreign_key.name {
                 Some(name) => lower_ident(name).into_owned(),
                 None => {
@@ -1134,7 +1270,12 @@ where
                     "constraint `{name}` is specified more than once"
                 )));
             }
-            foreign_keys.push(self.foreign_key_def(table_name, name, column, foreign_key)?);
+            let mut foreign_key = self.foreign_key_def(&table, name, column, foreign_key)?;
+            if let Some(index) = foreign_key.index.take() {
+                table.add_index_def(&index, self.arena)?;
+                indexes.push(index);
+            }
+            foreign_keys.push(foreign_key);
         }
         Ok(foreign_keys)
     }

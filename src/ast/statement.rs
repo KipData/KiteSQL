@@ -142,6 +142,8 @@ pub struct CheckConstraint {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForeignKeyConstraint {
     pub name: Option<Ident>,
+    /// `index_name` of MySQL's `FOREIGN KEY index_name (..)`.
+    pub index_name: Option<Ident>,
     pub columns: Vec<Ident>,
     pub foreign_table: ObjectName,
     pub referred_columns: Vec<Ident>,

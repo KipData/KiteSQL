@@ -17,13 +17,12 @@ use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::create_table::{
-    CheckDef, CreateTableOperator, ForeignKeyDef, IndexKey, UniqueKey,
+    CheckDef, CreateTableOperator, ForeignKeyDef, IndexDef, UniqueKey,
 };
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
 use crate::storage::StorageTransaction;
 use crate::types::LogicalType;
-use std::collections::HashSet;
 
 impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
     Binder<'_, '_, T, A, D>
@@ -34,28 +33,12 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: Vec<UniqueKey>,
-        indexes: Vec<IndexKey>,
+        indexes: Vec<IndexDef>,
         checks: Vec<CheckDef>,
         foreign_keys: Vec<ForeignKeyDef>,
         if_not_exists: bool,
     ) -> Result<LogicalPlan, DatabaseError> {
-        let mut names = HashSet::new();
-        for column in &columns {
-            if !names.insert(column.name()) {
-                return Err(DatabaseError::DuplicateColumn(column.name().to_string()));
-            }
-            if !is_valid_identifier(column.name()) {
-                return Err(DatabaseError::invalid_column(
-                    "illegal column naming".to_string(),
-                ));
-            }
-        }
-
-        if columns.iter().filter(|col| col.desc().is_primary()).count() == 0 {
-            return Err(DatabaseError::invalid_table(
-                "the primary key field must exist and have at least one".to_string(),
-            ));
-        }
+        check_create_columns(&columns)?;
 
         Ok(LogicalPlan::new(
             Operator::CreateTable(CreateTableOperator {
@@ -70,6 +53,29 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
             Childrens::None,
         ))
     }
+}
+
+pub(crate) fn check_create_columns(columns: &[ColumnCatalog]) -> Result<(), DatabaseError> {
+    for (i, column) in columns.iter().enumerate() {
+        if columns[..i]
+            .iter()
+            .any(|other| other.name() == column.name())
+        {
+            return Err(DatabaseError::DuplicateColumn(column.name().to_string()));
+        }
+        if !is_valid_identifier(column.name()) {
+            return Err(DatabaseError::invalid_column(
+                "illegal column naming".to_string(),
+            ));
+        }
+    }
+
+    if columns.iter().filter(|col| col.desc().is_primary()).count() == 0 {
+        return Err(DatabaseError::invalid_table(
+            "the primary key field must exist and have at least one".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 // GRCOV_EXCL_START

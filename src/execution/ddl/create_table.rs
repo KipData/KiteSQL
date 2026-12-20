@@ -59,7 +59,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
             if_not_exists,
         } = self.op;
 
-        let mut decode = arena.decode_context();
         let (transaction, table_codec) = arena.transaction_codec_mut();
         let table = transaction
             .create_table(
@@ -76,16 +75,13 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
             transaction.create_checks(table_codec, plan_arena, &mut table, checks)?;
             for foreign_key in foreign_keys {
                 let (transaction, table_codec) = arena.transaction_codec_mut();
-                if let Some(update) = transaction
-                    .create_foreign_key(
-                        table_codec,
-                        plan_arena,
-                        &mut table,
-                        foreign_key,
-                        &mut decode,
-                    )
-                    .await?
-                {
+                let (update, _) = transaction.create_foreign_key(
+                    table_codec,
+                    plan_arena,
+                    &mut table,
+                    foreign_key,
+                )?;
+                if let Some(update) = update {
                     arena.push_ddl_apply(DDLApply::referenced_by(update));
                 }
             }

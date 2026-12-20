@@ -22,6 +22,8 @@ use crate::planner::operator::create_table::ConstraintDef;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::constraint::{check_expr, Constraint};
+use crate::types::index::Index;
+use crate::types::tuple::Input;
 use std::slice;
 
 pub struct AddConstraint<'a> {
@@ -65,9 +67,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
             .ok_or(DatabaseError::TableNotFound)?
             .clone();
 
-        let mut decode = arena.decode_context();
         let (transaction, table_codec) = arena.transaction_codec_mut();
-        let update = match constraint {
+        let (update, created_index) = match constraint {
             ConstraintDef::Check(check) => {
                 transaction.create_checks(
                     table_codec,
@@ -75,22 +76,15 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
                     &mut table,
                     slice::from_ref(check),
                 )?;
-                None
+                (None, None)
             }
             ConstraintDef::ForeignKey(foreign_key) => {
-                transaction
-                    .create_foreign_key(
-                        table_codec,
-                        plan_arena,
-                        &mut table,
-                        foreign_key,
-                        &mut decode,
-                    )
-                    .await?
+                transaction.create_foreign_key(table_codec, plan_arena, &mut table, foreign_key)?
             }
         };
 
-        // Every existing row must satisfy the new constraint.
+        // Every existing row must satisfy the new constraint, and gets an entry in the index
+        // a foreign key created.
         let added = table
             .constraint(constraint.name())
             .ok_or(DatabaseError::TableNotFound)?;
@@ -100,6 +94,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
             .collect_vec();
         let mut last_pk = None;
         let mut batch = Vec::with_capacity(REWRITE_BATCH_SIZE);
+        let mut index_values = Vec::new();
         loop {
             let (transaction, table_codec) = arena.transaction_codec_mut();
             let batch_len = read_tuple_batch(
@@ -121,6 +116,26 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
                     Constraint::ForeignKey(foreign_key) => {
                         check_parents(arena, plan_arena, &table, [foreign_key], tuple).await?
                     }
+                }
+                if let Some(index) = created_index {
+                    let meta = plan_arena.index(index);
+                    index_values.clear();
+                    for id in &meta.column_ids {
+                        let (position, _) = table
+                            .get_column_by_id(id)
+                            .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))?;
+                        index_values.push(tuple.column(position).into_owned());
+                    }
+                    let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+                    let (transaction, table_codec) = arena.transaction_codec_mut();
+                    transaction
+                        .add_index(
+                            table_codec,
+                            *table_id,
+                            Index::from_meta(meta, index_values.as_slice()),
+                            tuple_id,
+                        )
+                        .await?;
                 }
             }
             if batch_len < REWRITE_BATCH_SIZE {
