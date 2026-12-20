@@ -703,6 +703,15 @@ mod tests {
         db.ddl("alter table c_alter drop constraint c_alter_fk_1")
             .await?;
         db.ddl("drop index c_alter.pid_index").await?;
+
+        // A foreign key on two columns creates a composite index.
+        db.ddl("create table p_pair (a int, b int, primary key (a, b))")
+            .await?;
+        db.ddl("create table c_pair (id int primary key, a int, b int)")
+            .await?;
+        db.ddl("alter table c_pair add foreign key (a, b) references p_pair(a, b)")
+            .await?;
+        needs_it(db.ddl("drop index c_pair.a_b_index").await, "c_pair_fk_1");
         Ok(())
     }
 
