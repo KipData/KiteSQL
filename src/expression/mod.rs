@@ -1212,7 +1212,7 @@ mod test {
         let mut cursor = Cursor::new(Vec::new());
         let c3_column = {
             let table = transaction.table(&names, &table_cache, "t1")?.unwrap();
-            table.get_column_by_name("c3").unwrap()
+            table.get_column_by_name("c3").unwrap().1
         };
         let mut context = ReferenceDecodeContext::with_functions(
             &scala_functions,

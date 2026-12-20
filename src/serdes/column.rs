@@ -216,7 +216,7 @@ pub(crate) mod test {
         let mut cursor = Cursor::new(Vec::new());
         let ref_column = {
             let table = transaction.table(&names, &table_cache, "t1")?.unwrap();
-            table.get_column_by_name("c3").unwrap()
+            table.get_column_by_name("c3").unwrap().1
         };
 
         {

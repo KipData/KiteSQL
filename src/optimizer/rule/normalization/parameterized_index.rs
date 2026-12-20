@@ -251,8 +251,8 @@ fn pick_parameterized_index_position(
             let index_meta = arena.index(index_info.meta);
             index_meta.table_id == table_id
                 && !index_meta.has_prefix()
-                && index_meta.column_ids.len() == 1
-                && index_meta.column_ids.first().copied() == Some(column_id)
+                && index_meta.columns.len() == 1
+                && index_meta.columns.first().map(|column| column.id) == Some(column_id)
         })
         .min_by_key(|(_, index_info)| index_priority(arena.index(index_info.meta).ty))
         .map(|(position, _)| position)
@@ -355,10 +355,10 @@ pub(crate) fn probe_index(
                 probe.clear();
                 let mut uses_join_key = false;
                 let mut probed_keys = 0u64;
-                'columns: for id in &meta.column_ids {
+                'columns: for id in meta.column_ids() {
                     let Some(candidate) = scan
                         .columns()
-                        .find(|column| arena.column(*column).id() == Some(*id))
+                        .find(|column| arena.column(*column).id() == Some(id))
                     else {
                         continue 'indexes;
                     };
@@ -769,7 +769,7 @@ mod inner_join_tests {
     use crate::planner::operator::limit::LimitOperator;
     use crate::planner::operator::table_scan::TableScanOperator;
     use crate::planner::TableArenaCell;
-    use crate::types::index::{IndexInfo, IndexMeta, IndexType};
+    use crate::types::index::{IndexInfo, IndexMeta, IndexType, IndexedColumn};
     use crate::types::tuple::Tuple;
     use crate::types::value::DataValue;
 
@@ -803,7 +803,13 @@ mod inner_join_tests {
             .map(|(id, keys)| IndexInfo {
                 meta: arena.alloc_index(IndexMeta {
                     id: id as _,
-                    column_ids: keys.iter().map(|id| *id as _).collect(),
+                    columns: keys
+                        .iter()
+                        .map(|&id| IndexedColumn {
+                            id: id as _,
+                            position: id,
+                        })
+                        .collect(),
                     table_id: table_id(name),
                     pk_ty: LogicalType::Integer,
                     value_ty: keys.iter().map(|&id| types[id].clone().into()).collect(),
@@ -941,7 +947,7 @@ mod inner_join_tests {
         let PlanImpl::IndexScan(index) = &right.physical_option.as_ref().unwrap().plan else {
             unreachable!()
         };
-        assert_eq!(arena.index(index.meta).column_ids, vec![0]);
+        assert_eq!(arena.index(index.meta).column_ids().next(), Some(0));
         assert!(matches!(index.lookup, Some(IndexLookup::Probe)));
         Ok(())
     }
@@ -1183,7 +1189,7 @@ mod inner_join_tests {
             let PlanImpl::IndexScan(info) = &scan.physical_option.as_ref().unwrap().plan else {
                 panic!("expected index scan")
             };
-            assert_eq!(arena.index(info.meta).column_ids, vec![0]);
+            assert_eq!(arena.index(info.meta).column_ids().next(), Some(0));
             assert_eq!(info.lookup, Some(IndexLookup::Probe));
         }
         Ok(())

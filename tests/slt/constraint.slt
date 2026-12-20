@@ -590,3 +590,32 @@ alter table fk_e add foreign key (m) references fk_e(id)
 
 statement ok
 drop table fk_e
+
+# Dropping a column moves up the foreign key columns after it, which writes then read at their
+# new positions.
+statement ok
+create table fk_dp (id int primary key)
+
+statement ok
+create table fk_dc (id int primary key, memo int, pid int references fk_dp(id), index (pid))
+
+statement ok
+insert into fk_dp values (1)
+
+statement ok
+alter table fk_dc drop column memo
+
+statement ok
+insert into fk_dc values (1, 1)
+
+statement error foreign key constraint: `fk_dc_fk_1` is violated
+insert into fk_dc values (2, 9)
+
+statement error foreign key constraint: `fk_dc_fk_1` is violated
+update fk_dc set pid = 9 where id = 1
+
+statement ok
+drop table fk_dc
+
+statement ok
+drop table fk_dp

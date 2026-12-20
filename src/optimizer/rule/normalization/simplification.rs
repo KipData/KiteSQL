@@ -398,8 +398,8 @@ mod test {
 
         let filter_op = best_plan.childrens.pop_only();
         if let Operator::Filter(filter_op) = filter_op.operator {
-            let c1_ref = table_state.table.get_column_by_name("c1").unwrap();
-            let c2_ref = table_state.table.get_column_by_name("c2").unwrap();
+            let c1_ref = table_state.table.get_column_by_name("c1").unwrap().1;
+            let c2_ref = table_state.table.get_column_by_name("c2").unwrap().1;
 
             // -(c1 + 1) > c2 => c1 < -c2 - 1
             let c1 = arena.alloc_expression(ScalarExpression::column_expr(c1_ref, 0));

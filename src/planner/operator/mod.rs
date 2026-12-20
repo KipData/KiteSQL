@@ -1185,7 +1185,9 @@ mod tests {
     use crate::planner::test::PlanArenaTestExt;
     use crate::planner::ExprRef;
     use crate::planner::{Childrens, LogicalPlan, TableArenaCell};
-    use crate::types::index::{IndexInfo, IndexMeta, IndexMetaRef, IndexType, IndexValType};
+    use crate::types::index::{
+        IndexInfo, IndexMeta, IndexMetaRef, IndexType, IndexValType, IndexedColumn,
+    };
     use crate::types::value::DataValue;
     use crate::types::visitor::DefaultTypeVisitor;
     use crate::types::LogicalType;
@@ -1387,7 +1389,7 @@ mod tests {
 
         let meta = arena.alloc_index(IndexMeta {
             id: 1,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -1835,7 +1837,7 @@ mod tests {
         let id = column("id", &mut arena);
         let index = arena.alloc_index(IndexMeta {
             id: 1,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],

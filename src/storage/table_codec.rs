@@ -1293,7 +1293,7 @@ mod tests {
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::{Bytes, TableCodec};
     use crate::storage::TestTransaction;
-    use crate::types::index::{Index, IndexMeta, IndexType, IndexValType};
+    use crate::types::index::{Index, IndexMeta, IndexType, IndexValType, IndexedColumn};
     use crate::types::tuple::Tuple;
     use crate::types::value::{DataValue, OrderedMapping, TupleMappingRef, Utf8Type};
     use crate::types::LogicalType;
@@ -1478,7 +1478,7 @@ mod tests {
         let mut plan_arena = PlanArena::new(&table_arena);
         let index_meta = IndexMeta {
             id: 0,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -1652,7 +1652,7 @@ mod tests {
         let mut plan_arena = PlanArena::new(&table_arena);
         let index_meta = IndexMeta {
             id: 0,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -2011,7 +2011,7 @@ mod tests {
             let mut table_codec = TableCodec::default();
             let index_meta = IndexMeta {
                 id: index_id as u32,
-                column_ids: vec![],
+                columns: vec![],
                 table_id,
                 pk_ty: LogicalType::Integer,
                 value_ty: vec![LogicalType::Integer.into()],

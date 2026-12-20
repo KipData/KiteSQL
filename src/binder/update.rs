@@ -68,14 +68,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         // changes, need their keys rewritten.
         let table = table_catalog.dml_table(
             arena,
-            |index| {
-                updates_primary_key
-                    || index.column_ids.iter().any(|column_id| {
-                        table_catalog
-                            .get_column_by_id(column_id)
-                            .is_some_and(|(position, _)| is_updated(position))
-                    })
-            },
+            |index| updates_primary_key || index.reads(is_updated),
             |check, arena| check.reads(arena, is_updated),
         )?;
         Ok(LogicalPlan::new(

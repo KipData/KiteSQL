@@ -17,7 +17,6 @@ use crate::errors::DatabaseError;
 use crate::execution::{
     build_read, DDLApply, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
-use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
 use crate::optimizer::core::histogram::{
     HistogramBuilder, HistogramMetaBuilder, DEFAULT_HLL_PRECISION,
@@ -130,11 +129,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Analyze<'a> {
                     let index = plan_arena.index(index_ref);
                     let index_id = index.id;
                     let builder = HistogramBuilder::new(index, relative_error, hll_precision)?;
-                    let exprs = index.column_exprs(table).collect::<Result<Vec<_>, _>>()?;
                     Ok(State {
                         index_id,
+                        index: index_ref,
                         prefix_index: index.has_prefix().then_some(index_ref),
-                        exprs,
                         builder,
                         histogram_buckets: self.histogram_buckets,
                     })
@@ -149,18 +147,21 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Analyze<'a> {
                 builder.append(tuple.value_at(*position));
             }
             for State {
-                exprs,
+                index,
                 builder,
                 prefix_index,
                 ..
             } in builders.iter_mut()
             {
-                let value = match exprs.as_slice() {
-                    [expr] => expr.eval(plan_arena, Some(&tuple))?,
-                    _ => {
-                        arena.rewrite(exprs, plan_arena, Some(&tuple))?;
-                        Cow::Owned(DataValue::Tuple(arena.result_mut().take_values()))
-                    }
+                let columns = &plan_arena.index(*index).columns;
+                let value = match columns.as_slice() {
+                    [column] => Cow::Borrowed(tuple.value_at(column.position)),
+                    _ => Cow::Owned(DataValue::Tuple(
+                        columns
+                            .iter()
+                            .map(|column| tuple.value_at(column.position).clone())
+                            .collect(),
+                    )),
                 };
                 let key = match prefix_index {
                     Some(index) => plan_arena.index(*index).truncate_key(value)?,
@@ -191,7 +192,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Analyze<'a> {
 struct State {
     index_id: IndexId,
     prefix_index: Option<IndexMetaRef>,
-    exprs: Vec<ScalarExpression>,
+    index: IndexMetaRef,
     builder: HistogramBuilder,
     histogram_buckets: Option<usize>,
 }

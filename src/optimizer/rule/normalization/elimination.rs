@@ -979,7 +979,7 @@ mod tests {
         Operator, PhysicalOption, PlanImpl, RowCountOption, SortOption,
     };
     use crate::planner::{Childrens, ExprRef, LogicalPlan, MetaArena, PlanArena};
-    use crate::types::index::{IndexInfo, IndexLookup, IndexMeta, IndexType};
+    use crate::types::index::{IndexInfo, IndexLookup, IndexMeta, IndexType, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::ColumnId;
     use crate::types::LogicalType;
@@ -1518,7 +1518,10 @@ mod tests {
         };
         let meta = arena.alloc_index(IndexMeta {
             id: 1,
-            column_ids: (1..=len as ColumnId).collect(),
+            columns: (1..=len as ColumnId)
+                .enumerate()
+                .map(|(position, id)| IndexedColumn { id, position })
+                .collect(),
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -1607,7 +1610,10 @@ mod tests {
         let index_info = IndexInfo {
             meta: arena.alloc_index(IndexMeta {
                 id: 1,
-                column_ids: vec![c1_id],
+                columns: vec![IndexedColumn {
+                    id: c1_id,
+                    position: 0,
+                }],
                 table_id: 0,
                 pk_ty: LogicalType::Integer,
                 value_ty: vec![LogicalType::Integer.into()],

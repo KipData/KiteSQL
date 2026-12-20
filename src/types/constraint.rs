@@ -17,10 +17,10 @@ use crate::errors::DatabaseError;
 use crate::expression::visitor::ExprVisitor;
 use crate::expression::visitor_mut::ExprVisitorMut;
 use crate::planner::{ExprRef, MetaArena};
-use crate::types::index::IndexId;
+use crate::types::index::{IndexId, IndexedColumn};
 use crate::types::tuple::Input;
 use crate::types::value::DataValue;
-use crate::types::{ColumnId, LogicalType};
+use crate::types::LogicalType;
 use kite_sql_serde_macros::ReferenceSerialization;
 
 pub type ConstraintId = u32;
@@ -51,9 +51,19 @@ impl Constraint {
 pub struct ForeignKeyConstraint {
     pub(crate) id: ConstraintId,
     pub(crate) name: String,
-    pub(crate) column_ids: Vec<ColumnId>,
+    pub(crate) columns: Vec<IndexedColumn>,
     pub(crate) parent_table_id: TableId,
     pub(crate) parent_index_id: IndexId,
+}
+
+impl ForeignKeyConstraint {
+    pub(crate) fn reads(&self, f: impl Fn(usize) -> bool) -> bool {
+        self.columns.iter().any(|column| f(column.position))
+    }
+
+    pub(crate) fn drop_position(&mut self, dropped: usize) {
+        IndexedColumn::drop_position(&mut self.columns, dropped);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]

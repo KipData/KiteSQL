@@ -15,7 +15,7 @@
 use crate::catalog::TableId;
 use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::check_children;
-use crate::execution::dml::remove_index_entries;
+use crate::execution::dml::{write_index_entries, IndexWrite};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -23,7 +23,6 @@ use crate::planner::operator::delete::DeleteOperator;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
-use crate::types::index::IndexType;
 use crate::types::tuple::TupleImpl;
 use crate::types::tuple_builder::TupleBuilder;
 use std::mem;
@@ -79,24 +78,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
             .table_cache()
             .get(&table_id)
             .ok_or(DatabaseError::TableNotFound)?;
-        let index_templates = table
-            .indexes()
-            .filter(|index_meta| {
-                !matches!(
-                    plan_arena.index(**index_meta).ty,
-                    IndexType::PrimaryKey { .. }
-                )
-            })
-            .map(|&index_meta| {
-                Ok((
-                    index_meta,
-                    plan_arena
-                        .index(index_meta)
-                        .column_exprs(table)
-                        .collect::<Result<Vec<_>, _>>()?,
-                ))
-            })
-            .collect::<Result<Vec<_>, DatabaseError>>()?;
         let mut deleted_count = 0;
 
         while input.next_tuple(arena, plan_arena).await? {
@@ -113,11 +94,12 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
                 None::<&TupleImpl>,
             )
             .await?;
-            remove_index_entries(
+            write_index_entries(
                 arena,
                 plan_arena,
+                IndexWrite::Remove,
                 table_id,
-                &index_templates,
+                table.indexes(),
                 &tuple,
                 tuple_id,
             )

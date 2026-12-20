@@ -868,7 +868,7 @@ mod tests {
         DEFAULT_STATISTICS_RELATIVE_ERROR,
     };
     use crate::optimizer::core::top_n::ColumnTopN;
-    use crate::types::index::{IndexMeta, IndexType};
+    use crate::types::index::{IndexMeta, IndexType, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
     use std::ops::Bound;
@@ -906,7 +906,7 @@ mod tests {
     fn index_meta() -> IndexMeta {
         IndexMeta {
             id: 0,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],

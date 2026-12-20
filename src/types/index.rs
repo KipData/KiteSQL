@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::catalog::{TableCatalog, TableId};
+use crate::catalog::TableId;
 use crate::errors::DatabaseError;
 use crate::expression::range_detacher::{Range, RangeValue};
-use crate::expression::ScalarExpression;
 use crate::planner::operator::SortOption;
 use crate::planner::Explain;
 use crate::planner::ExprRef;
@@ -119,13 +118,29 @@ impl IndexOrderHint {
 #[derive(Debug, Clone, Eq, PartialEq, Hash, ReferenceSerialization)]
 pub struct IndexMeta {
     pub id: IndexId,
-    pub column_ids: Vec<ColumnId>,
+    pub columns: Vec<IndexedColumn>,
     pub table_id: TableId,
     pub pk_ty: LogicalType,
     /// One entry per indexed column, in key order.
     pub value_ty: Vec<IndexValType>,
     pub name: String,
     pub ty: IndexType,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, ReferenceSerialization)]
+pub struct IndexedColumn {
+    pub id: ColumnId,
+    pub position: usize,
+}
+
+impl IndexedColumn {
+    pub(crate) fn drop_position(columns: &mut [Self], dropped: usize) {
+        for column in columns {
+            if column.position > dropped {
+                column.position -= 1;
+            }
+        }
+    }
 }
 
 /// An index key part: the column's own type and an optional prefix length.
@@ -166,13 +181,29 @@ impl IndexMeta {
         self.value_ty.iter().any(|ty| ty.prefix_len.is_some())
     }
 
-    pub(crate) fn leads_with(&self, column_ids: &[ColumnId]) -> bool {
-        let len = column_ids.len();
-        let (Some(leading), Some(types)) = (self.column_ids.get(..len), self.value_ty.get(..len))
+    pub(crate) fn column_ids(&self) -> impl ExactSizeIterator<Item = ColumnId> + '_ {
+        self.columns.iter().map(|column| column.id)
+    }
+
+    pub(crate) fn reads(&self, f: impl Fn(usize) -> bool) -> bool {
+        self.columns.iter().any(|column| f(column.position))
+    }
+
+    pub(crate) fn drop_position(&mut self, dropped: usize) {
+        IndexedColumn::drop_position(&mut self.columns, dropped);
+    }
+
+    pub(crate) fn contains_column(&self, column_id: ColumnId) -> bool {
+        self.column_ids().any(|id| id == column_id)
+    }
+
+    pub(crate) fn leads_with(&self, columns: &[IndexedColumn]) -> bool {
+        let len = columns.len();
+        let (Some(leading), Some(types)) = (self.columns.get(..len), self.value_ty.get(..len))
         else {
             return false;
         };
-        leading.iter().all(|id| column_ids.contains(id))
+        leading.iter().all(|column| columns.contains(column))
             && types.iter().all(|ty| ty.prefix_len.is_none())
     }
 
@@ -188,17 +219,31 @@ impl IndexMeta {
         }
         Ok(value)
     }
+}
 
-    pub(crate) fn column_exprs<'a>(
-        &'a self,
-        table: &'a TableCatalog,
-    ) -> impl Iterator<Item = Result<ScalarExpression, DatabaseError>> + 'a {
-        self.column_ids.iter().copied().map(move |column_id| {
-            let (position, column_ref) = table
-                .get_column_by_id(&column_id)
-                .ok_or_else(|| DatabaseError::column_not_found(column_id.to_string()))?;
-            Ok(ScalarExpression::column_expr(column_ref, position))
-        })
+pub(crate) struct IndexKey<'a, R: ?Sized> {
+    columns: &'a [IndexedColumn],
+    row: &'a R,
+}
+
+impl<'a, R: TupleLike + ?Sized> IndexKey<'a, R> {
+    pub(crate) fn new(meta: &'a IndexMeta, row: &'a R) -> Self {
+        Self {
+            columns: &meta.columns,
+            row,
+        }
+    }
+}
+
+impl<R: TupleLike + ?Sized> TupleLike for IndexKey<'_, R> {
+    #[inline]
+    fn len(&self) -> usize {
+        self.columns.len()
+    }
+
+    #[inline]
+    fn value_at(&self, index: usize) -> &DataValue {
+        self.row.value_at(self.columns[index].position)
     }
 }
 
@@ -301,7 +346,6 @@ impl fmt::Display for IndexMetaRef {
 #[maybe_async]
 mod tests {
     use super::*;
-    use crate::catalog::{ColumnCatalog, ColumnDesc, TableCatalog};
     use crate::planner::{PlanArena, TableArena, TableArenaCell};
     use crate::serdes::ReferenceSerialization;
     use crate::storage::TestTransaction;
@@ -324,7 +368,10 @@ mod tests {
     fn index_meta() -> IndexMeta {
         IndexMeta {
             id: 1,
-            column_ids: vec![10],
+            columns: vec![IndexedColumn {
+                id: 10,
+                position: 0,
+            }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -515,53 +562,23 @@ mod tests {
     }
 
     #[test]
-    fn test_index_meta_column_exprs() -> Result<(), DatabaseError> {
-        let table_arena = TableArenaCell::default();
-        let mut arena = PlanArena::new(&table_arena);
-        let id_col = ColumnCatalog::new(
-            "id".to_string(),
-            false,
-            ColumnDesc::new(LogicalType::Integer, Some(0), false, None)?,
-        );
-        let name_col = ColumnCatalog::new(
-            "name".to_string(),
-            true,
-            ColumnDesc::new(
-                LogicalType::Varchar(None, crate::types::CharLengthUnits::Characters),
-                None,
-                false,
-                None,
-            )?,
-        );
-        let table = TableCatalog::new(0, "t".into(), vec![id_col, name_col], &mut arena)?;
-        let id_column = arena.column(*table.columns().next().unwrap()).id().unwrap();
+    fn test_index_key_reads_the_index_columns() {
         let meta = IndexMeta {
-            id: 1,
-            column_ids: vec![id_column],
-            table_id: 0,
-            pk_ty: LogicalType::Integer,
-            value_ty: vec![LogicalType::Integer.into()],
-            name: "idx_id".to_string(),
-            ty: IndexType::Normal,
+            columns: vec![
+                IndexedColumn { id: 3, position: 2 },
+                IndexedColumn { id: 1, position: 0 },
+            ],
+            ..index_meta()
         };
-
-        assert_eq!(
-            meta.column_exprs(&table)
-                .collect::<Result<Vec<_>, _>>()?
-                .len(),
-            1
-        );
-
-        let missing = IndexMeta {
-            column_ids: vec![u64::MAX],
-            ..meta
-        };
-        assert!(matches!(
-            missing.column_exprs(&table).next(),
-            Some(Err(DatabaseError::ColumnNotFound { .. }))
-        ));
-
-        Ok(())
+        let row = [
+            DataValue::Int32(1),
+            DataValue::Int32(2),
+            DataValue::Int32(3),
+        ];
+        let key = IndexKey::new(&meta, &row[..]);
+        assert_eq!(key.len(), 2);
+        assert_eq!(key.value_at(0), &DataValue::Int32(3));
+        assert_eq!(key.value_at(1), &DataValue::Int32(1));
     }
 }
 // GRCOV_EXCL_STOP

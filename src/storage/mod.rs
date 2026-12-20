@@ -43,7 +43,9 @@ use crate::serdes::ReferenceDecodeContext;
 pub(crate) use crate::storage::staged_map::StagedMap;
 use crate::storage::table_codec::{Bytes, IndexStatisticsCodecType, TableCodec, BOUND_MAX_TAG};
 use crate::types::constraint::{Constraint, ForeignKeyRef, ReferencedByUpdate};
-use crate::types::index::{Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
+use crate::types::index::{
+    Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType, IndexedColumn,
+};
 use crate::types::mapped::MappedScope;
 use crate::types::serialize::{BytesPool, TupleValueSerializableImpl};
 use crate::types::tuple::{Tuple, TupleId, TupleImpl, TupleLike};
@@ -305,7 +307,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         plan_arena: &mut (dyn MetaArena + '_),
         table_name: &str,
         index_name: String,
-        column_ids: Vec<ColumnId>,
+        columns: Vec<IndexedColumn>,
         value_ty: Vec<IndexValType>,
         ty: IndexType,
         context: &mut ReferenceDecodeContext<'_, Self>,
@@ -319,7 +321,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             plan_arena,
             &mut table,
             index_name,
-            column_ids,
+            columns,
             value_ty,
             ty,
         )?;
@@ -334,11 +336,11 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         plan_arena: &mut (dyn MetaArena + '_),
         table: &mut TableCatalog,
         index_name: String,
-        column_ids: Vec<ColumnId>,
+        columns: Vec<IndexedColumn>,
         value_ty: Vec<IndexValType>,
         ty: IndexType,
     ) -> Result<IndexMetaRef, DatabaseError> {
-        let index_ref = table.add_index_meta(index_name, column_ids, value_ty, ty, plan_arena)?;
+        let index_ref = table.add_index_meta(index_name, columns, value_ty, ty, plan_arena)?;
         let index_meta = plan_arena.index(index_ref);
         table_codec.with_index_meta(
             table.id(),
@@ -611,7 +613,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 let index_meta = plan_arena.index(*index_meta);
                 Ok(IndexMeta {
                     id: index_meta.id,
-                    column_ids: index_meta.column_ids.clone(),
+                    columns: index_meta.columns.clone(),
                     table_id: index_meta.table_id,
                     pk_ty: temp_table.primary_keys_type().clone(),
                     // Indexed column types cannot change during this metadata rewrite.
@@ -673,7 +675,10 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         if column.desc().is_unique() {
             let meta_ref = table.add_index_meta(
                 format!("uk_{}", column.name()),
-                vec![col_id],
+                vec![IndexedColumn {
+                    id: col_id,
+                    position: table.columns_len() - 1,
+                }],
                 vec![column.datatype().clone().into()],
                 IndexType::Unique,
                 plan_arena,
@@ -708,16 +713,16 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .load_table(table_codec, plan_arena, table_name, context)
             .await?
             .ok_or(DatabaseError::TableNotFound)?;
-        let column = table_catalog.get_column_by_name(column_name).unwrap();
+        let (position, column) = table_catalog.get_column_by_name(column_name).unwrap();
         let column_id = plan_arena.column(column).id().unwrap();
-        let (position, _) = table_catalog.get_column_by_id(&column_id).unwrap();
+
         table_catalog.ensure_no_foreign_key(
             column_id,
             &format!("drop column `{column_name}`"),
             plan_arena,
         )?;
         if let Some(foreign_key) = table_catalog
-            .foreign_key_losing_index(|index| index.column_ids.contains(&column_id), plan_arena)
+            .foreign_key_losing_index(|index| index.contains_column(column_id), plan_arena)
         {
             return Err(DatabaseError::UnsupportedStmt(format!(
                 "cannot drop column `{column_name}`: foreign key `{}` needs an index on it",
@@ -741,7 +746,13 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         changed.push((check.id, Some(Constraint::Check(check))));
                     }
                 }
-                Constraint::ForeignKey(_) => (),
+                Constraint::ForeignKey(foreign_key) => {
+                    if foreign_key.reads(|read| read > position) {
+                        let mut foreign_key = foreign_key.clone();
+                        foreign_key.drop_position(position);
+                        changed.push((foreign_key.id, Some(Constraint::ForeignKey(foreign_key))));
+                    }
+                }
             }
         }
         table_codec.with_column(
@@ -769,22 +780,33 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .await?;
         for index_meta in table_catalog.indexes.iter() {
             let index_meta = plan_arena.index(*index_meta);
-            if !index_meta.column_ids.contains(&column_id) {
-                continue;
+            if index_meta.reads(|read| read == position) {
+                table_codec.with_index_meta(
+                    table_id,
+                    index_meta.id,
+                    None,
+                    plan_arena,
+                    |key, _| self.remove(key),
+                )?;
+                table_codec
+                    .with_index_bound(table_id, index_meta.id, async |min, max, pool| {
+                        self.remove_range(Bound::Included(min), Bound::Included(max), pool)
+                            .await
+                    })
+                    .await?;
+                self.remove_index_statistics(table_codec, table_id, index_meta.id)
+                    .await?;
+            } else if index_meta.reads(|read| read > position) {
+                let mut index_meta = index_meta.clone();
+                index_meta.drop_position(position);
+                table_codec.with_index_meta(
+                    table_id,
+                    index_meta.id,
+                    Some(&index_meta),
+                    plan_arena,
+                    |key, value| self.set(key, value),
+                )?;
             }
-            table_codec.with_index_meta(table_id, index_meta.id, None, plan_arena, |key, _| {
-                self.remove(key)
-            })?;
-
-            table_codec
-                .with_index_bound(table_id, index_meta.id, async |min, max, pool| {
-                    self.remove_range(Bound::Included(min), Bound::Included(max), pool)
-                        .await
-                })
-                .await?;
-
-            self.remove_index_statistics(table_codec, table_id, index_meta.id)
-                .await?;
         }
         self.load_table(table_codec, plan_arena, table_name, context)
             .await?
@@ -913,19 +935,18 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 .ok_or(DatabaseError::TableNotFound)?;
             Some(parent)
         };
-        let (column_ids, value_ty, parent_index_id) = {
+        let (columns, value_ty, parent_index_id) = {
             let parent = parent.as_ref().unwrap_or(table);
             let parent_index = parent
                 .indexes()
                 .map(|index| plan_arena.index(*index))
                 .find(|index| {
                     let references = || {
-                        index.column_ids.len() == foreign_key.parent_columns.len()
-                            && index.column_ids.iter().zip(&foreign_key.parent_columns).all(
-                                |(id, name)| {
-                                    parent.get_column_by_id(id).is_some_and(|(_, column)| {
-                                        plan_arena.column(column).name() == name
-                                    })
+                        index.columns.len() == foreign_key.parent_columns.len()
+                            && index.columns.iter().zip(&foreign_key.parent_columns).all(
+                                |(column, name)| {
+                                    let column = parent.columns().as_slice()[column.position];
+                                    plan_arena.column(column).name() == name
                                 },
                             )
                     };
@@ -944,25 +965,23 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         parent.name()
                     ))
                 })?;
-            if foreign_key.columns.len() != parent_index.column_ids.len() {
+            if foreign_key.columns.len() != parent_index.columns.len() {
                 return Err(DatabaseError::InvalidValue(format!(
                     "foreign key `{}` has {} columns but references {}",
                     foreign_key.name,
                     foreign_key.columns.len(),
-                    parent_index.column_ids.len()
+                    parent_index.columns.len()
                 )));
             }
-            let mut column_ids = Vec::with_capacity(foreign_key.columns.len());
+            let mut columns = Vec::with_capacity(foreign_key.columns.len());
             let mut value_ty = Vec::with_capacity(foreign_key.columns.len());
-            for (name, parent_id) in foreign_key.columns.iter().zip(&parent_index.column_ids) {
-                let child_column = table
+            for (name, parent_column) in foreign_key.columns.iter().zip(&parent_index.columns) {
+                let (position, child_column) = table
                     .get_column_by_name(name)
-                    .map(|column| plan_arena.column(column))
                     .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?;
-                let parent_column = parent
-                    .get_column_by_id(parent_id)
-                    .map(|(_, column)| plan_arena.column(column))
-                    .ok_or_else(|| DatabaseError::column_not_found(parent_id.to_string()))?;
+                let child_column = plan_arena.column(child_column);
+                let parent_column =
+                    plan_arena.column(parent.columns().as_slice()[parent_column.position]);
                 if child_column.datatype() != parent_column.datatype() {
                     return Err(DatabaseError::InvalidValue(format!(
                         "foreign key `{}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
@@ -974,19 +993,18 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         parent_column.datatype()
                     )));
                 }
-                column_ids.push(
-                    child_column
-                        .id()
-                        .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?,
-                );
+                let id = child_column
+                    .id()
+                    .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?;
+                columns.push(IndexedColumn { id, position });
                 value_ty.push(child_column.datatype().clone().into());
             }
-            (column_ids, value_ty, parent_index.id)
+            (columns, value_ty, parent_index.id)
         };
         let created_index = match &foreign_key.index {
             _ if table
                 .indexes()
-                .any(|index| plan_arena.index(*index).leads_with(&column_ids)) =>
+                .any(|index| plan_arena.index(*index).leads_with(&columns)) =>
             {
                 None
             }
@@ -998,7 +1016,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 )))
             }
             Some(index_name) => {
-                let ty = if column_ids.len() > 1 {
+                let ty = if columns.len() > 1 {
                     IndexType::Composite
                 } else {
                     IndexType::Normal
@@ -1008,7 +1026,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     plan_arena,
                     table,
                     index_name.clone(),
-                    column_ids.clone(),
+                    columns.clone(),
                     value_ty,
                     ty,
                 )?)
@@ -1018,7 +1036,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         let parent_table_id = parent.as_ref().map_or(table_id, TableCatalog::id);
         let constraint = table.add_foreign_key(
             foreign_key.name.clone(),
-            column_ids,
+            columns,
             parent_table_id,
             parent_index_id,
         );
@@ -1832,10 +1850,10 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         let table_id = table.id();
         let single_primary_key = table.primary_keys().len() == 1;
 
-        let mut i = 0;
-        while i < table.columns_len() {
-            let column = table.column_ref(i).unwrap();
-            i += 1;
+        let mut position = 0;
+        while position < table.columns_len() {
+            let column = table.column_ref(position).unwrap();
+            position += 1;
             let col = arena.column(column);
             let col_id = col.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
             if (single_primary_key && col.desc().is_primary()) || !col.desc().is_unique() {
@@ -1843,12 +1861,19 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             }
             let index_name = format!("uk_{}_index", col.name());
             let value_ty = vec![col.datatype().clone().into()];
-            table.add_index_meta(index_name, vec![col_id], value_ty, IndexType::Unique, arena)?;
+            let columns = vec![IndexedColumn {
+                id: col_id,
+                position: position - 1,
+            }];
+            table.add_index_meta(index_name, columns, value_ty, IndexType::Unique, arena)?;
         }
         let primary_keys = table
             .primary_keys()
             .iter()
-            .map(|(_, column)| arena.column(*column).id().unwrap())
+            .map(|&(position, column)| IndexedColumn {
+                id: arena.column(column).id().unwrap(),
+                position,
+            })
             .collect_vec();
         let pk_index_ty = IndexType::PrimaryKey {
             is_multiple: primary_keys.len() != 1,
@@ -1868,36 +1893,37 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             arena,
         )?;
 
-        fn column_ids(
+        fn columns(
             table: &TableCatalog,
             arena: &(impl MetaArena + ?Sized),
             positions: &[usize],
-        ) -> Result<Vec<ColumnId>, DatabaseError> {
+        ) -> Result<Vec<IndexedColumn>, DatabaseError> {
             positions
                 .iter()
                 .map(|&position| {
-                    table
+                    let id = table
                         .column_ref(position)
                         .and_then(|column| arena.column(column).id())
-                        .ok_or(DatabaseError::InvalidIndex)
+                        .ok_or(DatabaseError::InvalidIndex)?;
+                    Ok(IndexedColumn { id, position })
                 })
                 .collect()
         }
         for (i, key) in composite_unique_keys.iter().enumerate() {
-            let column_ids = column_ids(table, arena, &key.column_positions)?;
+            let columns = columns(table, arena, &key.column_positions)?;
             let name = format!("uk_composite_index_{}", i + 1);
             let value_ty = key.index_val_ty.clone();
-            table.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
+            table.add_index_meta(name, columns, value_ty, IndexType::Unique, arena)?;
         }
         for index in indexes {
-            let column_ids = column_ids(table, arena, &index.column_positions)?;
-            let ty = if column_ids.len() == 1 {
+            let columns = columns(table, arena, &index.column_positions)?;
+            let ty = if columns.len() == 1 {
                 IndexType::Normal
             } else {
                 IndexType::Composite
             };
             let value_ty = index.index_val_ty.clone();
-            table.add_index_meta(index.name.clone(), column_ids, value_ty, ty, arena)?;
+            table.add_index_meta(index.name.clone(), columns, value_ty, ty, arena)?;
         }
 
         for &meta_ref in table.indexes() {
@@ -2499,7 +2525,7 @@ impl<T: StorageTransaction> IndexImpl<T> for UniqueIndexImpl {
     ) -> Result<IndexResult<'a, T>, DatabaseError> {
         let meta = params.index_meta();
         let index = Index::from_meta(meta, value.as_slice());
-        if index.values.len() < meta.column_ids.len() || index.is_unique_with_null() {
+        if index.values.len() < meta.columns.len() || index.is_unique_with_null() {
             return eq_to_res_scope(
                 table_codec,
                 tuple,
@@ -2535,7 +2561,7 @@ impl<T: StorageTransaction> IndexImpl<T> for UniqueIndexImpl {
 
         table_codec
             .with_index(params.table_id, &index, None, async |key, _| {
-                if index.values.len() < params.index_meta().column_ids.len()
+                if index.values.len() < params.index_meta().columns.len()
                     || index.is_unique_with_null()
                 {
                     // Both partial and NULL-containing keys may have multiple entries.
@@ -3480,7 +3506,7 @@ mod test {
         StorageTransaction, TableCache, TupleDeserializers,
     };
     use crate::types::constraint::{CheckConstraint, Constraint};
-    use crate::types::index::{Index, IndexType};
+    use crate::types::index::{Index, IndexType, IndexedColumn};
     use crate::types::tuple::Tuple;
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
@@ -3558,7 +3584,10 @@ mod test {
 
             let primary_key_index_meta = plan_arena.index(table.indexes[0]);
             assert_eq!(primary_key_index_meta.id, 0);
-            assert_eq!(primary_key_index_meta.column_ids, vec![c1_column_id]);
+            assert_eq!(
+                primary_key_index_meta.column_ids().next(),
+                Some(c1_column_id)
+            );
             assert_eq!(primary_key_index_meta.table_id, 0);
             assert_eq!(primary_key_index_meta.pk_ty, LogicalType::Integer);
             assert_eq!(primary_key_index_meta.name, "pk_index".to_string());
@@ -3920,13 +3949,14 @@ mod test {
         )
         .await?;
         let mut plan_arena = PlanArena::new(&table_arena);
-        let (c2_column_id, c3_column_id) = {
+        let (c2, c3) = {
             let t1_table = transaction.table(&names, &table_cache, "t1")?.unwrap();
-
-            (
-                *t1_table.get_column_id_by_name("c2").unwrap(),
-                *t1_table.get_column_id_by_name("c3").unwrap(),
-            )
+            let column = |name| {
+                let id = *t1_table.get_column_id_by_name(name).unwrap();
+                let (position, _) = t1_table.get_column_by_id(&id).unwrap();
+                IndexedColumn { id, position }
+            };
+            (column("c2"), column("c3"))
         };
 
         let (table, _) = transaction
@@ -3935,7 +3965,7 @@ mod test {
                 &mut plan_arena,
                 "t1",
                 "i1".to_string(),
-                vec![c3_column_id],
+                vec![c3],
                 vec![LogicalType::Integer.into()],
                 IndexType::Normal,
                 &mut Default::default(),
@@ -3950,7 +3980,7 @@ mod test {
                 &mut plan_arena,
                 "t1",
                 "i2".to_string(),
-                vec![c3_column_id, c2_column_id],
+                vec![c3, c2],
                 vec![LogicalType::Integer.into(), LogicalType::Boolean.into()],
                 IndexType::Composite,
                 &mut Default::default(),
@@ -3968,7 +3998,7 @@ mod test {
 
             let i1_meta = plan_arena.index(table.indexes[1]);
             assert_eq!(i1_meta.id, 1);
-            assert_eq!(i1_meta.column_ids, vec![c3_column_id]);
+            assert_eq!(i1_meta.columns, vec![c3]);
             assert_eq!(i1_meta.table_id, 0);
             assert_eq!(i1_meta.pk_ty, LogicalType::Integer);
             assert_eq!(i1_meta.value_ty, vec![LogicalType::Integer.into()]);
@@ -3977,7 +4007,7 @@ mod test {
 
             let i2_meta = plan_arena.index(table.indexes[2]);
             assert_eq!(i2_meta.id, 2);
-            assert_eq!(i2_meta.column_ids, vec![c3_column_id, c2_column_id]);
+            assert_eq!(i2_meta.columns, vec![c3, c2]);
             assert_eq!(i2_meta.table_id, 0);
             assert_eq!(i2_meta.pk_ty, LogicalType::Integer);
             assert_eq!(
@@ -4054,7 +4084,7 @@ mod test {
             let table = transaction.table(&names, &table_cache, "t1")?.unwrap();
             let i2_meta = plan_arena.index(table.indexes[1]);
             assert_eq!(i2_meta.id, 2);
-            assert_eq!(i2_meta.column_ids, vec![c3_column_id, c2_column_id]);
+            assert_eq!(i2_meta.columns, vec![c3, c2]);
             assert_eq!(i2_meta.table_id, 0);
             assert_eq!(i2_meta.pk_ty, LogicalType::Integer);
             assert_eq!(i2_meta.name, "i2".to_string());
@@ -4131,6 +4161,7 @@ mod test {
         let mut plan_arena = PlanArena::new(&table_arena);
         let t1_table = transaction.table(&names, &table_cache, "t1")?.unwrap();
         let c3_column_id = *t1_table.get_column_id_by_name("c3").unwrap();
+        let (c3_position, _) = t1_table.get_column_by_id(&c3_column_id).unwrap();
 
         let (table, _) = transaction
             .add_index_meta(
@@ -4138,7 +4169,10 @@ mod test {
                 &mut plan_arena,
                 "t1",
                 "i1".to_string(),
-                vec![c3_column_id],
+                vec![IndexedColumn {
+                    id: c3_column_id,
+                    position: c3_position,
+                }],
                 vec![LogicalType::Integer.into()],
                 IndexType::Normal,
                 &mut Default::default(),
@@ -4438,7 +4472,7 @@ mod test {
                 table_id: 0,
                 column_id: *table.get_column_id_by_name("c4").unwrap(),
             };
-            let column = table.get_column_by_name("c4").unwrap();
+            let column = table.get_column_by_name("c4").unwrap().1;
             assert_eq!(table_arena.borrow().column(column), &new_column);
         }
         let table = transaction

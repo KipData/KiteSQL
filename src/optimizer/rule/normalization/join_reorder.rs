@@ -165,7 +165,7 @@ struct JoinInputStatistics<'a> {
 fn index_column(column: ColumnRef, index: &IndexMeta, arena: &PlanArena) -> bool {
     let column = arena.column(column);
     column.table_id() == Some(index.table_id)
-        && column.id().is_some_and(|id| index.column_ids.contains(&id))
+        && column.id().is_some_and(|id| index.contains_column(id))
 }
 
 fn covers_index<I: Iterator<Item = (ExprRef, ExprRef)>>(
@@ -175,7 +175,7 @@ fn covers_index<I: Iterator<Item = (ExprRef, ExprRef)>>(
     require_other_index: bool,
     arena: &PlanArena,
 ) -> bool {
-    index.column_ids.iter().all(|id| {
+    index.column_ids().all(|id| {
         keys().any(|(left, right)| {
             let (
                 ScalarExpression::ColumnRef { column: left, .. },
@@ -188,7 +188,7 @@ fn covers_index<I: Iterator<Item = (ExprRef, ExprRef)>>(
                 .iter()
                 .any(|&(own, opposite)| {
                     index_column(own, index, arena)
-                        && arena.column(own).id() == Some(*id)
+                        && arena.column(own).id() == Some(id)
                         && other
                             .schema
                             .iter()
@@ -726,7 +726,7 @@ mod tests {
     use crate::planner::operator::table_scan::TableScanOperator;
     use crate::planner::TableArenaCell;
     use crate::storage::StatisticsMetaCache;
-    use crate::types::index::IndexInfo;
+    use crate::types::index::{IndexInfo, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
 
@@ -780,7 +780,7 @@ mod tests {
             id: 1,
             table_id: table_id(name),
             name: format!("idx_{name}"),
-            column_ids: vec![0],
+            columns: vec![IndexedColumn { id: 0, position: 0 }],
             ty: IndexType::Normal,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -1007,7 +1007,9 @@ mod tests {
             join_rows(&l_input, &r_input, || std::iter::once((l, r)), None, &arena),
             200
         );
-        unique_right.column_ids.push(1);
+        unique_right
+            .columns
+            .push(IndexedColumn { id: 1, position: 1 });
         let r_input = JoinInputStatistics {
             rows: 200,
             schema: right_schema,
@@ -1065,7 +1067,7 @@ mod tests {
         let mut l_index = arena.index(li).clone();
         let mut r_index = arena.index(ri).clone();
         for index in [&mut l_index, &mut r_index] {
-            index.column_ids.push(1);
+            index.columns.push(IndexedColumn { id: 1, position: 1 });
             index.ty = IndexType::Composite;
             index.value_ty = vec![LogicalType::Integer.into(); 2];
         }

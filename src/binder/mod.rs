@@ -298,7 +298,7 @@ pub struct BinderContext<'a, T: StorageTransaction, D: SqlDialect> {
 impl Source<'_> {
     pub(crate) fn column(&self, name: &str, arena: &PlanArena) -> Option<ColumnRef> {
         match self {
-            Source::Table(table) => table.get_column_by_name(name),
+            Source::Table(table) => table.get_column_by_name(name).map(|(_, column)| column),
             Source::View(view) => view
                 .schema
                 .iter()
@@ -1002,8 +1002,8 @@ pub mod test {
             &aggregate_functions,
             &dialect,
         );
-        let c1 = state.table.get_column_by_name("c1").unwrap();
-        let c2 = state.table.get_column_by_name("c2").unwrap();
+        let c1 = state.table.get_column_by_name("c1").unwrap().1;
+        let c2 = state.table.get_column_by_name("c2").unwrap().1;
         // A source name may equal a column name; duplicates within that source
         // retain their first position and are not ambiguous.
         context.add_bound_source(

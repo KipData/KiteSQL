@@ -257,3 +257,44 @@ insert into t5 (id, v) values (4, 1)
 
 statement ok
 drop table t5
+
+# Dropping a column moves up the indexed columns after it, which writes then read at their new
+# positions.
+statement ok
+create table t_shift (id int primary key, a int, b int unique, c int, index i_c (c))
+
+statement ok
+insert into t_shift values (1, 10, 100, 1000), (2, 20, 200, 2000)
+
+statement ok
+alter table t_shift drop column a
+
+statement ok
+insert into t_shift values (3, 300, 3000)
+
+statement error
+insert into t_shift values (4, 300, 1)
+
+statement ok
+update t_shift set c = 4000 where id = 2
+
+statement ok
+delete from t_shift where id = 1
+
+query III rowsort
+select * from t_shift where c = 3000 or c = 4000
+----
+2 200 4000
+3 300 3000
+
+query I
+select id from t_shift where c = 2000
+----
+
+query I
+select id from t_shift where b = 300
+----
+3
+
+statement ok
+drop table t_shift

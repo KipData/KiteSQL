@@ -778,7 +778,7 @@ where
             .ok_or(DatabaseError::TableNotFound)?;
         table
             .get_column_by_name(column_name)
-            .map(|column| self.arena.column(column).datatype().clone())
+            .map(|(_, column)| self.arena.column(column).datatype().clone())
             .ok_or_else(|| DatabaseError::column_not_found(column_name.to_string()))
     }
 

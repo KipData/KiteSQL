@@ -867,7 +867,8 @@ mod tests {
             .table(database.state.names(), database.state.table_cache(), "t1")?
             .unwrap()
             .get_column_by_name("c1")
-            .unwrap();
+            .unwrap()
+            .1;
         let mut plan_arena = crate::planner::PlanArena::new(database.state.table_arena());
         let sort_fields = vec![SortField::new(
             plan_arena.alloc_expression(ScalarExpression::column_expr(c1_column, 0)),

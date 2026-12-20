@@ -278,7 +278,7 @@ mod tests {
     use crate::planner::operator::sort::SortField;
     use crate::planner::operator::table_scan::TableScanOperator;
     use crate::planner::{Childrens, LogicalPlan, TableArenaCell};
-    use crate::types::index::{IndexInfo, IndexMeta, IndexType};
+    use crate::types::index::{IndexInfo, IndexMeta, IndexType, IndexedColumn};
     use crate::types::tuple::TupleLike;
     use crate::types::value::DataValue;
     use crate::types::{CharLengthUnits, LogicalType};
@@ -359,7 +359,7 @@ mod tests {
         let col_expr = arena.alloc_expression(ScalarExpression::column_expr(column, 0));
         let meta = arena.alloc_index(IndexMeta {
             id: 1,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],
@@ -438,7 +438,7 @@ mod tests {
             let mut other = index.clone();
             other.meta = arena.alloc_index(IndexMeta {
                 id: 2,
-                column_ids: vec![1],
+                columns: vec![IndexedColumn { id: 1, position: 0 }],
                 table_id: 0,
                 pk_ty: LogicalType::Integer,
                 value_ty: vec![LogicalType::Integer.into()],
