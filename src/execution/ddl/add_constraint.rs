@@ -97,22 +97,6 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
         let added = table
             .constraint(constraint.name())
             .ok_or(DatabaseError::TableNotFound)?;
-        let created_index = created_index
-            .map(|index| {
-                let meta = plan_arena.index(index);
-                let positions = meta
-                    .column_ids
-                    .iter()
-                    .map(|id| {
-                        table
-                            .get_column_by_id(id)
-                            .map(|(position, _)| position)
-                            .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok::<_, DatabaseError>((meta, positions))
-            })
-            .transpose()?;
         let serializers = table
             .columns()
             .map(|column| plan_arena.column(*column).datatype().serializable())
@@ -142,13 +126,15 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
                         check_parents(arena, plan_arena, &table, [foreign_key], tuple).await?
                     }
                 }
-                if let Some((meta, positions)) = &created_index {
+                if let Some(index) = created_index {
+                    let meta = plan_arena.index(index);
                     index_values.clear();
-                    index_values.extend(
-                        positions
-                            .iter()
-                            .map(|&position| tuple.column(position).into_owned()),
-                    );
+                    for id in &meta.column_ids {
+                        let (position, _) = table
+                            .get_column_by_id(id)
+                            .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))?;
+                        index_values.push(tuple.column(position).into_owned());
+                    }
                     let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
                     let (transaction, table_codec) = arena.transaction_codec_mut();
                     transaction
