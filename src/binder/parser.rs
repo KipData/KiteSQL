@@ -1079,14 +1079,29 @@ where
                 .map(|ident| lower_ident(ident).into_owned())
                 .collect::<Vec<_>>()
         };
+        let columns = match column {
+            Some(column) => vec![lower_ident(column).into_owned()],
+            None => names(&foreign_key.columns),
+        };
+        let index = match &foreign_key.index_name {
+            _ if !self.binder.context.dialect.foreign_key_creates_index() => {
+                if foreign_key.index_name.is_some() {
+                    return Err(DatabaseError::UnsupportedStmt(
+                        "an index name in FOREIGN KEY is not supported, declare the index with INDEX"
+                            .to_string(),
+                    ));
+                }
+                None
+            }
+            Some(index_name) => Some(lower_ident(index_name).into_owned()),
+            None => Some(format!("{}_index", columns.join("_"))),
+        };
         Ok(ForeignKeyDef {
             name,
-            columns: match column {
-                Some(column) => vec![lower_ident(column).into_owned()],
-                None => names(&foreign_key.columns),
-            },
+            columns,
             parent_table,
             parent_columns: names(&foreign_key.referred_columns),
+            index,
         })
     }
 

@@ -162,6 +162,19 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn identity_zero_generates(&self) -> bool {
         false
     }
+
+    /// Whether a FOREIGN KEY creates the index of the child it needs, as in MySQL, when no
+    /// index of the child is led by its columns.
+    ///
+    /// Called by the binder for FOREIGN KEY in CREATE TABLE and ALTER TABLE ADD CONSTRAINT. The
+    /// index is named `index_name` of `FOREIGN KEY index_name (..)`, or `{columns}_index`
+    /// without one, and is a plain index: dropping the foreign key keeps it.
+    ///
+    /// The default implementation returns `false`, which rejects such a foreign key and an
+    /// index name in FOREIGN KEY.
+    fn foreign_key_creates_index(&self) -> bool {
+        false
+    }
 }
 
 /// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
@@ -267,6 +280,7 @@ pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
     fn erased_aggregate_types(&self, kind: AggKind, arg: &LogicalType) -> ComputeTypes;
     fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor;
     fn erased_identity_zero_generates(&self) -> bool;
+    fn erased_foreign_key_creates_index(&self) -> bool;
 }
 
 impl<D: SqlDialect> ErasedSqlDialect for D {
@@ -332,6 +346,10 @@ impl<D: SqlDialect> ErasedSqlDialect for D {
 
     fn erased_identity_zero_generates(&self) -> bool {
         self.identity_zero_generates()
+    }
+
+    fn erased_foreign_key_creates_index(&self) -> bool {
+        self.foreign_key_creates_index()
     }
 }
 
@@ -456,6 +474,10 @@ impl SqlDialect for DynDialect {
 
     fn identity_zero_generates(&self) -> bool {
         self.current().erased_identity_zero_generates()
+    }
+
+    fn foreign_key_creates_index(&self) -> bool {
+        self.current().erased_foreign_key_creates_index()
     }
 }
 
@@ -595,6 +617,92 @@ mod tests {
                 vec![DataValue::Int32(3), DataValue::Int32(3)],
             ]
         );
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct ForeignKeyIndexDialect;
+
+    impl SqlDialect for ForeignKeyIndexDialect {
+        fn name(&self) -> &str {
+            "foreign_key_index"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn foreign_key_creates_index(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    async fn foreign_key_creates_the_child_index() -> Result<(), DatabaseError> {
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(ForeignKeyIndexDialect)
+            .build_in_memory()
+            .await?;
+        let needs_it = |result: Result<(), DatabaseError>, foreign_key: &str| {
+            let error = result.unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("foreign key `{foreign_key}` needs it")),
+                "{error}"
+            );
+        };
+        db.ddl("create table p (id int primary key)").await?;
+        db.run("insert into p values (1), (2), (3)")
+            .await?
+            .done()
+            .await?;
+
+        // Without an index led by its columns, the foreign key creates `{columns}_index`, or the
+        // index named in FOREIGN KEY.
+        db.ddl("create table c (id int primary key, pid int references p(id))")
+            .await?;
+        db.ddl(
+            "create table c_named (id int primary key, pid int, \
+             foreign key fk_idx (pid) references p(id))",
+        )
+        .await?;
+        needs_it(db.ddl("drop index c.pid_index").await, "c_fk_1");
+        // Rows inserted later are written to it, so a parent delete finds them.
+        db.run("insert into c values (1, 3)").await?.done().await?;
+        assert!(matches!(
+            db.run("delete from p where id = 3").await?.done().await,
+            Err(DatabaseError::ForeignKeyViolation(name)) if name == "c_fk_1"
+        ));
+        needs_it(db.ddl("drop index c_named.fk_idx").await, "c_named_fk_1");
+
+        // An index that is already there is used, and the index name is ignored.
+        db.ddl(
+            "create table c_own (id int primary key, pid int, index own (pid), \
+             foreign key unused (pid) references p(id))",
+        )
+        .await?;
+        needs_it(db.ddl("drop index c_own.own").await, "c_own_fk_1");
+        assert!(db.ddl("drop index c_own.unused").await.is_err());
+
+        // ALTER TABLE fills the created index with the rows already in the table, which a
+        // parent delete then finds.
+        db.ddl("create table c_alter (id int primary key, pid int)")
+            .await?;
+        db.run("insert into c_alter values (1, 1), (2, null)")
+            .await?
+            .done()
+            .await?;
+        db.ddl("alter table c_alter add foreign key (pid) references p(id)")
+            .await?;
+        assert!(matches!(
+            db.run("delete from p where id = 1").await?.done().await,
+            Err(DatabaseError::ForeignKeyViolation(name)) if name == "c_alter_fk_1"
+        ));
+        db.run("delete from p where id = 2").await?.done().await?;
+
+        // The index stays after the foreign key is dropped.
+        db.ddl("alter table c_alter drop constraint c_alter_fk_1")
+            .await?;
+        db.ddl("drop index c_alter.pid_index").await?;
         Ok(())
     }
 

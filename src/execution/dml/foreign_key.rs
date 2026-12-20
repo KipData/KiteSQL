@@ -467,6 +467,7 @@ mod tests {
                 columns: columns.into_iter().map(String::from).collect(),
                 parent_table: "p".to_string(),
                 parent_columns: parent_columns.into_iter().map(String::from).collect(),
+                index: None,
             };
             transaction
                 .create_foreign_key(

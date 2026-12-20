@@ -60,6 +60,7 @@ pub struct ForeignKeyDef {
     pub columns: Vec<String>,
     pub parent_table: TableName,
     pub parent_columns: Vec<String>,
+    pub index: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]

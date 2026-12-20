@@ -314,18 +314,40 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             .load_table(table_codec, plan_arena, table_name, context)
             .await?
             .ok_or(DatabaseError::TableNotFound)?;
+        let index_ref = self.write_index_meta(
+            table_codec,
+            plan_arena,
+            &mut table,
+            index_name,
+            column_ids,
+            value_ty,
+            ty,
+        )?;
+        Ok((table, index_ref))
+    }
+
+    /// Adds an index to `table` and writes its meta; the rows are not indexed.
+    #[allow(clippy::too_many_arguments)]
+    fn write_index_meta(
+        &mut self,
+        table_codec: &mut TableCodec,
+        plan_arena: &mut (dyn MetaArena + '_),
+        table: &mut TableCatalog,
+        index_name: String,
+        column_ids: Vec<ColumnId>,
+        value_ty: Vec<IndexValType>,
+        ty: IndexType,
+    ) -> Result<IndexMetaRef, DatabaseError> {
         let index_ref = table.add_index_meta(index_name, column_ids, value_ty, ty, plan_arena)?;
         let index_meta = plan_arena.index(index_ref);
-        let index_id = index_meta.id;
         table_codec.with_index_meta(
             table.id(),
-            index_id,
+            index_meta.id,
             Some(index_meta),
             plan_arena,
             |key, value| self.set(key, value),
         )?;
-
-        Ok((table, index_ref))
+        Ok(index_ref)
     }
 
     async fn add_index<V: TupleLike + ?Sized + MaybeSync>(
@@ -866,7 +888,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table: &mut TableCatalog,
         foreign_key: &ForeignKeyDef,
         context: &mut ReferenceDecodeContext<'_, Self>,
-    ) -> Result<Option<ReferencedByUpdate>, DatabaseError> {
+    ) -> Result<(Option<ReferencedByUpdate>, Option<IndexMetaRef>), DatabaseError> {
         let duplicate = |names: &[String]| {
             names
                 .iter()
@@ -891,7 +913,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 .ok_or(DatabaseError::TableNotFound)?;
             Some(parent)
         };
-        let (column_ids, parent_index_id) = {
+        let (column_ids, value_ty, parent_index_id) = {
             let parent = parent.as_ref().unwrap_or(table);
             let parent_index = parent
                 .indexes()
@@ -931,6 +953,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 )));
             }
             let mut column_ids = Vec::with_capacity(foreign_key.columns.len());
+            let mut value_ty = Vec::with_capacity(foreign_key.columns.len());
             for (name, parent_id) in foreign_key.columns.iter().zip(&parent_index.column_ids) {
                 let child_column = table
                     .get_column_by_name(name)
@@ -956,18 +979,40 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                         .id()
                         .ok_or_else(|| DatabaseError::column_not_found(name.clone()))?,
                 );
+                value_ty.push(child_column.datatype().clone().into());
             }
-            if !table
+            (column_ids, value_ty, parent_index.id)
+        };
+        let created_index = match &foreign_key.index {
+            _ if table
                 .indexes()
-                .any(|index| plan_arena.index(*index).leads_with(&column_ids))
+                .any(|index| plan_arena.index(*index).leads_with(&column_ids)) =>
             {
+                None
+            }
+            None => {
                 return Err(DatabaseError::UnsupportedStmt(format!(
                     "foreign key `{}`: no index of `{}` leads with its columns",
                     foreign_key.name,
                     table.name()
-                )));
+                )))
             }
-            (column_ids, parent_index.id)
+            Some(index_name) => {
+                let ty = if column_ids.len() > 1 {
+                    IndexType::Composite
+                } else {
+                    IndexType::Normal
+                };
+                Some(self.write_index_meta(
+                    table_codec,
+                    plan_arena,
+                    table,
+                    index_name.clone(),
+                    column_ids.clone(),
+                    value_ty,
+                    ty,
+                )?)
+            }
         };
         let table_id = table.id();
         let parent_table_id = parent.as_ref().map_or(table_id, TableCatalog::id);
@@ -997,13 +1042,14 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 self.set(key, value)
             })?;
         }
-        Ok(match parent {
+        let update = match parent {
             None => {
                 table.add_referenced_by(reference);
                 None
             }
             Some(_) => Some(ReferencedByUpdate::Add(parent_table_id, reference)),
-        })
+        };
+        Ok((update, created_index))
     }
 
     async fn drop_constraint(

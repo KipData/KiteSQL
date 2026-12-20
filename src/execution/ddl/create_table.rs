@@ -76,7 +76,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
             transaction.create_checks(table_codec, plan_arena, &mut table, checks)?;
             for foreign_key in foreign_keys {
                 let (transaction, table_codec) = arena.transaction_codec_mut();
-                if let Some(update) = transaction
+                let (update, _) = transaction
                     .create_foreign_key(
                         table_codec,
                         plan_arena,
@@ -84,8 +84,8 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateTable<'a> {
                         foreign_key,
                         &mut decode,
                     )
-                    .await?
-                {
+                    .await?;
+                if let Some(update) = update {
                     arena.push_ddl_apply(DDLApply::referenced_by(update));
                 }
             }
