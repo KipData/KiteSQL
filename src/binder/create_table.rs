@@ -17,7 +17,7 @@ use crate::catalog::{ColumnCatalog, TableName};
 use crate::dialect::SqlDialect;
 use crate::errors::DatabaseError;
 use crate::planner::operator::create_table::{
-    CheckDef, CreateTableOperator, ForeignKeyDef, IndexKey, UniqueKey,
+    CheckDef, CreateTableOperator, ForeignKeyDef, IndexDef, UniqueKey,
 };
 use crate::planner::operator::Operator;
 use crate::planner::{Childrens, LogicalPlan};
@@ -33,7 +33,7 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: Vec<UniqueKey>,
-        indexes: Vec<IndexKey>,
+        indexes: Vec<IndexDef>,
         checks: Vec<CheckDef>,
         foreign_keys: Vec<ForeignKeyDef>,
         if_not_exists: bool,

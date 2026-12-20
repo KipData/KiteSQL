@@ -47,7 +47,7 @@ use crate::iter_ext::Itertools;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
 use crate::planner::operator::create_index::CreateIndexOperator;
 use crate::planner::operator::create_table::{
-    CheckDef, ConstraintDef, ForeignKeyDef, IndexKey, UniqueKey,
+    CheckDef, ConstraintDef, ForeignKeyDef, IndexDef, UniqueKey,
 };
 use crate::planner::operator::join::{JoinCondition, JoinOperator as LJoinOperator, JoinType};
 use crate::planner::operator::mark_apply::MarkApplyQuantifier;
@@ -899,7 +899,7 @@ where
                                 .join("_")
                         ),
                     };
-                    indexes.push(IndexKey {
+                    indexes.push(IndexDef {
                         name,
                         column_positions,
                         index_val_ty,
@@ -1084,17 +1084,8 @@ where
                 .ok_or(DatabaseError::TableNotFound)?;
             Some(parent)
         };
-        let names = |idents: &[Ident]| {
-            idents
-                .iter()
-                .map(|ident| lower_ident(ident).into_owned())
-                .collect::<Vec<_>>()
-        };
-        let columns = match column {
-            Some(column) => vec![lower_ident(column).into_owned()],
-            None => names(&foreign_key.columns),
-        };
-        let parent_columns = names(&foreign_key.referred_columns);
+        let columns = column.map_or(foreign_key.columns.as_slice(), slice::from_ref);
+        let parent_columns = foreign_key.referred_columns.as_slice();
         let index = match &foreign_key.index_name {
             _ if !self.binder.context.dialect.foreign_key_creates_index() => {
                 if foreign_key.index_name.is_some() {
@@ -1106,16 +1097,23 @@ where
                 None
             }
             Some(index_name) => Some(lower_ident(index_name).into_owned()),
-            None => Some(format!("{}_index", columns.join("_"))),
+            None => Some(format!(
+                "{}_index",
+                columns.iter().map(lower_ident).join("_")
+            )),
         };
-        let duplicate = |names: &[String]| {
-            names
+        fn duplicate(idents: &[Ident]) -> Option<Cow<'_, str>> {
+            idents
                 .iter()
                 .enumerate()
-                .find(|(i, name)| names[..*i].contains(name))
-                .map(|(_, name)| name.clone())
-        };
-        if let Some(column) = duplicate(&columns).or_else(|| duplicate(&parent_columns)) {
+                .find(|(i, ident)| {
+                    idents[..*i]
+                        .iter()
+                        .any(|other| lower_ident(other) == lower_ident(ident))
+                })
+                .map(|(_, ident)| lower_ident(ident))
+        }
+        if let Some(column) = duplicate(columns).or_else(|| duplicate(parent_columns)) {
             return Err(DatabaseError::InvalidValue(format!(
                 "foreign key `{name}`: column `{column}` is listed twice"
             )));
@@ -1131,11 +1129,11 @@ where
                         && index
                             .column_ids
                             .iter()
-                            .zip(&parent_columns)
-                            .all(|(id, name)| {
-                                parent_or_self
-                                    .get_column_by_id(id)
-                                    .is_some_and(|(_, column)| arena.column(column).name() == name)
+                            .zip(parent_columns)
+                            .all(|(id, ident)| {
+                                parent_or_self.get_column_by_id(id).is_some_and(|(_, column)| {
+                                    lower_ident(ident) == arena.column(column).name()
+                                })
                             })
                 };
                 match index.ty {
@@ -1161,10 +1159,11 @@ where
         let mut column_positions = Vec::with_capacity(columns.len());
         let mut value_ty = Vec::with_capacity(columns.len());
         for (column, parent_id) in columns.iter().zip(&parent_index.column_ids) {
+            let column = lower_ident(column);
             let child_column = table
-                .get_column_by_name(column)
+                .get_column_by_name(&column)
                 .map(|column| arena.column(column))
-                .ok_or_else(|| DatabaseError::column_not_found(column.clone()))?;
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
             let parent_column = parent_or_self
                 .get_column_by_id(parent_id)
                 .map(|(_, column)| arena.column(column))
@@ -1181,10 +1180,10 @@ where
             }
             let id = child_column
                 .id()
-                .ok_or_else(|| DatabaseError::column_not_found(column.clone()))?;
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
             let (position, _) = table
                 .get_column_by_id(&id)
-                .ok_or_else(|| DatabaseError::column_not_found(column.clone()))?;
+                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
             column_ids.push(id);
             column_positions.push(position);
             value_ty.push(child_column.datatype().clone().into());
@@ -1202,7 +1201,7 @@ where
                     table.name()
                 )))
             }
-            Some(index_name) => Some(IndexKey {
+            Some(index_name) => Some(IndexDef {
                 name: index_name,
                 column_positions,
                 index_val_ty: value_ty,
@@ -1223,7 +1222,7 @@ where
         checks: &[CheckDef],
         columns: &[ColumnCatalog],
         composite_unique_keys: &[UniqueKey],
-        indexes: &mut Vec<IndexKey>,
+        indexes: &mut Vec<IndexDef>,
     ) -> Result<Vec<ForeignKeyDef>, DatabaseError> {
         let column_foreign_keys = create.columns.iter().flat_map(|column| {
             column
@@ -1273,7 +1272,7 @@ where
             }
             let mut foreign_key = self.foreign_key_def(&table, name, column, foreign_key)?;
             if let Some(index) = foreign_key.index.take() {
-                table.add_index_key(&index, self.arena)?;
+                table.add_index_def(&index, self.arena)?;
                 indexes.push(index);
             }
             foreign_keys.push(foreign_key);

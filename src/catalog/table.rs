@@ -16,7 +16,7 @@ use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation};
 use crate::errors::DatabaseError;
 use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
-use crate::planner::operator::create_table::{IndexKey, UniqueKey};
+use crate::planner::operator::create_table::{IndexDef, UniqueKey};
 use crate::planner::{ExprRef, MetaArena, PlanArena};
 use crate::types::constraint::{
     CheckConstraint, Constraint, ConstraintId, ForeignKeyConstraint, ForeignKeyRef,
@@ -412,7 +412,7 @@ impl TableCatalog {
     pub(crate) fn add_create_indexes(
         &mut self,
         composite_unique_keys: &[UniqueKey],
-        indexes: &[IndexKey],
+        indexes: &[IndexDef],
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<(), DatabaseError> {
         let single_primary_key = self.primary_keys().len() == 1;
@@ -456,14 +456,14 @@ impl TableCatalog {
             self.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
         }
         for index in indexes {
-            self.add_index_key(index, arena)?;
+            self.add_index_def(index, arena)?;
         }
         Ok(())
     }
 
-    pub(crate) fn add_index_key(
+    pub(crate) fn add_index_def(
         &mut self,
-        index: &IndexKey,
+        index: &IndexDef,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<IndexMetaRef, DatabaseError> {
         let column_ids = self.column_ids_at(&index.column_positions, arena)?;

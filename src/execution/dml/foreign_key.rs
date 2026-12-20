@@ -373,7 +373,7 @@ mod tests {
     use super::Link;
     use crate::catalog::{ColumnCatalog, ColumnDesc, TableCatalog};
     use crate::errors::DatabaseError;
-    use crate::planner::operator::create_table::{ForeignKeyDef, IndexKey, UniqueKey};
+    use crate::planner::operator::create_table::{ForeignKeyDef, IndexDef, UniqueKey};
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::TableCodec;
     use crate::storage::{Storage, StorageTransaction};
@@ -429,7 +429,7 @@ mod tests {
             .await?
             .unwrap();
         let (column_positions, index_val_ty) = key(vec![2, 1, 3]);
-        let index = [IndexKey {
+        let index = [IndexDef {
             name: "c_ba".to_string(),
             column_positions,
             index_val_ty,

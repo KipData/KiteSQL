@@ -49,7 +49,7 @@ impl ConstraintDef {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
-pub struct IndexKey {
+pub struct IndexDef {
     pub name: String,
     pub column_positions: Vec<usize>,
     pub index_val_ty: Vec<IndexValType>,
@@ -61,7 +61,7 @@ pub struct ForeignKeyDef {
     pub column_ids: Vec<ColumnId>,
     pub parent_table: Option<(TableId, TableName)>,
     pub parent_index_id: IndexId,
-    pub index: Option<IndexKey>,
+    pub index: Option<IndexDef>,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
@@ -72,7 +72,7 @@ pub struct CreateTableOperator {
     pub columns: Vec<ColumnCatalog>,
     /// Bound composite or prefixed unique keys.
     pub composite_unique_keys: Vec<UniqueKey>,
-    pub indexes: Vec<IndexKey>,
+    pub indexes: Vec<IndexDef>,
     pub checks: Vec<CheckDef>,
     pub foreign_keys: Vec<ForeignKeyDef>,
     pub if_not_exists: bool,

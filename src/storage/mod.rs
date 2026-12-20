@@ -36,7 +36,7 @@ use crate::optimizer::core::cm_sketch::{
 use crate::optimizer::core::histogram::HistogramMeta;
 use crate::optimizer::core::statistics_meta::IndexStatistics;
 use crate::planner::operator::alter_table::change_column::{DefaultChange, NotNullChange};
-use crate::planner::operator::create_table::{CheckDef, ForeignKeyDef, IndexKey, UniqueKey};
+use crate::planner::operator::create_table::{CheckDef, ForeignKeyDef, IndexDef, UniqueKey};
 use crate::planner::{MetaArena, TableArenaCell};
 use crate::serdes::ReferenceDecodeContext;
 pub(crate) use crate::storage::staged_map::StagedMap;
@@ -819,7 +819,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         table_name: TableName,
         columns: Vec<ColumnCatalog>,
         composite_unique_keys: &[UniqueKey],
-        indexes: &[IndexKey],
+        indexes: &[IndexDef],
         if_not_exists: bool,
     ) -> Result<Option<TableCatalog>, DatabaseError> {
         match self
@@ -1727,7 +1727,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         arena: &mut (impl MetaArena + ?Sized),
         table: &mut TableCatalog,
         composite_unique_keys: &[UniqueKey],
-        indexes: &[IndexKey],
+        indexes: &[IndexDef],
     ) -> Result<(), DatabaseError> {
         let table_id = table.id();
         table.add_create_indexes(composite_unique_keys, indexes, arena)?;
