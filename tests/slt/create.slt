@@ -19,6 +19,12 @@ create table ____(id int primary key, v1 int)
 statement error
 create table invalid_column(id int primary key, v1 int, v& int)
 
+statement error column: `v1` already exists
+create table dup_column(id int primary key, v1 int, v1 int)
+
+statement error the primary key field must exist
+create table no_primary_key(v1 int)
+
 statement ok
 create table if not exists t(id int primary key, v1 int, v2 int, v3 int)
 
