@@ -1747,7 +1747,7 @@ mod tests {
             (
                 Operator::CreateIndex(CreateIndexOperator {
                     table_id: 0,
-                    columns: vec![id, name],
+                    columns: vec![(id, 0), (name, 1)],
                     index_val_ty: vec![
                         LogicalType::Integer.into(),
                         IndexValType {

@@ -1242,7 +1242,7 @@ where
         let table_id = self.binder.context.table_id(&table_name)?;
         let key_parts = create.columns.iter().map(|index_column| {
             let expr = self.binder.bind_expr(&index_column.expr, self.arena)?;
-            let ScalarExpression::ColumnRef { column, .. } = expr else {
+            let ScalarExpression::ColumnRef { column, position } = expr else {
                 return Err(DatabaseError::UnsupportedStmt(format!(
                     "'CREATE INDEX' by {expr:?}"
                 )));
@@ -1251,7 +1251,7 @@ where
                 self.arena.column(column).datatype().clone(),
                 index_column.prefix_len,
             )?;
-            Ok((column, key_ty))
+            Ok(((column, position), key_ty))
         });
 
         CreateIndexOperator::build(

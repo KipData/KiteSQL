@@ -475,12 +475,16 @@ async fn execute_create_index<S: Storage, D: SqlDialect>(
             let table_id = binder.context.table_id(table_name)?;
             let schema = input.output_schema(arena).clone();
             let key_parts = index_columns.iter().copied().map(|column_name| {
-                let column = schema
+                let (position, column) = schema
                     .iter()
                     .copied()
-                    .find(|column| arena.column(*column).name() == column_name)
+                    .enumerate()
+                    .find(|(_, column)| arena.column(*column).name() == column_name)
                     .ok_or_else(|| DatabaseError::column_not_found(column_name.to_string()))?;
-                Ok((column, arena.column(column).datatype().clone().into()))
+                Ok((
+                    (column, position),
+                    arena.column(column).datatype().clone().into(),
+                ))
             });
             CreateIndexOperator::build(
                 table_id,

@@ -23,7 +23,7 @@ use kite_sql_serde_macros::ReferenceSerialization;
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct CreateIndexOperator {
     pub table_id: TableId,
-    pub columns: Vec<ColumnRef>,
+    pub columns: Vec<(ColumnRef, usize)>,
     pub index_val_ty: Vec<IndexValType>,
     pub index_name: String,
     pub if_not_exists: bool,
@@ -34,7 +34,9 @@ impl CreateIndexOperator {
     pub fn build(
         table_id: TableId,
         index_name: String,
-        key_parts: impl ExactSizeIterator<Item = Result<(ColumnRef, IndexValType), DatabaseError>>,
+        key_parts: impl ExactSizeIterator<
+            Item = Result<((ColumnRef, usize), IndexValType), DatabaseError>,
+        >,
         if_not_exists: bool,
         is_unique: bool,
         input: LogicalPlan,
@@ -78,7 +80,7 @@ impl Explain for CreateIndexOperator {
         f.write_str("Create Index On ")?;
         fmt_table(self.table_id, arena, f)?;
         f.write_str(" -> [")?;
-        for (i, (column, key_ty)) in self.columns.iter().zip(&self.index_val_ty).enumerate() {
+        for (i, ((column, _), key_ty)) in self.columns.iter().zip(&self.index_val_ty).enumerate() {
             if i > 0 {
                 f.write_str(", ")?;
             }

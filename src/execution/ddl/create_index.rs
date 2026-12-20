@@ -88,13 +88,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateIndex<'a> {
 
         let mut indexed_columns = Vec::with_capacity(columns.len());
         let mut column_exprs = Vec::with_capacity(columns.len());
-        for &column in columns {
+        for &(column, table_position) in columns {
             let id = plan_arena
                 .column(column)
                 .id()
-                .ok_or(DatabaseError::InvalidIndex)?;
-            let (table_position, _) = table_catalog
-                .get_column_by_id(&id)
                 .ok_or(DatabaseError::InvalidIndex)?;
             let position = self
                 .input_schema
