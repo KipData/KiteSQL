@@ -35,12 +35,14 @@ pub struct CheckDef {
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub enum ConstraintDef {
     Check(CheckDef),
+    ForeignKey(ForeignKeyDef),
 }
 
 impl ConstraintDef {
     pub fn name(&self) -> &str {
         match self {
             ConstraintDef::Check(check) => &check.name,
+            ConstraintDef::ForeignKey(foreign_key) => &foreign_key.name,
         }
     }
 }
