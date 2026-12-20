@@ -15,7 +15,7 @@
 use crate::catalog::table::DmlTable;
 use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::{check_children, check_parents};
-use crate::execution::dml::remove_index_entries;
+use crate::execution::dml::{write_index_entries, IndexWrite};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -25,7 +25,6 @@ use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::constraint::CheckConstraint;
-use crate::types::index::Index;
 use crate::types::tuple::{Input, Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
 use crate::types::value::DataValue;
@@ -164,11 +163,12 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 row.values.truncate(table.columns.len());
             }
 
-            remove_index_entries(
+            write_index_entries(
                 arena,
                 plan_arena,
+                IndexWrite::Remove,
                 table.table_id,
-                &table.index_exprs,
+                &table.indexes,
                 &tuple,
                 &old_pk,
             )
@@ -188,16 +188,16 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 is_overwrite = false;
             }
 
-            for (index_meta, exprs) in table.index_exprs.iter() {
-                let index_meta = plan_arena.index(*index_meta);
-                arena.rewrite(exprs, plan_arena, Some(&tuple))?;
-                let mut state = arena.local_state(plan_arena);
-                let (values, transaction, table_codec) = state.tuple_transaction_codec_mut();
-                let new_index = Index::from_meta(index_meta, values);
-                transaction
-                    .add_index(table_codec, table.table_id, new_index, &new_pk)
-                    .await?;
-            }
+            write_index_entries(
+                arena,
+                plan_arena,
+                IndexWrite::Add,
+                table.table_id,
+                &table.indexes,
+                &tuple,
+                &new_pk,
+            )
+            .await?;
 
             tuple.set_pk(Some(new_pk));
             let mut state = arena.local_state(plan_arena);

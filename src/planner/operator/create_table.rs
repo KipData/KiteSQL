@@ -15,8 +15,7 @@
 use crate::catalog::{ColumnCatalog, TableId, TableName};
 use crate::iter_ext::Itertools;
 use crate::planner::ExprRef;
-use crate::types::index::{IndexId, IndexValType};
-use crate::types::ColumnId;
+use crate::types::index::{IndexId, IndexValType, IndexedColumn};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
 use std::fmt::Formatter;
@@ -58,7 +57,7 @@ pub struct IndexDef {
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
 pub struct ForeignKeyDef {
     pub name: String,
-    pub column_ids: Vec<ColumnId>,
+    pub columns: Vec<IndexedColumn>,
     pub parent_table: Option<(TableId, TableName)>,
     pub parent_index_id: IndexId,
     pub index: Option<IndexDef>,

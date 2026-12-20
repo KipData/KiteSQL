@@ -354,7 +354,7 @@ impl NormalizationRule for PushPredicateIntoScan {
                 _ => return Err(DatabaseError::InvalidIndex),
             };
             // Uniqueness does not determine key width: UNIQUE indexes can be composite too.
-            let detached = if index.column_ids.len() > 1 {
+            let detached = if index.columns.len() > 1 {
                 let (detached, leading_eq_columns) =
                     Self::composite_range(filter_op, *meta, arena)?;
                 if let Some(sort_skip) = sort_skip {
@@ -415,14 +415,14 @@ pub(crate) fn index_covering(
     if index_meta.has_prefix() {
         return None;
     }
-    let mut mapping_slots = Vec::with_capacity(index_meta.column_ids.len());
+    let mut mapping_slots = Vec::with_capacity(index_meta.columns.len());
     let mut needs_mapping = false;
 
     for (scan_idx, column) in columns.enumerate() {
         // Not covered once any scanned column is missing from the index.
         let idx = covering_idx(column, index_meta, arena)?;
         mapping_slots.push(idx);
-        needs_mapping |= scan_idx != idx || idx >= index_meta.column_ids.len();
+        needs_mapping |= scan_idx != idx || idx >= index_meta.columns.len();
     }
 
     Some(needs_mapping.then_some(mapping_slots))
@@ -441,9 +441,8 @@ pub(crate) fn is_index_covers(
 fn covering_idx(column: ColumnRef, index_meta: &IndexMeta, arena: &PlanArena) -> Option<usize> {
     let id = arena.column(column).id()?;
     if let Some(idx) = index_meta
-        .column_ids
-        .iter()
-        .position(|column_id| *column_id == id)
+        .column_ids()
+        .position(|column_id| column_id == id)
     {
         return Some(idx);
     }
@@ -451,7 +450,7 @@ fn covering_idx(column: ColumnRef, index_meta: &IndexMeta, arena: &PlanArena) ->
     let idx = primary_keys
         .iter()
         .position(|(_, pk)| arena.column(*pk).id() == Some(id))?;
-    Some(index_meta.column_ids.len() + idx)
+    Some(index_meta.columns.len() + idx)
 }
 
 impl PushPredicateIntoScan {
@@ -460,7 +459,7 @@ impl PushPredicateIntoScan {
         meta: IndexMetaRef,
         arena: &mut PlanArena<'_>,
     ) -> Result<(Option<DetachedPredicate>, usize), DatabaseError> {
-        let column_count = arena.index(meta).column_ids.len();
+        let column_count = arena.index(meta).columns.len();
         let mut res = None;
         let mut eq_ranges = Vec::with_capacity(column_count);
         let mut apply_column_count = 0;
@@ -646,7 +645,7 @@ mod tests {
     use crate::planner::operator::table_scan::TableScanOperator;
     use crate::planner::operator::{Operator, SortOption};
     use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
-    use crate::types::index::{IndexInfo, IndexLookup, IndexMeta, IndexType};
+    use crate::types::index::{IndexInfo, IndexLookup, IndexMeta, IndexType, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
     use std::collections::Bound;
@@ -819,7 +818,10 @@ mod tests {
         let c2 = build_test_column(&mut arena, 2, "c2")?;
         let meta = arena.alloc_index(IndexMeta {
             id: 0,
-            column_ids: vec![1, 2],
+            columns: vec![
+                IndexedColumn { id: 1, position: 0 },
+                IndexedColumn { id: 2, position: 1 },
+            ],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into(); 2],
@@ -910,7 +912,11 @@ mod tests {
         let c4 = build_test_column(&mut arena, 4, "c4")?;
         let index_meta = arena.alloc_index(IndexMeta {
             id: 0,
-            column_ids: vec![1, 2, 3],
+            columns: vec![
+                IndexedColumn { id: 1, position: 0 },
+                IndexedColumn { id: 2, position: 1 },
+                IndexedColumn { id: 3, position: 2 },
+            ],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into(); 3],
@@ -968,7 +974,11 @@ mod tests {
         let c3 = build_test_column(&mut arena, 3, "c3")?;
         let index_meta = arena.alloc_index(IndexMeta {
             id: 0,
-            column_ids: vec![1, 2, 3],
+            columns: vec![
+                IndexedColumn { id: 1, position: 0 },
+                IndexedColumn { id: 2, position: 1 },
+                IndexedColumn { id: 3, position: 2 },
+            ],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into(); 3],
@@ -1047,7 +1057,20 @@ mod tests {
 
         let index_meta_reordered = arena.alloc_index(IndexMeta {
             id: 0,
-            column_ids: vec![c2_id, c3_id, c1_id],
+            columns: vec![
+                IndexedColumn {
+                    id: c2_id,
+                    position: 1,
+                },
+                IndexedColumn {
+                    id: c3_id,
+                    position: 2,
+                },
+                IndexedColumn {
+                    id: c1_id,
+                    position: 0,
+                },
+            ],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into(); 3],
@@ -1056,7 +1079,16 @@ mod tests {
         });
         let index_meta_aligned = arena.alloc_index(IndexMeta {
             id: 1,
-            column_ids: vec![c1_id, c2_id],
+            columns: vec![
+                IndexedColumn {
+                    id: c1_id,
+                    position: 0,
+                },
+                IndexedColumn {
+                    id: c2_id,
+                    position: 1,
+                },
+            ],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into(); 2],

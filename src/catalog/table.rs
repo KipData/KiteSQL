@@ -14,14 +14,15 @@
 
 use crate::catalog::{ColumnCatalog, ColumnRef, ColumnRelation};
 use crate::errors::DatabaseError;
-use crate::expression::ScalarExpression;
 use crate::iter_ext::Itertools;
 use crate::planner::operator::create_table::{IndexDef, UniqueKey};
 use crate::planner::{ExprRef, MetaArena, PlanArena};
 use crate::types::constraint::{
     CheckConstraint, Constraint, ConstraintId, ForeignKeyConstraint, ForeignKeyRef,
 };
-use crate::types::index::{IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType};
+use crate::types::index::{
+    IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType, IndexedColumn,
+};
 use crate::types::serialize::TupleValueSerializableImpl;
 use crate::types::tuple::Schema;
 use crate::types::{ColumnId, LogicalType};
@@ -58,7 +59,7 @@ pub struct DmlTable {
     pub(crate) serializers: Vec<TupleValueSerializableImpl>,
     pub(crate) primary_key_indices: Vec<usize>,
     pub(crate) columns_len: usize,
-    pub(crate) index_exprs: Vec<(IndexMetaRef, Vec<ExprRef>)>,
+    pub(crate) indexes: Vec<IndexMetaRef>,
     pub(crate) checks: Vec<CheckConstraint>,
 }
 
@@ -86,7 +87,8 @@ impl TableCatalog {
     ) -> Option<IndexMetaRef> {
         self.indexes.iter().copied().find(|meta| {
             let meta = arena.index(*meta);
-            matches!(meta.ty, IndexType::Unique) && meta.column_ids.as_slice() == [*col_id]
+            matches!(meta.ty, IndexType::Unique)
+                && matches!(meta.columns.as_slice(), [column] if column.id == *col_id)
         })
     }
 
@@ -101,10 +103,10 @@ impl TableCatalog {
     }
     // GRCOV_EXCL_STOP
 
-    pub(crate) fn get_column_by_name(&self, name: &str) -> Option<ColumnRef> {
+    pub(crate) fn get_column_by_name(&self, name: &str) -> Option<(usize, ColumnRef)> {
         self.column_idxs
             .get(name)
-            .map(|(_, i)| self.column_refs[*i])
+            .map(|(_, i)| (*i, self.column_refs[*i]))
     }
 
     #[allow(dead_code)]
@@ -166,7 +168,7 @@ impl TableCatalog {
     pub(crate) fn add_foreign_key(
         &mut self,
         name: String,
-        column_ids: Vec<ColumnId>,
+        columns: Vec<IndexedColumn>,
         parent_table_id: TableId,
         parent_index_id: IndexId,
     ) -> &Constraint {
@@ -175,7 +177,7 @@ impl TableCatalog {
             .push_mut(Constraint::ForeignKey(ForeignKeyConstraint {
                 id,
                 name,
-                column_ids,
+                columns,
                 parent_table_id,
                 parent_index_id,
             }))
@@ -203,12 +205,8 @@ impl TableCatalog {
         &self,
         read: impl Fn(usize) -> bool,
     ) -> impl Iterator<Item = &ForeignKeyConstraint> {
-        self.foreign_keys().filter(move |foreign_key| {
-            foreign_key
-                .column_ids
-                .iter()
-                .any(|column_id| self.columns.get(column_id).is_some_and(|i| read(*i)))
-        })
+        self.foreign_keys()
+            .filter(move |foreign_key| foreign_key.reads(&read))
     }
 
     pub(crate) fn foreign_key(&self, id: ConstraintId) -> Option<&ForeignKeyConstraint> {
@@ -224,12 +222,7 @@ impl TableCatalog {
             self.indexes()
                 .map(|index| arena.index(*index))
                 .find(|index| index.id == reference.index_id)
-                .is_some_and(|index| {
-                    index
-                        .column_ids
-                        .iter()
-                        .any(|column_id| self.columns.get(column_id).is_some_and(|i| read(*i)))
-                })
+                .is_some_and(|index| index.reads(&read))
         })
     }
 
@@ -242,7 +235,7 @@ impl TableCatalog {
             !self
                 .indexes()
                 .map(|index| arena.index(*index))
-                .any(|index| !dropped(index) && index.leads_with(&foreign_key.column_ids))
+                .any(|index| !dropped(index) && index.leads_with(&foreign_key.columns))
         })
     }
 
@@ -252,10 +245,12 @@ impl TableCatalog {
         action: &str,
         arena: &(impl MetaArena + ?Sized),
     ) -> Result<(), DatabaseError> {
-        if let Some(foreign_key) = self
-            .foreign_keys()
-            .find(|foreign_key| foreign_key.column_ids.contains(&column_id))
-        {
+        if let Some(foreign_key) = self.foreign_keys().find(|foreign_key| {
+            foreign_key
+                .columns
+                .iter()
+                .any(|column| column.id == column_id)
+        }) {
             return Err(DatabaseError::UnsupportedStmt(format!(
                 "cannot {action}: foreign key `{}` reads it",
                 foreign_key.name
@@ -264,7 +259,7 @@ impl TableCatalog {
         let referenced = self.referenced_by.iter().any(|reference| {
             self.indexes().any(|index| {
                 let index = arena.index(*index);
-                index.id == reference.index_id && index.column_ids.contains(&column_id)
+                index.id == reference.index_id && index.contains_column(column_id)
             })
         });
         if referenced {
@@ -307,24 +302,14 @@ impl TableCatalog {
         keep_index: impl Fn(&IndexMeta) -> bool,
         keep_check: impl Fn(&CheckConstraint, &dyn MetaArena) -> Result<bool, DatabaseError>,
     ) -> Result<DmlTable, DatabaseError> {
-        let mut index_exprs = Vec::with_capacity(self.indexes.len());
-        for &index_meta in self.indexes() {
-            let index = arena.index(index_meta);
-            if matches!(index.ty, IndexType::PrimaryKey { .. }) || !keep_index(index) {
-                continue;
-            }
-            let len = index.column_ids.len();
-            let mut exprs = Vec::with_capacity(len);
-            for i in 0..len {
-                let column_id = arena.index(index_meta).column_ids[i];
-                let (position, column_ref) = self
-                    .get_column_by_id(&column_id)
-                    .ok_or_else(|| DatabaseError::column_not_found(column_id.to_string()))?;
-                let expr = ScalarExpression::column_expr(column_ref, position);
-                exprs.push(arena.alloc_expression(expr));
-            }
-            index_exprs.push((index_meta, exprs));
-        }
+        let indexes = self
+            .indexes()
+            .copied()
+            .filter(|index| {
+                let index = arena.index(*index);
+                !matches!(index.ty, IndexType::PrimaryKey { .. }) && keep_index(index)
+            })
+            .collect();
         let mut checks = Vec::new();
         for check in self.checks() {
             if keep_check(check, arena)? {
@@ -342,7 +327,7 @@ impl TableCatalog {
                 .collect(),
             primary_key_indices: self.primary_key_indices.clone(),
             columns_len: self.columns_len(),
-            index_exprs,
+            indexes,
             checks,
         })
     }
@@ -379,7 +364,7 @@ impl TableCatalog {
     pub(crate) fn add_index_meta(
         &mut self,
         name: String,
-        column_ids: Vec<ColumnId>,
+        columns: Vec<IndexedColumn>,
         value_ty: Vec<IndexValType>,
         ty: IndexType,
         arena: &mut (impl MetaArena + ?Sized),
@@ -397,7 +382,7 @@ impl TableCatalog {
             .unwrap_or(0);
         let index = IndexMeta {
             id: index_id,
-            column_ids,
+            columns,
             table_id: self.id,
             pk_ty: self.primary_key_type.clone(),
             value_ty,
@@ -417,10 +402,10 @@ impl TableCatalog {
     ) -> Result<(), DatabaseError> {
         let single_primary_key = self.primary_keys().len() == 1;
 
-        let mut i = 0;
-        while i < self.columns_len() {
-            let column = self.column_ref(i).unwrap();
-            i += 1;
+        let mut position = 0;
+        while position < self.columns_len() {
+            let column = self.column_ref(position).unwrap();
+            position += 1;
             let col = arena.column(column);
             let col_id = col.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
             if (single_primary_key && col.desc().is_primary()) || !col.desc().is_unique() {
@@ -428,16 +413,20 @@ impl TableCatalog {
             }
             let index_name = format!("uk_{}_index", col.name());
             let value_ty = vec![col.datatype().clone().into()];
-            self.add_index_meta(index_name, vec![col_id], value_ty, IndexType::Unique, arena)?;
+            let columns = vec![IndexedColumn {
+                id: col_id,
+                position: position - 1,
+            }];
+            self.add_index_meta(index_name, columns, value_ty, IndexType::Unique, arena)?;
         }
-        let (primary_keys, pk_value_ty): (Vec<_>, Vec<_>) = self
-            .primary_keys()
-            .iter()
-            .map(|(_, column)| {
-                let column = arena.column(*column);
-                (column.id().unwrap(), column.datatype().clone().into())
-            })
-            .unzip();
+        let mut primary_keys = Vec::with_capacity(self.primary_keys().len());
+        let mut pk_value_ty = Vec::with_capacity(self.primary_keys().len());
+        for &(position, column) in self.primary_keys() {
+            let column = arena.column(column);
+            let id = column.id().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+            primary_keys.push(IndexedColumn { id, position });
+            pk_value_ty.push(column.datatype().clone().into());
+        }
         let pk_index_ty = IndexType::PrimaryKey {
             is_multiple: !single_primary_key,
         };
@@ -450,10 +439,10 @@ impl TableCatalog {
         )?;
 
         for (i, key) in composite_unique_keys.iter().enumerate() {
-            let column_ids = self.column_ids_at(&key.column_positions, arena)?;
+            let columns = self.indexed_columns_at(&key.column_positions, arena)?;
             let name = format!("uk_composite_index_{}", i + 1);
             let value_ty = key.index_val_ty.clone();
-            self.add_index_meta(name, column_ids, value_ty, IndexType::Unique, arena)?;
+            self.add_index_meta(name, columns, value_ty, IndexType::Unique, arena)?;
         }
         for index in indexes {
             self.add_index_def(index, arena)?;
@@ -466,27 +455,29 @@ impl TableCatalog {
         index: &IndexDef,
         arena: &mut (impl MetaArena + ?Sized),
     ) -> Result<IndexMetaRef, DatabaseError> {
-        let column_ids = self.column_ids_at(&index.column_positions, arena)?;
-        let ty = if column_ids.len() == 1 {
+        let columns = self.indexed_columns_at(&index.column_positions, arena)?;
+        let ty = if columns.len() == 1 {
             IndexType::Normal
         } else {
             IndexType::Composite
         };
         let value_ty = index.index_val_ty.clone();
-        self.add_index_meta(index.name.clone(), column_ids, value_ty, ty, arena)
+        self.add_index_meta(index.name.clone(), columns, value_ty, ty, arena)
     }
 
-    fn column_ids_at(
+    fn indexed_columns_at(
         &self,
         positions: &[usize],
         arena: &(impl MetaArena + ?Sized),
-    ) -> Result<Vec<ColumnId>, DatabaseError> {
+    ) -> Result<Vec<IndexedColumn>, DatabaseError> {
         positions
             .iter()
             .map(|&position| {
-                self.column_ref(position)
+                let id = self
+                    .column_ref(position)
                     .and_then(|column| arena.column(column).id())
-                    .ok_or(DatabaseError::InvalidIndex)
+                    .ok_or(DatabaseError::InvalidIndex)?;
+                Ok(IndexedColumn { id, position })
             })
             .collect()
     }

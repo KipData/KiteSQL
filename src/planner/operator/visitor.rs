@@ -819,7 +819,7 @@ pub(crate) mod tests {
             }),
             Operator::CreateIndex(CreateIndexOperator {
                 table_id: 0,
-                columns: vec![column_ref],
+                columns: vec![(column_ref, 0)],
                 index_val_ty: vec![LogicalType::Integer.into()],
                 index_name: "idx".to_string(),
                 if_not_exists: false,

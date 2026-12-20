@@ -21,7 +21,7 @@ use crate::planner::operator::create_index::CreateIndexOperator;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
-use crate::types::index::Index;
+use crate::types::index::{Index, IndexedColumn};
 use crate::types::tuple::Schema;
 use crate::types::value::DataValue;
 
@@ -86,9 +86,9 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateIndex<'a> {
             return Ok(());
         }
 
-        let mut column_ids = Vec::with_capacity(columns.len());
+        let mut indexed_columns = Vec::with_capacity(columns.len());
         let mut column_exprs = Vec::with_capacity(columns.len());
-        for &column in columns {
+        for &(column, table_position) in columns {
             let id = plan_arena
                 .column(column)
                 .id()
@@ -98,7 +98,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateIndex<'a> {
                 .iter()
                 .position(|c| *c == column)
                 .ok_or(DatabaseError::InvalidIndex)?;
-            column_ids.push(id);
+            indexed_columns.push(IndexedColumn {
+                id,
+                position: table_position,
+            });
             column_exprs.push(ScalarExpression::column_expr(column, position));
         }
         let index_id_result = {
@@ -110,7 +113,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for CreateIndex<'a> {
                     plan_arena,
                     table_catalog.name(),
                     index_name.clone(),
-                    column_ids,
+                    indexed_columns,
                     index_val_ty.clone(),
                     *ty,
                     &mut decode,

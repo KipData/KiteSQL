@@ -23,7 +23,6 @@ use crate::types::index::{Index, IndexMeta, IndexType};
 use crate::types::serialize::BytesPool;
 use crate::types::tuple::{Input, TupleId, TupleImpl};
 use crate::types::value::DataValue;
-use crate::types::ColumnId;
 use std::borrow::Cow;
 use std::mem;
 use std::ops::Bound;
@@ -118,12 +117,12 @@ impl<'a> Link<'a> {
             .indexes()
             .map(|index| arena.index(*index))
             .find(|index| index.id == foreign_key.parent_index_id)
-            .filter(|index| index.column_ids.len() == foreign_key.column_ids.len())
+            .filter(|index| index.columns.len() == foreign_key.columns.len())
             .ok_or(DatabaseError::InvalidIndex)?;
         let child_index = child
             .indexes()
             .map(|index| arena.index(*index))
-            .find(|index| index.leads_with(&foreign_key.column_ids))
+            .find(|index| index.leads_with(&foreign_key.columns))
             .ok_or(DatabaseError::InvalidIndex)?;
         Ok(Self {
             foreign_key,
@@ -169,28 +168,34 @@ impl<'a> Link<'a> {
         &'r self,
         row: &'r R,
     ) -> impl Iterator<Item = Value<'r>> + 'r {
-        values(self.child, &self.foreign_key.column_ids, row)
+        let columns = self.foreign_key.columns.iter();
+        columns.map(move |column| Ok(row.column(column.position)))
     }
 
     fn parent_values<'r, R: Input + ?Sized>(
         &'r self,
         row: &'r R,
     ) -> impl Iterator<Item = Value<'r>> + 'r {
-        values(self.parent, &self.parent_index.column_ids, row)
+        let positions = self
+            .parent_index
+            .columns
+            .iter()
+            .map(|column| column.position);
+        positions.map(move |position| Ok(row.column(position)))
     }
 
     fn prefix_values<'r, R: Input + ?Sized>(
         &'r self,
         row: &'r R,
     ) -> impl Iterator<Item = Value<'r>> + 'r {
-        let foreign_key = &self.foreign_key.column_ids;
-        let referenced = self.child_index.column_ids[..foreign_key.len()]
+        let foreign_key = &self.foreign_key.columns;
+        self.child_index.columns[..foreign_key.len()]
             .iter()
             .filter_map(move |leading| {
-                let i = foreign_key.iter().position(|id| id == leading)?;
-                self.parent_index.column_ids.get(i)
-            });
-        values(self.parent, referenced, row)
+                let i = foreign_key.iter().position(|column| column == leading)?;
+                let position = self.parent_index.columns.get(i)?.position;
+                Some(Ok(row.column(position)))
+            })
     }
 
     async fn lock_parent<'v, T: StorageTransaction>(
@@ -275,19 +280,6 @@ fn other_end<'a>(
 
 type Value<'r> = Result<Cow<'r, DataValue>, DatabaseError>;
 
-fn values<'r, R: Input + ?Sized>(
-    table: &'r TableCatalog,
-    column_ids: impl IntoIterator<Item = &'r ColumnId, IntoIter: 'r>,
-    row: &'r R,
-) -> impl Iterator<Item = Value<'r>> + 'r {
-    column_ids.into_iter().map(move |column_id| {
-        let (position, _) = table
-            .get_column_by_id(column_id)
-            .ok_or_else(|| DatabaseError::column_not_found(column_id.to_string()))?;
-        Ok(row.column(position))
-    })
-}
-
 fn has_null<'r>(values: impl Iterator<Item = Value<'r>>) -> Result<bool, DatabaseError> {
     for value in values {
         if value?.is_null() {
@@ -331,7 +323,7 @@ async fn encode_index_key<'v>(
             )
             .await;
     }
-    let tuple_id = if index.column_ids.len() > 1 {
+    let tuple_id = if index.columns.len() > 1 {
         Cow::Owned(DataValue::Tuple(owned(values)?))
     } else {
         values.next().ok_or(DatabaseError::PrimaryKeyNotFound)??
@@ -377,7 +369,7 @@ mod tests {
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::TableCodec;
     use crate::storage::{Storage, StorageTransaction};
-    use crate::types::index::{Index, IndexType};
+    use crate::types::index::{Index, IndexType, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
 
@@ -474,9 +466,13 @@ mod tests {
                 .id;
             let foreign_key = ForeignKeyDef {
                 name: "fk".to_string(),
-                column_ids: columns
+                columns: columns
                     .iter()
-                    .map(|name| *table.get_column_id_by_name(name).unwrap())
+                    .map(|name| {
+                        let id = *table.get_column_id_by_name(name).unwrap();
+                        let (position, _) = table.get_column_by_id(&id).unwrap();
+                        IndexedColumn { id, position }
+                    })
                     .collect(),
                 parent_table: Some((parent.id(), "p".to_string())),
                 parent_index_id,

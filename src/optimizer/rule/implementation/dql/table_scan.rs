@@ -221,7 +221,7 @@ fn unique_eq_row_count(index: &IndexMeta, range: &Range) -> Option<usize> {
             if matches!(index.ty, IndexType::PrimaryKey { .. } | IndexType::Unique) =>
         {
             let value = value.value().ok()?;
-            (value.as_slice().len() == index.column_ids.len() && !value.has_null()).then_some(1)
+            (value.as_slice().len() == index.columns.len() && !value.has_null()).then_some(1)
         }
         Range::SortedRanges(ranges) => ranges.iter().try_fold(0usize, |count, range| {
             unique_eq_row_count(index, range).map(|row_count| count + row_count)

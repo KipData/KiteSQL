@@ -16,7 +16,7 @@ use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::{check_children, check_parents};
-use crate::execution::dml::remove_index_entries;
+use crate::execution::dml::{write_index_entries, IndexWrite};
 #[cfg(feature = "spill")]
 use crate::execution::spill::SpillVec;
 use crate::execution::{
@@ -27,7 +27,6 @@ use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::constraint::CheckConstraint;
-use crate::types::index::Index;
 use crate::types::tuple::{Tuple, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
 use crate::types::value::DataValue;
@@ -179,28 +178,29 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                         Some(&*tuple),
                     )
                     .await?;
-                    remove_index_entries(
+                    write_index_entries(
                         arena,
                         plan_arena,
+                        IndexWrite::Remove,
                         table.table_id,
-                        &table.index_exprs,
+                        &table.indexes,
                         &old,
                         tuple_id,
                     )
                     .await?;
                 }
             }
-            for (index_meta, exprs) in table.index_exprs.iter() {
-                let index_meta = plan_arena.index(*index_meta);
-                let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
-                arena.rewrite(exprs, plan_arena, Some(&*tuple))?;
-                let mut state = arena.local_state(plan_arena);
-                let (values, transaction, table_codec) = state.tuple_transaction_codec_mut();
-                let index = Index::from_meta(index_meta, values);
-                transaction
-                    .add_index(table_codec, table.table_id, index, tuple_id)
-                    .await?;
-            }
+            let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
+            write_index_entries(
+                arena,
+                plan_arena,
+                IndexWrite::Add,
+                table.table_id,
+                &table.indexes,
+                &*tuple,
+                tuple_id,
+            )
+            .await?;
             let mut state = arena.local_state(plan_arena);
             let (transaction, table_codec) = state.transaction_codec_mut();
             transaction

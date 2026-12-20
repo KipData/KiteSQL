@@ -58,7 +58,7 @@ use crate::planner::operator::{CommandType, Operator};
 use crate::planner::MetaArena;
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
 use crate::storage::{Storage, StorageTransaction};
-use crate::types::index::{IndexType, IndexValType};
+use crate::types::index::{IndexType, IndexValType, IndexedColumn};
 use crate::types::value::{DataValue, Utf8Type};
 use crate::types::{CharLengthUnits, ColumnId, LogicalType};
 use std::borrow::Cow;
@@ -779,7 +779,7 @@ where
             .ok_or(DatabaseError::TableNotFound)?;
         table
             .get_column_by_name(column_name)
-            .map(|column| self.arena.column(column).datatype().clone())
+            .map(|(_, column)| self.arena.column(column).datatype().clone())
             .ok_or_else(|| DatabaseError::column_not_found(column_name.to_string()))
     }
 
@@ -1125,16 +1125,11 @@ where
             .map(|index| arena.index(*index))
             .find(|index| {
                 let references = || {
-                    index.column_ids.len() == parent_columns.len()
-                        && index
-                            .column_ids
-                            .iter()
-                            .zip(parent_columns)
-                            .all(|(id, ident)| {
-                                parent_or_self.get_column_by_id(id).is_some_and(|(_, column)| {
-                                    lower_ident(ident) == arena.column(column).name()
-                                })
-                            })
+                    index.columns.len() == parent_columns.len()
+                        && index.columns.iter().zip(parent_columns).all(|(column, ident)| {
+                            let column = parent_or_self.columns().as_slice()[column.position];
+                            lower_ident(ident) == arena.column(column).name()
+                        })
                 };
                 match index.ty {
                     IndexType::PrimaryKey { .. } => parent_columns.is_empty() || references(),
@@ -1148,26 +1143,23 @@ where
                     parent_or_self.name()
                 ))
             })?;
-        if columns.len() != parent_index.column_ids.len() {
+        if columns.len() != parent_index.columns.len() {
             return Err(DatabaseError::InvalidValue(format!(
                 "foreign key `{name}` has {} columns but references {}",
                 columns.len(),
-                parent_index.column_ids.len()
+                parent_index.columns.len()
             )));
         }
-        let mut column_ids = Vec::with_capacity(columns.len());
-        let mut column_positions = Vec::with_capacity(columns.len());
+        let mut indexed_columns = Vec::with_capacity(columns.len());
         let mut value_ty = Vec::with_capacity(columns.len());
-        for (column, parent_id) in columns.iter().zip(&parent_index.column_ids) {
+        for (column, parent_column) in columns.iter().zip(&parent_index.columns) {
             let column = lower_ident(column);
-            let child_column = table
+            let (position, child_column) = table
                 .get_column_by_name(&column)
-                .map(|column| arena.column(column))
                 .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
-            let parent_column = parent_or_self
-                .get_column_by_id(parent_id)
-                .map(|(_, column)| arena.column(column))
-                .ok_or_else(|| DatabaseError::column_not_found(parent_id.to_string()))?;
+            let child_column = arena.column(child_column);
+            let parent_column =
+                arena.column(parent_or_self.columns().as_slice()[parent_column.position]);
             if child_column.datatype() != parent_column.datatype() {
                 return Err(DatabaseError::InvalidValue(format!(
                     "foreign key `{name}`: column `{}` ({}) references `{}`.`{}` ({}) of a different type",
@@ -1181,17 +1173,13 @@ where
             let id = child_column
                 .id()
                 .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
-            let (position, _) = table
-                .get_column_by_id(&id)
-                .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
-            column_ids.push(id);
-            column_positions.push(position);
+            indexed_columns.push(IndexedColumn { id, position });
             value_ty.push(child_column.datatype().clone().into());
         }
         let index = match index {
             _ if table
                 .indexes()
-                .any(|index| arena.index(*index).leads_with(&column_ids)) =>
+                .any(|index| arena.index(*index).leads_with(&indexed_columns)) =>
             {
                 None
             }
@@ -1203,13 +1191,16 @@ where
             }
             Some(index_name) => Some(IndexDef {
                 name: index_name,
-                column_positions,
+                column_positions: indexed_columns
+                    .iter()
+                    .map(|column| column.position)
+                    .collect(),
                 index_val_ty: value_ty,
             }),
         };
         Ok(ForeignKeyDef {
             name,
-            column_ids,
+            columns: indexed_columns,
             parent_table: parent.map(|parent| (parent.id(), parent.name().clone())),
             parent_index_id: parent_index.id,
             index,
@@ -1368,7 +1359,7 @@ where
         let table_id = self.binder.context.table_id(&table_name)?;
         let key_parts = create.columns.iter().map(|index_column| {
             let expr = self.binder.bind_expr(&index_column.expr, self.arena)?;
-            let ScalarExpression::ColumnRef { column, .. } = expr else {
+            let ScalarExpression::ColumnRef { column, position } = expr else {
                 return Err(DatabaseError::UnsupportedStmt(format!(
                     "'CREATE INDEX' by {expr:?}"
                 )));
@@ -1377,7 +1368,7 @@ where
                 self.arena.column(column).datatype().clone(),
                 index_column.prefix_len,
             )?;
-            Ok((column, key_ty))
+            Ok(((column, position), key_ty))
         });
 
         CreateIndexOperator::build(

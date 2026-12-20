@@ -120,12 +120,11 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for AddConstraint<'a> {
                 if let Some(index) = created_index {
                     let meta = plan_arena.index(index);
                     index_values.clear();
-                    for id in &meta.column_ids {
-                        let (position, _) = table
-                            .get_column_by_id(id)
-                            .ok_or_else(|| DatabaseError::column_not_found(id.to_string()))?;
-                        index_values.push(tuple.column(position).into_owned());
-                    }
+                    index_values.extend(
+                        meta.columns
+                            .iter()
+                            .map(|column| tuple.column(column.position).into_owned()),
+                    );
                     let tuple_id = tuple.pk().ok_or(DatabaseError::PrimaryKeyNotFound)?;
                     let (transaction, table_codec) = arena.transaction_codec_mut();
                     transaction

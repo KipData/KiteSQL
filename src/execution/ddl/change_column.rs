@@ -80,7 +80,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for ChangeColumn<'a> {
                 table_catalog
                     .indexes()
                     .map(|index_meta| plan_arena.index(*index_meta))
-                    .find(|index_meta| index_meta.column_ids.contains(&column_id))
+                    .find(|index_meta| index_meta.contains_column(column_id))
                     .map(|index_meta| index_meta.name.clone())
             });
             (

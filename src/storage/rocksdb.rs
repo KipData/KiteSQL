@@ -1320,7 +1320,7 @@ mod test {
             .unwrap()
             .clone();
         let plan_arena = PlanArena::new(kite_sql.state.table_arena());
-        let c1_column = table
+        let (_, c1_column) = table
             .get_column_by_name("c1")
             .ok_or_else(|| DatabaseError::column_not_found("c1"))?;
         let idx_c1 = *table
@@ -1436,15 +1436,13 @@ mod test {
         let cover_mapping = vec![
             plan_arena
                 .index(composite_index)
-                .column_ids
-                .iter()
-                .position(|id| id == &a_id)
+                .column_ids()
+                .position(|id| id == a_id)
                 .unwrap(),
             plan_arena
                 .index(composite_index)
-                .column_ids
-                .iter()
-                .position(|id| id == &b_id)
+                .column_ids()
+                .position(|id| id == b_id)
                 .unwrap(),
         ];
 

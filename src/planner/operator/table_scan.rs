@@ -57,12 +57,11 @@ impl TableScanOperator {
         for index_ref in table_catalog.indexes.iter().copied() {
             let index = arena.index(index_ref);
             let has_prefix = index.has_prefix();
-            let column_ids = index.column_ids.clone();
-            let mut sort_fields = Vec::with_capacity(column_ids.len());
-            for (position, col_id) in column_ids.iter().enumerate() {
-                let (_, column_ref) = table_catalog.get_column_by_id(col_id).ok_or_else(|| {
-                    DatabaseError::column_not_found(format!("index column id: {col_id} not found"))
-                })?;
+            let len = index.columns.len();
+            let mut sort_fields = Vec::with_capacity(len);
+            for position in 0..len {
+                let column = arena.index(index_ref).columns[position];
+                let column_ref = table_catalog.columns().as_slice()[column.position];
                 sort_fields.push(SortField {
                     expr: arena
                         .alloc_expression(ScalarExpression::column_expr(column_ref, position)),

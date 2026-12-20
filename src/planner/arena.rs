@@ -1400,7 +1400,7 @@ mod tests {
     use super::*;
     use crate::catalog::{ColumnCatalog, ColumnDesc};
     use crate::planner::Childrens;
-    use crate::types::index::{IndexMeta, IndexType};
+    use crate::types::index::{IndexMeta, IndexType, IndexedColumn};
     use crate::types::LogicalType;
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
@@ -1592,7 +1592,7 @@ mod tests {
     fn index_meta(name: &str) -> IndexMeta {
         IndexMeta {
             id: 1,
-            column_ids: vec![1],
+            columns: vec![IndexedColumn { id: 1, position: 0 }],
             table_id: 0,
             pk_ty: LogicalType::Integer,
             value_ty: vec![LogicalType::Integer.into()],

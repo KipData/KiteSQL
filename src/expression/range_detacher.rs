@@ -608,7 +608,8 @@ impl RangeColumnMatcher for IndexRangeColumn {
         arena: &A,
     ) -> bool {
         let index = arena.index(self.meta);
-        table_id == index.table_id && index.column_ids.get(self.position) == Some(&column_id)
+        table_id == index.table_id
+            && index.columns.get(self.position).map(|column| column.id) == Some(column_id)
     }
 }
 
@@ -636,7 +637,7 @@ impl<'a, A: MetaArena + ?Sized> RangeDetacher<'a, IndexRangeColumn, A> {
         arena: &'a mut A,
     ) -> Result<Option<Range>, DatabaseError> {
         let index = arena.index(meta);
-        if prefix_len >= index.column_ids.len() {
+        if prefix_len >= index.columns.len() {
             return Ok(None);
         }
         let composite = index.value_ty.len() > 1;
