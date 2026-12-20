@@ -18,7 +18,8 @@ use crate::iter_ext::Itertools;
 use crate::planner::operator::create_table::{IndexDef, UniqueKey};
 use crate::planner::{ExprRef, MetaArena, PlanArena};
 use crate::types::constraint::{
-    CheckConstraint, Constraint, ConstraintId, ForeignKeyConstraint, ForeignKeyRef,
+    CheckConstraint, Constraint, ConstraintId, ForeignKeyAction, ForeignKeyConstraint,
+    ForeignKeyRef,
 };
 use crate::types::index::{
     IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType, IndexedColumn,
@@ -42,6 +43,7 @@ pub struct TableCatalog {
     column_idxs: BTreeMap<String, (ColumnId, usize)>,
     columns: BTreeMap<ColumnId, usize>,
     column_refs: Vec<ColumnRef>,
+    serializers: Vec<TupleValueSerializableImpl>,
     pub(crate) indexes: Vec<IndexMetaRef>,
     constraints: Vec<Constraint>,
     referenced_by: Vec<ForeignKeyRef>,
@@ -171,6 +173,7 @@ impl TableCatalog {
         columns: Vec<IndexedColumn>,
         parent_table_id: TableId,
         parent_index_id: IndexId,
+        on_delete: ForeignKeyAction,
     ) -> &Constraint {
         let id = self.next_constraint_id();
         self.constraints
@@ -180,6 +183,7 @@ impl TableCatalog {
                 columns,
                 parent_table_id,
                 parent_index_id,
+                on_delete,
             }))
     }
 
@@ -320,16 +324,16 @@ impl TableCatalog {
         Ok(DmlTable {
             table_id: self.id,
             columns: self.column_refs.clone(),
-            serializers: self
-                .column_refs
-                .iter()
-                .map(|column| arena.column(*column).datatype().serializable())
-                .collect(),
+            serializers: self.serializers.clone(),
             primary_key_indices: self.primary_key_indices.clone(),
             columns_len: self.columns_len(),
             indexes,
             checks,
         })
+    }
+
+    pub(crate) fn serializers(&self) -> &[TupleValueSerializableImpl] {
+        &self.serializers
     }
 
     /// Add a column to the table catalog.
@@ -355,6 +359,7 @@ impl TableCatalog {
         self.column_idxs
             .insert(col.name().to_string(), (col_id, self.column_refs.len()));
         self.columns.insert(col_id, self.column_refs.len());
+        self.serializers.push(col.datatype().serializable());
         let column_ref = arena.alloc_column(col);
         self.column_refs.push(column_ref);
 
@@ -497,6 +502,7 @@ impl TableCatalog {
             column_idxs: BTreeMap::new(),
             columns: BTreeMap::new(),
             column_refs: vec![],
+            serializers: vec![],
             indexes: vec![],
             constraints: Vec::new(),
             referenced_by: Vec::new(),
@@ -545,6 +551,7 @@ impl TableCatalog {
         let mut column_idxs = BTreeMap::new();
         let mut columns = BTreeMap::new();
         let mut column_refs = Vec::with_capacity(lower_bound);
+        let mut serializers = Vec::with_capacity(lower_bound);
 
         for (i, column_catalog) in column_catalogs.enumerate() {
             let column_id = column_catalog.id().ok_or(DatabaseError::invalid_column(
@@ -553,6 +560,7 @@ impl TableCatalog {
 
             column_idxs.insert(column_catalog.name().to_string(), (column_id, i));
             columns.insert(column_id, i);
+            serializers.push(column_catalog.datatype().serializable());
             column_refs.push(arena.alloc_column(column_catalog));
         }
         let indexes = indexes.map(|index| arena.alloc_index(index)).collect();
@@ -565,6 +573,7 @@ impl TableCatalog {
             column_idxs,
             columns,
             column_refs,
+            serializers,
             indexes,
             constraints,
             referenced_by,

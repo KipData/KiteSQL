@@ -15,7 +15,7 @@
 use crate::catalog::table::DmlTable;
 use crate::catalog::{ColumnRef, TableId};
 use crate::errors::DatabaseError;
-use crate::execution::dml::foreign_key::{check_children, check_parents};
+use crate::execution::dml::foreign_key::{check_children, check_parents, ParentChange};
 use crate::execution::dml::{write_index_entries, IndexWrite};
 #[cfg(feature = "spill")]
 use crate::execution::spill::SpillVec;
@@ -175,7 +175,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                         catalog,
                         catalog.referenced_by(),
                         &old,
-                        Some(&*tuple),
+                        ParentChange::Update(&*tuple),
                     )
                     .await?;
                     write_index_entries(

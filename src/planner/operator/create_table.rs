@@ -15,6 +15,7 @@
 use crate::catalog::{ColumnCatalog, TableId, TableName};
 use crate::iter_ext::Itertools;
 use crate::planner::ExprRef;
+use crate::types::constraint::ForeignKeyAction;
 use crate::types::index::{IndexId, IndexValType, IndexedColumn};
 use kite_sql_serde_macros::ReferenceSerialization;
 use std::fmt;
@@ -61,6 +62,7 @@ pub struct ForeignKeyDef {
     pub parent_table: Option<(TableId, TableName)>,
     pub parent_index_id: IndexId,
     pub index: Option<IndexDef>,
+    pub on_delete: ForeignKeyAction,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]

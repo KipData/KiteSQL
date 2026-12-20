@@ -54,6 +54,13 @@ pub struct ForeignKeyConstraint {
     pub(crate) columns: Vec<IndexedColumn>,
     pub(crate) parent_table_id: TableId,
     pub(crate) parent_index_id: IndexId,
+    pub(crate) on_delete: ForeignKeyAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]
+pub enum ForeignKeyAction {
+    Restrict,
+    Cascade,
 }
 
 impl ForeignKeyConstraint {

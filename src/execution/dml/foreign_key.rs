@@ -18,7 +18,7 @@ use crate::execution::ExecContext;
 use crate::planner::MetaArena;
 use crate::storage::table_codec::TableCodec;
 use crate::storage::{InnerIter, StorageTransaction, TableCache};
-use crate::types::constraint::{ForeignKeyConstraint, ForeignKeyRef};
+use crate::types::constraint::{ForeignKeyAction, ForeignKeyConstraint, ForeignKeyRef};
 use crate::types::index::{Index, IndexMeta, IndexType};
 use crate::types::serialize::BytesPool;
 use crate::types::tuple::{Input, TupleId, TupleImpl};
@@ -56,6 +56,12 @@ where
     Ok(())
 }
 
+pub(crate) enum ParentChange<'a, N: ?Sized> {
+    /// ON DELETE CASCADE adds the children it deletes here.
+    Delete(&'a mut Vec<(TableId, TupleId)>),
+    Update(&'a N),
+}
+
 #[maybe_async]
 pub(crate) async fn check_children<'f, 'a, T, M, N>(
     arena: &mut ExecContext<'_, 'a, '_, T>,
@@ -63,7 +69,7 @@ pub(crate) async fn check_children<'f, 'a, T, M, N>(
     table: &TableCatalog,
     references: impl IntoIterator<Item = &'f ForeignKeyRef>,
     old: &TupleImpl,
-    new: Option<&N>,
+    mut change: ParentChange<'_, N>,
 ) -> Result<(), DatabaseError>
 where
     T: StorageTransaction + 'a,
@@ -77,20 +83,28 @@ where
         if has_null(link.parent_values(old))? {
             continue;
         }
-        if let Some(new) = new {
-            if same(link.parent_values(old), link.parent_values(new))? {
-                continue;
+        let cascaded = match &mut change {
+            ParentChange::Delete(cascaded) => {
+                (link.foreign_key.on_delete == ForeignKeyAction::Cascade).then_some(&mut **cascaded)
             }
-        }
+            ParentChange::Update(new) => {
+                if same(link.parent_values(old), link.parent_values(*new))? {
+                    continue;
+                }
+                None
+            }
+        };
+        let restricts = cascaded.is_none();
         let skipped = link.is_self_reference().then(|| old.pk()).flatten();
         // The scan holds a storage iterator; boxing it keeps every executor future small.
         #[cfg(feature = "async")]
-        let found = Box::pin(link.has_child(transaction, table_codec, old, skipped)).await?;
+        let found =
+            Box::pin(link.has_child(transaction, table_codec, old, skipped, cascaded)).await?;
         #[cfg(not(feature = "async"))]
         let found = link
-            .has_child(transaction, table_codec, old, skipped)
+            .has_child(transaction, table_codec, old, skipped, cascaded)
             .await?;
-        if found {
+        if restricts && found {
             return Err(link.violation());
         }
     }
@@ -220,34 +234,48 @@ impl<'a> Link<'a> {
         table_codec: &mut TableCodec,
         parent: &R,
         skipped: Option<&TupleId>,
+        mut cascaded: Option<&mut Vec<(TableId, TupleId)>>,
     ) -> Result<bool, DatabaseError> {
         let prefix = self.prefix_values(parent);
         encode_index_key(table_codec, self.child.id(), self.child_index, prefix).await?;
         let is_primary = matches!(self.child_index.ty, IndexType::PrimaryKey { .. });
         let pk_ty = self.child.primary_keys_type();
-        let is_match = |key: &[u8], value: &[u8]| {
-            let Some(skipped) = skipped else {
-                return Ok(true);
-            };
+        let child_id = self.child.id();
+        let mut found = false;
+        let visit = |key: &[u8], value: &[u8]| {
+            if skipped.is_none() && cascaded.is_none() {
+                found = true;
+                return Ok(false);
+            }
             let tuple_id = if is_primary {
                 TableCodec::decode_tuple_key(key, pk_ty)?
             } else {
                 TableCodec::decode_index(value)?
             };
-            Ok(tuple_id != *skipped)
+            if Some(&tuple_id) == skipped {
+                return Ok(true);
+            }
+            found = true;
+            match cascaded.as_deref_mut() {
+                Some(cascaded) => {
+                    cascaded.push((child_id, tuple_id));
+                    Ok(true)
+                }
+                None => Ok(false),
+            }
         };
         let [prefix, mut upper] = mem::take(&mut table_codec.buffers);
-        let found = any_with_prefix(
+        let scanned = scan_prefix(
             transaction,
             &prefix,
             prefix_end(&prefix, &mut upper),
             table_codec.bytes_pool(),
-            is_match,
+            visit,
         )
         .await;
         upper.clear();
         table_codec.buffers = [prefix, upper];
-        found
+        scanned.map(|()| found)
     }
 }
 
@@ -334,28 +362,32 @@ async fn encode_index_key<'v>(
 }
 
 #[maybe_async]
-async fn any_with_prefix<T: StorageTransaction>(
+async fn scan_prefix<T: StorageTransaction>(
     transaction: &T,
     prefix: &[u8],
     upper: Bound<&[u8]>,
     pool: &mut BytesPool,
-    is_match: impl Fn(&[u8], &[u8]) -> Result<bool, DatabaseError>,
-) -> Result<bool, DatabaseError> {
+    mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, DatabaseError>,
+) -> Result<(), DatabaseError> {
     let mut iter = transaction
         .range(Bound::Included(prefix), upper, pool)
         .await?;
-    let mut found = false;
+    let mut scanned = Ok(());
     while let Some((key, value)) = iter.try_next().await? {
         if !key.starts_with(prefix) {
             break;
         }
-        if is_match(key, value)? {
-            found = true;
-            break;
+        match visit(key, value) {
+            Ok(true) => (),
+            Ok(false) => break,
+            Err(err) => {
+                scanned = Err(err);
+                break;
+            }
         }
     }
     iter.recycle(pool);
-    Ok(found)
+    scanned
 }
 
 // GRCOV_EXCL_START
@@ -369,6 +401,7 @@ mod tests {
     use crate::planner::{PlanArena, TableArenaCell};
     use crate::storage::table_codec::TableCodec;
     use crate::storage::{Storage, StorageTransaction};
+    use crate::types::constraint::ForeignKeyAction;
     use crate::types::index::{Index, IndexType, IndexedColumn};
     use crate::types::value::DataValue;
     use crate::types::LogicalType;
@@ -477,6 +510,7 @@ mod tests {
                 parent_table: Some((parent.id(), "p".to_string())),
                 parent_index_id,
                 index: None,
+                on_delete: ForeignKeyAction::Restrict,
             };
             transaction.create_foreign_key(table_codec, arena, table, &foreign_key)?;
         }
@@ -518,25 +552,23 @@ mod tests {
 
         let link = link(&child, &parent, &arena)?;
         let parent_row = |x, y| [int(9), int(x), int(y)];
-        assert!(
-            link.has_child(&transaction, &mut table_codec, &parent_row(1, 2)[..], None)
-                .await?
-        );
-        assert!(
-            !link
-                .has_child(&transaction, &mut table_codec, &parent_row(2, 1)[..], None)
-                .await?
-        );
-        assert!(
-            !link
-                .has_child(
-                    &transaction,
-                    &mut table_codec,
-                    &parent_row(1, 2)[..],
-                    Some(&int(1))
-                )
-                .await?
-        );
+        let child_id = int(1);
+        let mut has_child = async |parent: [DataValue; 3], skipped, cascaded| {
+            link.has_child(
+                &transaction,
+                &mut table_codec,
+                &parent[..],
+                skipped,
+                cascaded,
+            )
+            .await
+        };
+        assert!(has_child(parent_row(1, 2), None, None).await?);
+        assert!(!has_child(parent_row(2, 1), None, None).await?);
+        assert!(!has_child(parent_row(1, 2), Some(&child_id), None).await?);
+        let mut cascaded = Vec::new();
+        assert!(has_child(parent_row(1, 2), None, Some(&mut cascaded)).await?);
+        assert_eq!(cascaded, vec![(child.id(), child_id)]);
         Ok(())
     }
 
@@ -557,25 +589,22 @@ mod tests {
 
         let link = link(&keyed, &parent, &arena)?;
         let parent_row = |id| [int(id), int(0), int(0)];
-        assert!(
-            link.has_child(&transaction, &mut table_codec, &parent_row(1)[..], None)
-                .await?
-        );
-        assert!(
-            !link
-                .has_child(&transaction, &mut table_codec, &parent_row(2)[..], None)
-                .await?
-        );
-        assert!(
-            !link
-                .has_child(
-                    &transaction,
-                    &mut table_codec,
-                    &parent_row(1)[..],
-                    Some(&tuple_id)
-                )
-                .await?
-        );
+        let mut has_child = async |parent: [DataValue; 3], skipped, cascaded| {
+            link.has_child(
+                &transaction,
+                &mut table_codec,
+                &parent[..],
+                skipped,
+                cascaded,
+            )
+            .await
+        };
+        assert!(has_child(parent_row(1), None, None).await?);
+        assert!(!has_child(parent_row(2), None, None).await?);
+        assert!(!has_child(parent_row(1), Some(&tuple_id), None).await?);
+        let mut cascaded = Vec::new();
+        assert!(has_child(parent_row(1), None, Some(&mut cascaded)).await?);
+        assert_eq!(cascaded, vec![(keyed.id(), tuple_id.clone())]);
         Ok(())
     }
 

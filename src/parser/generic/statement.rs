@@ -16,6 +16,7 @@ use super::{span, unsupported, Lower};
 use crate::ast;
 use crate::errors::DatabaseError;
 use crate::parser::{ColumnOptionContext, ColumnOptionMapping};
+use crate::types::constraint::ForeignKeyAction;
 use sqlparser::ast::{
     AlterColumnOperation, AlterTableOperation, Assignment, AssignmentTarget, CheckConstraint,
     ColumnDef, ColumnOption, ConstraintReferenceMatchKind, ContextModifier, CopyOption, CopySource,
@@ -398,15 +399,24 @@ impl Lower<'_> {
         foreign_key: ForeignKeyConstraint,
         option_name: Option<Ident>,
     ) -> Result<ast::ForeignKeyConstraint, DatabaseError> {
-        let action_supported = |action: Option<ReferentialAction>| {
+        let restricts = |action: Option<ReferentialAction>| {
             matches!(
                 action,
                 None | Some(ReferentialAction::Restrict | ReferentialAction::NoAction)
             )
         };
-        if !action_supported(foreign_key.on_delete) || !action_supported(foreign_key.on_update) {
+        let on_delete = match foreign_key.on_delete {
+            Some(ReferentialAction::Cascade) => ForeignKeyAction::Cascade,
+            action if restricts(action) => ForeignKeyAction::Restrict,
+            _ => {
+                return Err(unsupported(
+                    "foreign key ON DELETE SET NULL and SET DEFAULT",
+                ))
+            }
+        };
+        if !restricts(foreign_key.on_update) {
             return Err(unsupported(
-                "foreign key actions other than RESTRICT and NO ACTION",
+                "foreign key ON UPDATE actions other than RESTRICT and NO ACTION",
             ));
         }
         if !matches!(
@@ -433,6 +443,7 @@ impl Lower<'_> {
                 .into_iter()
                 .map(|name| self.ident(name))
                 .collect(),
+            on_delete,
         })
     }
 
