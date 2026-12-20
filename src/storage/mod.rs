@@ -29,7 +29,6 @@ use crate::db::{AggFunctions, ScalaFunctions, TableFunctions};
 use crate::errors::DatabaseError;
 use crate::expression::range_detacher::{Range, RangeValue};
 use crate::expression::TypeCast;
-use crate::iter_ext::Itertools;
 use crate::maybe_async::{MaybeSend, MaybeStatic, MaybeSync};
 use crate::optimizer::core::cm_sketch::{
     CountMinSketch, CountMinSketchPage, COUNT_MIN_SKETCH_STORAGE_PAGE_LEN,
@@ -1870,11 +1869,14 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
         let primary_keys = table
             .primary_keys()
             .iter()
-            .map(|&(position, column)| IndexedColumn {
-                id: arena.column(column).id().unwrap(),
-                position,
+            .map(|&(position, column)| {
+                let id = arena
+                    .column(column)
+                    .id()
+                    .ok_or(DatabaseError::PrimaryKeyNotFound)?;
+                Ok(IndexedColumn { id, position })
             })
-            .collect_vec();
+            .collect::<Result<Vec<_>, DatabaseError>>()?;
         let pk_index_ty = IndexType::PrimaryKey {
             is_multiple: primary_keys.len() != 1,
         };
