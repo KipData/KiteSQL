@@ -19,25 +19,25 @@
 //! queries, so nearly every query binds and reaches the optimizer and executor.
 //!
 //! Sizes are bounded (three tables of at most `MAX_ROWS` rows, at most 3-way
-//! joins, at most one uncorrelated subquery per query, no recursive CTEs or
+//! joins, at most one subquery per query, no recursive CTEs or
 //! `numbers()`), so unlike `sql_exec` any panic, sanitizer report, timeout or
 //! OOM is a bug. `Err` results are expected and ignored.
 //!
 //! The WHERE predicate is kept apart from the rest of the query so a later
 //! oracle (e.g. TLP) can re-render the same query with derived predicates.
 //!
-//! Set `KITESQL_FUZZ_DEBUG=1` to print every statement before it runs, e.g.
-//! when reproducing an artifact.
+//! Set `KITESQL_FUZZ_DEBUG=1` to print every statement before it runs, and
+//! the error of each that fails, e.g. when reproducing an artifact.
 
 #![no_main]
 
 use kite_sql::db::{DataBaseBuilder, Database};
 use kite_sql::errors::DatabaseError;
 use kite_sql::storage::lmdb::LmdbStorage;
-use kite_sql::types::tuple::TupleImpl;
 use kite_sql::types::value::DataValue;
 use libfuzzer_sys::arbitrary::{self, Unstructured};
 use libfuzzer_sys::fuzz_target;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::{Display, Write};
 use std::sync::OnceLock;
@@ -109,6 +109,15 @@ const JOINS: &[&str] = &[
     "cross join",
 ];
 const AGGS: &[&str] = &["count", "sum", "min", "max", "avg"];
+const WINDOW_FUNCS: &[&str] = &["row_number", "rank", "dense_rank", "count", "min", "max"];
+const SET_OPS: &[&str] = &[
+    "union all",
+    "union",
+    "intersect",
+    "intersect all",
+    "except",
+    "except all",
+];
 
 /// An aggregate call, kept structured so the TLP oracle can point its argument
 /// at a column of the partitioned derived table.
@@ -142,6 +151,13 @@ enum Body {
     },
 }
 
+struct Window {
+    func: &'static str,
+    arg: Option<usize>,
+    partition: usize,
+    order: Vec<usize>,
+}
+
 /// A generated query. The WHERE predicate is kept apart so the TLP oracle can
 /// re-render the query with derived predicates.
 struct Select {
@@ -152,6 +168,8 @@ struct Select {
     order_by: Option<(usize, bool)>,
     // (limit, offset)
     limit: Option<(usize, Option<usize>)>,
+    window: Option<Window>,
+    set_op: Option<&'static str>,
 }
 
 impl Select {
@@ -165,7 +183,8 @@ impl Select {
                 if *distinct {
                     sql.push_str("distinct ");
                 }
-                aliased(&mut sql, items.iter());
+                let window = self.window_call(|i| items[i].clone());
+                aliased(&mut sql, items.iter().cloned().chain(window));
             }
             Body::Grouped { keys, aggs, having } => {
                 let outputs = keys
@@ -192,6 +211,22 @@ impl Select {
         sql.push_str(&tail);
         sql.push_str(&self.order_limit(with_limit));
         sql
+    }
+
+    fn window_call(&self, item: impl Fn(usize) -> String) -> Option<String> {
+        let Window {
+            func,
+            arg,
+            partition,
+            order,
+        } = self.window.as_ref()?;
+        let arg = arg.map(&item).unwrap_or_default();
+        let mut spec = format!("partition by {}", item(*partition));
+        if !order.is_empty() {
+            let order: Vec<_> = order.iter().map(|&i| item(i)).collect();
+            let _ = write!(spec, " order by {}", order.join(", "));
+        }
+        Some(format!("{func}({arg}) over ({spec})"))
     }
 
     /// ORDER BY / LIMIT over the output columns `c0, c1, ...`.
@@ -230,7 +265,9 @@ impl Select {
                 for (i, item) in items.iter().enumerate() {
                     inner.push(format!("{item} as x{i}"));
                 }
-                aliased(&mut outer, (0..items.len()).map(|i| format!("u.x{i}")));
+                let column = |i| format!("u.x{i}");
+                let window = self.window_call(column);
+                aliased(&mut outer, (0..items.len()).map(column).chain(window));
             }
             Body::Grouped { keys, aggs, having } => {
                 let mut outputs = Vec::new();
@@ -290,6 +327,7 @@ fn aliased(sql: &mut String, exprs: impl Iterator<Item = impl Display>) {
 
 struct Gen<'a, 'b> {
     u: &'b mut Unstructured<'a>,
+    ctes: usize,
     // Remaining subqueries for the current query (KiteSQL rejects some mixes).
     subqueries: u32,
     // KiteSQL only accepts EXISTS / IN subqueries in WHERE.
@@ -386,7 +424,7 @@ impl<'a, 'b> Gen<'a, 'b> {
                 format!("{f}({l}, {r})")
             }
             6 => format!("char_length({})", self.str_expr(scope, next)?),
-            _ => match self.scalar_subquery()? {
+            _ => match self.scalar_subquery(scope)? {
                 Some(subquery) => subquery,
                 None => self.column(scope, Ty::Num)?,
             },
@@ -484,35 +522,39 @@ impl<'a, 'b> Gen<'a, 'b> {
     }
 
     fn single_table(&mut self) -> arbitrary::Result<(String, String)> {
-        let table = self.pick(TABLES)?;
+        let i = self.below(TABLES.len() + self.ctes)?;
+        let table = match TABLES.get(i) {
+            Some(table) => table.to_string(),
+            None => format!("w{}", i - TABLES.len()),
+        };
         let alias = self.alias();
         Ok((format!("{table} as {alias}"), alias))
     }
 
-    /// Uncorrelated `(select agg(expr) from t where p)`.
-    fn scalar_subquery(&mut self) -> arbitrary::Result<Option<String>> {
+    fn scalar_subquery(&mut self, outer: &[String]) -> arbitrary::Result<Option<String>> {
         if !self.take_subquery() {
             return Ok(None);
         }
         let (from, alias) = self.single_table()?;
-        let scope = [alias];
+        let mut scope = vec![alias];
         let agg = self.pick(&["count", "sum", "min", "max"])?;
         let arg = self.num_expr(&scope, 1)?;
         let mut sql = format!("(select {agg}({arg}) from {from}");
         if self.flag(2)? {
+            scope.extend_from_slice(outer);
             let _ = write!(sql, " where {}", self.bool_expr(&scope, 1)?);
         }
         sql.push(')');
         Ok(Some(sql))
     }
 
-    /// Uncorrelated `[not] exists (...)` or `expr [not] in (select ...)`.
     fn subquery_predicate(&mut self, outer: &[String]) -> arbitrary::Result<Option<String>> {
         if !self.in_where || !self.take_subquery() {
             return Ok(None);
         }
         let (from, alias) = self.single_table()?;
-        let scope = [alias];
+        let mut scope = vec![alias];
+        scope.extend_from_slice(outer);
         let predicate = self.bool_expr(&scope, 1)?;
         let not = if self.flag(2)? { "not " } else { "" };
         Ok(Some(if self.flag(2)? {
@@ -620,8 +662,34 @@ impl<'a, 'b> Gen<'a, 'b> {
             }
             Body::Plain { distinct, items }
         };
+        let window = match &body {
+            Body::Plain { items, .. } if self.flag(3)? => {
+                let func = self.pick(WINDOW_FUNCS)?;
+                let arg = match func {
+                    "row_number" | "rank" | "dense_rank" => None,
+                    _ => Some(self.below(items.len())?),
+                };
+                let partition = self.below(items.len())?;
+                let order = if func == "row_number" {
+                    (0..items.len()).collect()
+                } else {
+                    let mut order = Vec::new();
+                    for _ in 0..self.below(3)? {
+                        order.push(self.below(items.len())?);
+                    }
+                    order
+                };
+                Some(Window {
+                    func,
+                    arg,
+                    partition,
+                    order,
+                })
+            }
+            _ => None,
+        };
         let outputs = match &body {
-            Body::Plain { items, .. } => items.len(),
+            Body::Plain { items, .. } => items.len() + usize::from(window.is_some()),
             Body::Grouped { keys, aggs, .. } => keys.len() + aggs.len(),
         };
         let order_by = if self.flag(2)? {
@@ -642,12 +710,19 @@ impl<'a, 'b> Gen<'a, 'b> {
         } else {
             None
         };
+        let set_op = if self.flag(3)? {
+            Some(self.pick(SET_OPS)?)
+        } else {
+            None
+        };
         Ok(Select {
             from,
             predicate,
             body,
             order_by,
             limit,
+            window,
+            set_op,
         })
     }
 
@@ -668,20 +743,56 @@ impl<'a, 'b> Gen<'a, 'b> {
         }
         Ok(statements)
     }
+
+    fn ctes(&mut self) -> arbitrary::Result<String> {
+        self.ctes = self.below(TABLES.len() + 1)?;
+        let mut ctes = Vec::new();
+        for i in 0..self.ctes {
+            let (t, u) = (self.pick(TABLES)?, self.pick(TABLES)?);
+            let (x, y) = (self.alias(), self.alias());
+            let scope = [x.clone()];
+            let body = match self.below(if i == 0 { 5 } else { 6 })? {
+                0 => {
+                    let p = self.without_subqueries(|g| g.bool_expr(&scope, 1))?;
+                    format!("select * from {t} as {x} where {p}")
+                }
+                1 => format!("select distinct * from {t} as {x}"),
+                2 => {
+                    let limit = self.below(MAX_ROWS)?;
+                    format!("select * from {t} as {x} order by {x}.id limit {limit}")
+                }
+                3 => format!("select * from {t} as {x} union all select * from {u} as {y}"),
+                4 => format!("select {x}.* from {t} as {x} join {u} as {y} on {x}.id = {y}.id"),
+                _ => {
+                    let w = self.below(i)?;
+                    let p = self.without_subqueries(|g| g.bool_expr(&scope, 1))?;
+                    format!("select * from w{w} as {x} where {p}")
+                }
+            };
+            ctes.push(format!("w{i} as ({body})"));
+        }
+        Ok(if ctes.is_empty() {
+            String::new()
+        } else {
+            format!("with {} ", ctes.join(", "))
+        })
+    }
 }
 
 fuzz_target!(|data: &[u8]| {
     let mut u = Unstructured::new(data);
     let mut g = Gen {
         u: &mut u,
+        ctes: 0,
         subqueries: 0,
         in_where: false,
         ints_only: false,
         next_alias: 0,
     };
-    let Ok(inserts) = g.inserts() else {
+    let (Ok(inserts), Ok(with)) = (g.inserts(), g.ctes()) else {
         return;
     };
+    WITH.set(with);
     let mut selects = Vec::new();
     for _ in 0..g.below(MAX_QUERIES).unwrap_or(0) + 1 {
         match g.select() {
@@ -690,17 +801,28 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 
-    DB.with(|db| {
+    DB.with_borrow_mut(|db| {
         for table in TABLES {
             run(db, &format!("delete from {table}")).expect("reset fuzz table");
         }
         for sql in &inserts {
             let _ = run(db, sql);
         }
+        for table in TABLES {
+            db.analyze(table).expect("analyze fuzz table");
+        }
         for select in &selects {
             let _ = run(db, &select.render(true, true));
             if let Some(predicate) = &select.predicate {
                 check_tlp(db, select, predicate);
+            }
+            if let Some(op) = select.set_op {
+                check_set_op(
+                    db,
+                    &select.render(false, false),
+                    op,
+                    &select.render(true, false),
+                );
             }
         }
     });
@@ -709,7 +831,8 @@ fuzz_target!(|data: &[u8]| {
 thread_local! {
     // One database per process, reused by every input (tables are emptied
     // before each input).
-    static DB: Database<LmdbStorage> = open_db();
+    static DB: RefCell<Database<LmdbStorage>> = RefCell::new(open_db());
+    static WITH: RefCell<String> = RefCell::default();
 }
 
 fn open_db() -> Database<LmdbStorage> {
@@ -736,13 +859,9 @@ fn open_db() -> Database<LmdbStorage> {
 fn check_tlp(db: &Database<LmdbStorage>, select: &Select, predicate: &str) {
     let base_sql = select.render(false, false);
     let mut base = Vec::new();
-    if for_each_row(db, &base_sql, |row| {
-        base.push(row.iter().cloned().collect())
-    })
-    .is_err()
-    {
+    let Ok(_) = for_each_row(db, &base_sql, |row| base.push(row)) else {
         return;
-    }
+    };
     let order_by = select.order_by.map(|(column, _)| column);
     let tlp_sql = select.render_tlp(predicate, false);
     if let Ok(false) = rows_match(db, &tlp_sql, &base, order_by, 0, base.len()) {
@@ -767,6 +886,55 @@ fn check_tlp(db: &Database<LmdbStorage>, select: &Select, predicate: &str) {
     }
 }
 
+fn check_set_op(db: &Database<LmdbStorage>, left: &str, op: &str, right: &str) {
+    let (Ok(left_counts), Ok(right_counts)) = (row_counts(db, left), row_counts(db, right)) else {
+        return;
+    };
+    let (op, all) = match op.strip_suffix(" all") {
+        Some(op) => (op, true),
+        None => (op, false),
+    };
+    let right_only = right_counts
+        .keys()
+        .filter(|row| !left_counts.contains_key(*row));
+    let mut expected = HashMap::new();
+    for row in left_counts.keys().chain(right_only) {
+        let l = left_counts.get(row).copied().unwrap_or(0);
+        let r = right_counts.get(row).copied().unwrap_or(0);
+        let n = match (op, all) {
+            ("union", true) => l + r,
+            ("union", false) => (l + r).min(1),
+            ("intersect", true) => l.min(r),
+            ("intersect", false) => l.min(r).min(1),
+            (_, true) => l.saturating_sub(r),
+            (_, false) => usize::from(l > 0 && r == 0),
+        };
+        if n > 0 {
+            expected.insert(row, n);
+        }
+    }
+    let all = if all { " all" } else { "" };
+    let sql = format!("select * from ({left}) as l {op}{all} select * from ({right}) as r");
+    let Ok(actual) = row_counts(db, &sql) else {
+        return;
+    };
+    if actual.len() != expected.len() || expected.iter().any(|(row, n)| actual.get(*row) != Some(n))
+    {
+        mismatch("set operation", &[left, right, &sql]);
+    }
+}
+
+fn row_counts(
+    db: &Database<LmdbStorage>,
+    sql: &str,
+) -> Result<HashMap<Vec<DataValue>, usize>, DatabaseError> {
+    let mut counts = HashMap::new();
+    for_each_row(db, sql, |row| {
+        *counts.entry(row).or_default() += 1;
+    })?;
+    Ok(counts)
+}
+
 /// Whether `sql` returns `len` rows taken from `base` (as a multiset) whose
 /// ORDER BY keys equal those of `base[offset..]`, in order.
 fn rows_match(
@@ -783,11 +951,8 @@ fn rows_match(
     }
     let mut matched = true;
     let mut i = offset;
-    let mut key = Vec::new();
     let rows = for_each_row(db, sql, |row| {
-        key.clear();
-        key.extend(row.iter().cloned());
-        let in_base = match remaining.get_mut(key.as_slice()) {
+        let in_base = match remaining.get_mut(row.as_slice()) {
             Some(count) if *count > 0 => {
                 *count -= 1;
                 true
@@ -815,19 +980,28 @@ fn run(db: &Database<LmdbStorage>, sql: &str) -> Result<usize, DatabaseError> {
 fn for_each_row(
     db: &Database<LmdbStorage>,
     sql: &str,
-    mut f: impl FnMut(&TupleImpl),
+    mut f: impl FnMut(Vec<DataValue>),
 ) -> Result<usize, DatabaseError> {
+    let sql = if sql.starts_with("select") {
+        WITH.with_borrow(|with| format!("{with}{sql}"))
+    } else {
+        sql.to_string()
+    };
     // Printed before running so a crashing statement is still visible.
     if debug() {
         eprintln!("{sql};");
     }
-    let mut iter = db.run(sql)?;
     let mut rows = 0;
-    while iter.next_tuple(|_, tuple| f(tuple))?.is_some() {
-        rows += 1;
+    let result = db.run(sql).and_then(|mut iter| {
+        while iter.next_tuple(|_, row| f(row.take_values()))?.is_some() {
+            rows += 1;
+        }
+        iter.done()
+    });
+    if let (true, Err(err)) = (debug(), &result) {
+        eprintln!("-- {err}");
     }
-    iter.done()?;
-    Ok(rows)
+    result.map(|()| rows)
 }
 
 fn debug() -> bool {
