@@ -6,7 +6,8 @@
 # its foreign key columns, and it checks a parent key when the child table is created, where
 # SQLite reports a mismatch when a row is written. A case KiteSQL cannot run yet is kept as a
 # commented-out record under a `TODO(reason)`, rewritten for KiteSQL where it can be, so that
-# supporting the feature only needs uncommenting it.
+# supporting the feature only needs uncommenting it. A case that does not apply to KiteSQL is
+# left out, with a line on why where it would be.
 
 # TODO(ON UPDATE CASCADE): e_fkey-1, a changed parent key reaches its child.
 # statement ok
@@ -31,13 +32,8 @@
 
 # e_fkey-2 and e_fkey-3 test builds that omit foreign keys or triggers; nothing to port.
 #
-# TODO(PRAGMA foreign_keys): e_fkey-4 to e_fkey-6. KiteSQL always enforces foreign keys, so there
-# is no switch to turn them on (e_fkey-4), read (e_fkey-5) or toggle inside a transaction
-# (e_fkey-6).
-# query I
-# pragma foreign_keys
-# ----
-# 0
+# e_fkey-4 to e_fkey-6 test PRAGMA foreign_keys, the switch SQLite keeps foreign keys off with
+# for backwards compatibility; KiteSQL always enforces them.
 
 # e_fkey-7 to e_fkey-10: a track needs its artist unless its artist is NULL, and an artist
 # with tracks stays.
@@ -172,50 +168,8 @@ drop table track
 statement ok
 drop table artist
 
-# TODO(untyped columns): e_fkey-15, a child key equals its parent key by SQLite's comparison
-# rules, so the integer 1, the text '1' and the blob X'31' are different keys. KiteSQL columns
-# have one type each, and a value of another type is cast or rejected on insert.
-# statement ok
-# create table par (p primary key)
-#
-# statement ok
-# create table chi (id int primary key, c references par, index (c))
-#
-# statement ok
-# insert into par values (1), ('1'), (X'31')
-#
-# statement error foreign key constraint
-# insert into chi values (1, '1.0')
-
-# TODO(collation): e_fkey-16, a child key is compared with the collation of its parent key.
-# statement ok
-# create table t1 (a varchar collate nocase primary key)
-#
-# statement ok
-# create table t2 (id int primary key, b varchar references t1, index (b))
-#
-# statement ok
-# insert into t1 values ('oNe')
-#
-# statement ok
-# insert into t2 values (1, 'one'), (2, 'ONE')
-#
-# statement error foreign key constraint
-# update t2 set b = 'two' where id = 1
-
-# TODO(column affinity): e_fkey-17, the affinity of the parent key column applies to a child key
-# before the comparison, so the text '2.0' matches the numeric 2.
-# statement ok
-# create table t1 (a numeric primary key)
-#
-# statement ok
-# create table t2 (id int primary key, b varchar references t1, index (b))
-#
-# statement ok
-# insert into t1 values (1), (2), ('three')
-#
-# statement ok
-# insert into t2 values (1, '2.0')
+# e_fkey-15 to e_fkey-17 compare keys by SQLite's untyped values, collations and column
+# affinity; a KiteSQL column has one type, and no collation.
 
 # e_fkey-18: the parent key is the primary key, a UNIQUE constraint or a UNIQUE index of the
 # parent. KiteSQL checks it when the child table is created, so the parent must exist first.
@@ -261,8 +215,7 @@ drop table t2
 statement ok
 drop table t1
 
-# TODO(collation): a UNIQUE index on the parent key with another collation is no parent key.
-# create unique index t1i on t1 (x collate nocase)
+# The collation case of e_fkey-18 is left out, see e_fkey-15.
 
 statement ok
 create table t1 (id int primary key, x int)
@@ -331,9 +284,7 @@ create table child6 (id int primary key, p int, q int, foreign key (p, q) refere
 statement error the referenced columns are not the primary key or a unique key of `parent`
 create table child7 (id int primary key, r int references parent(c), index (r))
 
-# TODO(collation): child5 references f, whose UNIQUE index uses another collation.
-# create unique index i3 on parent (f collate nocase)
-# create table child5 (id int primary key, o int references parent(f), index (o))
+# child5 of e_fkey-19 is left out: it needs a collation, see e_fkey-15.
 
 statement ok
 insert into parent values (1, 2, 3, 4, 5)
@@ -377,7 +328,7 @@ create table p3 (a int primary key, b int)
 statement error the referenced columns are not the primary key or a unique key of `p3`
 create table c3 (id int primary key, c int references p3(b), d int, index (c))
 
-# TODO(collation): p4 and p5, whose UNIQUE index on the parent key uses another collation.
+# p4 and p5 of e_fkey-20 are left out: they need a collation, see e_fkey-15.
 
 statement ok
 create table p6 (a int primary key, b int)
@@ -472,15 +423,16 @@ drop table c2
 statement ok
 drop table p2
 
-# TODO(child key without an index): e_fkey-24, a child key needs no index, and an index on it
-# need not be UNIQUE.
+# e_fkey-24 creates children without an index; KiteSQL requires one, so finding the children of
+# a parent needs no scan.
+#
 # TODO(parent key in another order): e_fkey-24 also references UNIQUE(y, x) as (x, y), which
 # KiteSQL matches against the columns of a key in their order.
 # statement ok
 # create table parent (id int primary key, x int, y int, unique (y, x))
 #
 # statement ok
-# create table c1 (id int primary key, a int, b int, foreign key (a, b) references parent(x, y))
+# create table c1 (id int primary key, a int, b int, foreign key (a, b) references parent(x, y), index (a, b))
 #
 # statement error foreign key constraint
 # insert into c1 values (1, 1, 2)
@@ -491,9 +443,7 @@ drop table p2
 # statement ok
 # insert into c1 values (1, 1, 2)
 
-# TODO(EXPLAIN QUERY PLAN): e_fkey-25 to e_fkey-27 check SQLite's plans for the lookup of
-# children (`SEARCH track USING COVERING INDEX trackindex`), which KiteSQL's EXPLAIN does not
-# show for a foreign key check.
+# e_fkey-25 to e_fkey-27 check the text of SQLite's query plans for the lookup of children.
 
 # e_fkey-28: the parent and child keys have the same number of columns.
 statement ok
@@ -582,10 +532,7 @@ drop table prince
 statement ok
 drop table king
 
-# TODO(triggers): e_fkey-31.3 to e_fkey-31.5 fix the violation with an AFTER INSERT trigger
-# before the statement ends, inside and outside a transaction.
-# create trigger kt after insert on prince when not exists (select a from king where a = new.c)
-# begin insert into king values (new.c, null); end
+# e_fkey-31.3 to e_fkey-31.5 fix the violation with a trigger; KiteSQL has no triggers.
 
 # TODO(DEFERRABLE): e_fkey-32 to e_fkey-38, a deferred foreign key is checked at COMMIT, and
 # at the RELEASE of a transaction savepoint, rather than after each statement.
@@ -724,11 +671,18 @@ drop table child1
 statement ok
 drop table parent
 
-# TODO(NO ACTION at the end of the statement, triggers): e_fkey-42.1 to e_fkey-42.6, RESTRICT
-# refuses at once, while NO ACTION waits for the end of the statement, after an AFTER UPDATE or
-# AFTER DELETE trigger has fixed the child. KiteSQL checks NO ACTION at once, as RESTRICT.
-# create trigger parent_t after update on parent begin
-#   update child2 set c = new.x where c = old.x; end
+# TODO(NO ACTION at the end of the statement): e_fkey-42.1 to e_fkey-42.6, RESTRICT refuses at
+# once, while NO ACTION waits for the end of the statement. SQLite shows it with triggers that fix
+# the child, which KiteSQL does not have, so this record deletes a child in the same statement.
+# KiteSQL checks NO ACTION at once, as RESTRICT.
+# statement ok
+# create table t (id int primary key, up int references t on delete no action, index (up))
+#
+# statement ok
+# insert into t values (1, null), (2, 1)
+#
+# statement ok
+# delete from t
 
 # TODO(REPLACE deletes): e_fkey-42.7 to e_fkey-42.9, SQLite's REPLACE deletes the conflicting row,
 # so RESTRICT refuses it even when the parent key stays. KiteSQL's REPLACE changes the row in
@@ -882,7 +836,7 @@ drop table p1
 # 5 10
 # NULL NULL
 
-# TODO(SET DEFAULT, collation): e_fkey-49 and e_fkey-50, the default a child key is set to needs
+# TODO(SET DEFAULT): e_fkey-49 and e_fkey-50, the default a child key is set to needs
 # its parent row as well.
 # statement ok
 # create table artist (artistid int primary key, artistname varchar)
@@ -899,14 +853,12 @@ drop table p1
 # statement error foreign key constraint
 # delete from artist where artistname = 'Sammy Davis Jr.'
 
-# TODO(SET DEFAULT, triggers): e_fkey-51, the steps of an UPDATE or DELETE of a parent run in
-# order: BEFORE triggers, local constraints, the change of the parent row, the foreign key
-# actions, AFTER triggers.
+# e_fkey-51 orders triggers around the foreign key actions; KiteSQL has no triggers.
 
-# TODO(ON UPDATE CASCADE, collation, column affinity): e_fkey-52, an ON UPDATE action runs only
-# when the new parent key is distinct from the old one, by the collation and affinity of the key.
+# TODO(ON UPDATE CASCADE): e_fkey-52, an ON UPDATE action runs only when the new parent key
+# differs from the old one. SQLite also compares by collation and affinity, see e_fkey-15.
 # statement ok
-# create table zeus (a varchar collate nocase, b varchar, primary key (a, b))
+# create table zeus (a varchar, b varchar, primary key (a, b))
 #
 # statement ok
 # create table apollo (id int primary key, c varchar, d varchar, foreign key (c, d) references zeus on update cascade, index (c, d))
@@ -915,15 +867,15 @@ drop table p1
 # insert into zeus values ('abc', 'xyz')
 #
 # statement ok
-# insert into apollo values (1, 'ABC', 'xyz')
+# insert into apollo values (1, 'abc', 'xyz')
 #
 # statement ok
-# update zeus set a = 'aBc'
+# update zeus set a = '1', b = '1'
 #
 # query TT
 # select c, d from apollo
 # ----
-# ABC xyz
+# 1 1
 
 # TODO(ON UPDATE SET NULL): e_fkey-53, setting a parent key to the value it has runs no action.
 # statement ok
@@ -987,7 +939,7 @@ create table t1 (a int primary key, b int, foreign key (c, b) references t2(d), 
 # TODO(ON UPDATE CASCADE): e_fkey-56, a RENAME of a parent keeps its foreign keys, checked with
 # an UPDATE that cascades; the RENAME itself is covered by constraint.slt.
 
-# TODO(DROP TABLE runs the foreign key actions, SET NULL, SET DEFAULT, triggers): e_fkey-57, a
+# TODO(DROP TABLE runs the foreign key actions, SET NULL, SET DEFAULT): e_fkey-57, a
 # DROP TABLE of a parent first deletes its rows, which runs the foreign key actions but no
 # trigger. KiteSQL refuses to drop a table a foreign key references, see e_fkey-58.
 
@@ -1021,9 +973,7 @@ drop table p
 # TODO(DEFERRABLE): e_fkey-59, a DROP TABLE that violates a deferred foreign key fails at COMMIT
 # until the violation is fixed.
 
-# TODO(PRAGMA foreign_keys): e_fkey-60 and e_fkey-61, the foreign key mismatches of an implicit
-# DELETE of DROP TABLE are ignored, and DROP TABLE and ALTER TABLE treat foreign keys specially
-# only when they are on.
+# e_fkey-60 and e_fkey-61 test PRAGMA foreign_keys, see e_fkey-4.
 
 # e_fkey-62: MATCH SIMPLE, where a child key with a NULL column needs no parent. MATCH FULL
 # and PARTIAL are rejected rather than parsed and ignored.
@@ -1062,8 +1012,7 @@ set constraints all deferred
 # for all when it is created.
 # create table cd (id int primary key, c int, d int, foreign key (c, d) references p deferrable initially deferred, index (c, d))
 
-# e_fkey-63: ON DELETE CASCADE runs down a chain of tables; SQLite limits it to the trigger depth
-# with a chain of SQLITE_MAX_TRIGGER_DEPTH tables.
+# e_fkey-63: ON DELETE CASCADE runs down a chain of tables.
 statement ok
 create table t0 (a int primary key, b int)
 
@@ -1108,8 +1057,8 @@ drop table t1
 statement ok
 drop table t0
 
-# TODO(cascade depth limit): e_fkey-63.1.2 and e_fkey-63.1.4, a chain deeper than the limit fails
-# with `triggers nested too deep`; KiteSQL cascades with a loop and has no limit.
+# e_fkey-63.1.2 and e_fkey-63.1.4 fail a chain deeper than SQLite's trigger depth; KiteSQL
+# cascades with a loop, so a deep chain needs no limit.
 # TODO(ON UPDATE CASCADE): e_fkey-63.2, the same for ON UPDATE CASCADE.
 
 # e_fkey-64: ON DELETE CASCADE follows a self reference down a chain.
