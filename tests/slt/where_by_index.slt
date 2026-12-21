@@ -740,3 +740,47 @@ Projection [cast_b.id] [Project => (Sort Option: Follow)] TableScan cast_b -> [c
 
 statement ok
 drop table cast_b;
+
+# A sign or NOT over the column is no range of the column: `-id in (-1)` is `-id = -1`, which
+# no rewrite turns into `id = 1`, so it must not scan `id = -1`.
+statement ok
+create table neg_t(id int primary key, v int);
+
+statement ok
+insert into neg_t values (0, 0), (1, -1), (2, -2), (3, -3);
+
+query I
+select id from neg_t where -id in (-1);
+----
+1
+
+query I rowsort
+select id from neg_t where not (-id in (-1));
+----
+0
+2
+3
+
+query I
+select id from neg_t where +id in (1);
+----
+1
+
+query II rowsort
+select x.id, y.id from neg_t x join neg_t y on y.id = -x.v;
+----
+0 0
+1 1
+2 2
+3 3
+
+query II rowsort
+select x.id, y.id from neg_t x join neg_t y on -y.id = x.v;
+----
+0 0
+1 1
+2 2
+3 3
+
+statement ok
+drop table neg_t;

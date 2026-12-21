@@ -633,7 +633,12 @@ impl ExprRef {
         match arena.expression(self) {
             ScalarExpression::ColumnRef { column, position } => Some((*column, *position)),
             ScalarExpression::Alias { expr, .. } => expr.unpack_bound_col(arena, is_deep),
-            ScalarExpression::Unary { expr, .. } => expr.unpack_bound_col(arena, is_deep),
+            // `-col` and `not col` are not `col`, so only `+col` reaches the column.
+            ScalarExpression::Unary {
+                op: UnaryOperator::Plus,
+                expr,
+                ..
+            } => expr.unpack_bound_col(arena, is_deep),
             ScalarExpression::Binary {
                 left_expr,
                 right_expr,
