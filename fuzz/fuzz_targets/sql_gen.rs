@@ -32,13 +32,16 @@
 #![no_main]
 
 use kite_sql::db::{DataBaseBuilder, Database};
-use kite_sql::errors::DatabaseError;
 use kite_sql::storage::lmdb::LmdbStorage;
 use kite_sql::types::value::DataValue;
 use libfuzzer_sys::arbitrary::{self, Unstructured};
 use libfuzzer_sys::fuzz_target;
+use rusqlite::functions::FunctionFlags;
+use rusqlite::types::ValueRef;
+use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::error::Error;
 use std::fmt::{Display, Write};
 use std::sync::OnceLock;
 
@@ -98,8 +101,8 @@ const INT_LITERALS: &[&str] = &["null", "0", "1", "2", "-1", "3", "2147483647"];
 const LIKE_PATTERNS: &[&str] = &["'a%'", "'%b'", "'_'", "'%'", "''", "'a_'"];
 
 const CMP_OPS: &[&str] = &["=", "<>", "<", "<=", ">", ">="];
-const ARITH_OPS: &[&str] = &["+", "-", "*", "/", "%"];
-// `/` always yields a double.
+// `/` always yields a double, and `%` takes integers, as in SQLite.
+const ARITH_OPS: &[&str] = &["+", "-", "*", "/"];
 const INT_ARITH_OPS: &[&str] = &["+", "-", "*", "%"];
 const JOINS: &[&str] = &[
     "inner join",
@@ -407,7 +410,11 @@ impl<'a, 'b> Gen<'a, 'b> {
                 };
                 let op = self.pick(ops)?;
                 let r = self.num_expr(scope, next)?;
-                format!("({l} {op} {r})")
+                match op {
+                    // SQLite divides integers as integers.
+                    "/" => format!("(cast({l} as double) / {r})"),
+                    _ => format!("({l} {op} {r})"),
+                }
             }
             // The space matters: `--1` would start a comment.
             3 => format!("(- {})", self.num_expr(scope, next)?),
@@ -541,7 +548,10 @@ impl<'a, 'b> Gen<'a, 'b> {
         let arg = self.num_expr(&scope, 1)?;
         let mut sql = format!("(select {agg}({arg}) from {from}");
         if self.flag(2)? {
-            scope.extend_from_slice(outer);
+            // KiteSQL correlates a scalar subquery only in the SELECT list.
+            if !self.in_where {
+                scope.extend_from_slice(outer);
+            }
             let _ = write!(sql, " where {}", self.bool_expr(&scope, 1)?);
         }
         sql.push(')');
@@ -561,7 +571,7 @@ impl<'a, 'b> Gen<'a, 'b> {
             format!("({not}exists (select 1 from {from} where {predicate}))")
         } else {
             let e = self.num_expr(outer, 1)?;
-            let column = self.column(&scope, Ty::Num)?;
+            let column = self.column(&scope[..1], Ty::Num)?;
             format!("({e} {not}in (select {column} from {from} where {predicate}))")
         }))
     }
@@ -802,50 +812,177 @@ fuzz_target!(|data: &[u8]| {
     }
 
     DB.with_borrow_mut(|db| {
-        for table in TABLES {
-            run(db, &format!("delete from {table}")).expect("reset fuzz table");
-        }
-        for sql in &inserts {
-            let _ = run(db, sql);
-        }
-        for table in TABLES {
-            db.analyze(table).expect("analyze fuzz table");
-        }
-        for select in &selects {
-            let _ = run(db, &select.render(true, true));
-            if let Some(predicate) = &select.predicate {
-                check_tlp(db, select, predicate);
+        SQLITE.with(|sqlite| {
+            for table in TABLES {
+                let sql = format!("delete from {table}");
+                run(&*db, &sql).expect("reset fuzz table");
+                run(sqlite, &sql).expect("reset sqlite table");
             }
-            if let Some(op) = select.set_op {
-                check_set_op(
-                    db,
-                    &select.render(false, false),
-                    op,
-                    &select.render(true, false),
-                );
+            // Only rows KiteSQL keeps go to SQLite; if SQLite then rejects one, the
+            // tables differ and results are not compared.
+            let mut same_rows = true;
+            for sql in &inserts {
+                if run(&*db, sql).is_ok() {
+                    same_rows &= run(sqlite, sql).is_ok();
+                }
             }
-        }
+            for table in TABLES {
+                db.0.analyze(table).expect("analyze fuzz table");
+            }
+            let db = &*db;
+            for select in &selects {
+                let _ = run(db, &select.render(true, true));
+                if same_rows {
+                    check_same(db, sqlite, &select.render(true, false));
+                }
+                if let Some(predicate) = &select.predicate {
+                    check_tlp(db, select, predicate);
+                }
+                if let Some(op) = select.set_op {
+                    check_set_op(
+                        db,
+                        &select.render(false, false),
+                        op,
+                        &select.render(true, false),
+                    );
+                }
+            }
+        })
     });
 });
 
 thread_local! {
     // One database per process, reused by every input (tables are emptied
     // before each input).
-    static DB: RefCell<Database<LmdbStorage>> = RefCell::new(open_db());
+    static DB: RefCell<KiteSql> = RefCell::new(KiteSql::open());
+    static SQLITE: Sqlite = Sqlite::open();
     static WITH: RefCell<String> = RefCell::default();
 }
 
-fn open_db() -> Database<LmdbStorage> {
-    let path = std::env::temp_dir().join(format!("kitesql-fuzz-sql_gen-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    let mut db = DataBaseBuilder::path(path)
-        .lmdb_no_sync(true)
-        .build_lmdb()
-        .expect("lmdb database");
-    for ddl in SCHEMA {
-        db.ddl(ddl).expect("fixed fuzz schema");
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum Value {
+    Null,
+    Int(i64),
+    Real(String),
+    Text(String),
+}
+
+impl Value {
+    fn real(value: f64) -> Self {
+        if value.fract() == 0.0 && value.abs() < 9.0e18 {
+            Value::Int(value as i64)
+        } else {
+            Value::Real(format!("{value:.9e}"))
+        }
     }
-    db
+}
+
+impl From<DataValue> for Value {
+    fn from(value: DataValue) -> Self {
+        match value {
+            DataValue::Null => Value::Null,
+            DataValue::Boolean(value) => Value::Int(value.into()),
+            DataValue::Int8(value) => Value::Int(value.into()),
+            DataValue::Int16(value) => Value::Int(value.into()),
+            DataValue::Int32(value) => Value::Int(value.into()),
+            DataValue::Int64(value) => Value::Int(value),
+            DataValue::Float32(value) => Value::real(value.0.into()),
+            DataValue::Float64(value) => Value::real(value.0),
+            DataValue::Utf8 { value, .. } => Value::Text(value.to_string()),
+            value => Value::Text(value.to_string()),
+        }
+    }
+}
+
+impl From<ValueRef<'_>> for Value {
+    fn from(value: ValueRef<'_>) -> Self {
+        match value {
+            ValueRef::Null => Value::Null,
+            ValueRef::Integer(value) => Value::Int(value),
+            ValueRef::Real(value) => Value::real(value),
+            ValueRef::Text(text) | ValueRef::Blob(text) => {
+                Value::Text(String::from_utf8_lossy(text).into_owned())
+            }
+        }
+    }
+}
+
+trait Engine {
+    fn run(&self, sql: &str, f: &mut dyn FnMut(Vec<Value>)) -> Result<(), Box<dyn Error>>;
+}
+
+struct KiteSql(Database<LmdbStorage>);
+
+impl KiteSql {
+    fn open() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("kitesql-fuzz-sql_gen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut db = DataBaseBuilder::path(path)
+            .lmdb_no_sync(true)
+            .build_lmdb()
+            .expect("lmdb database");
+        for ddl in SCHEMA {
+            db.ddl(ddl).expect("fixed fuzz schema");
+        }
+        KiteSql(db)
+    }
+}
+
+impl Engine for KiteSql {
+    fn run(&self, sql: &str, f: &mut dyn FnMut(Vec<Value>)) -> Result<(), Box<dyn Error>> {
+        let mut iter = self.0.run(sql)?;
+        while iter
+            .next_tuple(|_, row| f(row.take_values().into_iter().map(Value::from).collect()))?
+            .is_some()
+        {}
+        Ok(iter.done()?)
+    }
+}
+
+/// SQLite, the reference engine KiteSQL's results are compared with.
+struct Sqlite(Connection);
+
+impl Sqlite {
+    fn open() -> Self {
+        let sqlite = Connection::open_in_memory().expect("sqlite database");
+        for ddl in SCHEMA {
+            sqlite
+                .execute(ddl, [])
+                .expect("fixed fuzz schema in sqlite");
+        }
+        // KiteSQL's LIKE and `char_length`.
+        sqlite
+            .pragma_update(None, "case_sensitive_like", true)
+            .expect("case sensitive LIKE");
+        sqlite
+            .create_scalar_function(
+                "char_length",
+                1,
+                FunctionFlags::SQLITE_DETERMINISTIC,
+                |ctx| {
+                    Ok(ctx
+                        .get::<Option<String>>(0)?
+                        .map(|s| s.chars().count() as i64))
+                },
+            )
+            .expect("char_length in sqlite");
+        Sqlite(sqlite)
+    }
+}
+
+impl Engine for Sqlite {
+    fn run(&self, sql: &str, f: &mut dyn FnMut(Vec<Value>)) -> Result<(), Box<dyn Error>> {
+        let mut statement = self.0.prepare(sql)?;
+        let columns = statement.column_count();
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            f((0..columns)
+                .map(|i| row.get_ref(i).map(Value::from))
+                .collect::<Result<_, _>>()?);
+        }
+        Ok(())
+    }
 }
 
 /// TLP oracle (ternary logic partitioning), see [`Select::render_tlp`]: the
@@ -856,7 +993,7 @@ fn open_db() -> Database<LmdbStorage> {
 ///
 /// Only the base result is kept; the other queries are checked against it as
 /// they are read.
-fn check_tlp(db: &Database<LmdbStorage>, select: &Select, predicate: &str) {
+fn check_tlp(db: &impl Engine, select: &Select, predicate: &str) {
     let base_sql = select.render(false, false);
     let mut base = Vec::new();
     let Ok(_) = for_each_row(db, &base_sql, |row| base.push(row)) else {
@@ -865,7 +1002,7 @@ fn check_tlp(db: &Database<LmdbStorage>, select: &Select, predicate: &str) {
     let order_by = select.order_by.map(|(column, _)| column);
     let tlp_sql = select.render_tlp(predicate, false);
     if let Ok(false) = rows_match(db, &tlp_sql, &base, order_by, 0, base.len()) {
-        mismatch("rows or ORDER BY keys", &[&base_sql, &tlp_sql]);
+        mismatch("TLP rows or ORDER BY keys", &[&base_sql, &tlp_sql]);
     }
 
     let Some((limit, offset)) = select.limit else {
@@ -881,12 +1018,12 @@ fn check_tlp(db: &Database<LmdbStorage>, select: &Select, predicate: &str) {
         select.render_tlp(predicate, true),
     ] {
         if let Ok(false) = rows_match(db, &sql, &base, order_by, offset, expected) {
-            mismatch("LIMIT", &[&base_sql, &sql]);
+            mismatch("TLP LIMIT", &[&base_sql, &sql]);
         }
     }
 }
 
-fn check_set_op(db: &Database<LmdbStorage>, left: &str, op: &str, right: &str) {
+fn check_set_op(db: &impl Engine, left: &str, op: &str, right: &str) {
     let (Ok(left_counts), Ok(right_counts)) = (row_counts(db, left), row_counts(db, right)) else {
         return;
     };
@@ -924,10 +1061,7 @@ fn check_set_op(db: &Database<LmdbStorage>, left: &str, op: &str, right: &str) {
     }
 }
 
-fn row_counts(
-    db: &Database<LmdbStorage>,
-    sql: &str,
-) -> Result<HashMap<Vec<DataValue>, usize>, DatabaseError> {
+fn row_counts(db: &impl Engine, sql: &str) -> Result<HashMap<Vec<Value>, usize>, Box<dyn Error>> {
     let mut counts = HashMap::new();
     for_each_row(db, sql, |row| {
         *counts.entry(row).or_default() += 1;
@@ -938,14 +1072,14 @@ fn row_counts(
 /// Whether `sql` returns `len` rows taken from `base` (as a multiset) whose
 /// ORDER BY keys equal those of `base[offset..]`, in order.
 fn rows_match(
-    db: &Database<LmdbStorage>,
+    db: &impl Engine,
     sql: &str,
-    base: &[Vec<DataValue>],
+    base: &[Vec<Value>],
     order_by: Option<usize>,
     offset: usize,
     len: usize,
-) -> Result<bool, DatabaseError> {
-    let mut remaining: HashMap<&[DataValue], usize> = HashMap::new();
+) -> Result<bool, Box<dyn Error>> {
+    let mut remaining: HashMap<&[Value], usize> = HashMap::new();
     for row in base {
         *remaining.entry(row.as_slice()).or_default() += 1;
     }
@@ -967,36 +1101,54 @@ fn rows_match(
     Ok(matched && rows == len)
 }
 
+/// Differential oracle: `db` and the reference engine must return the same
+/// rows for `sql`, as multisets. Skipped when either errors, as on overflow,
+/// which SQLite turns into a REAL instead.
+fn check_same(db: &impl Engine, reference: &impl Engine, sql: &str) {
+    let (Ok(rows), Ok(expected)) = (row_counts(db, sql), row_counts(reference, sql)) else {
+        return;
+    };
+    if rows != expected {
+        let (mut rows, mut expected) = (Vec::from_iter(rows), Vec::from_iter(expected));
+        rows.sort();
+        expected.sort();
+        let results = format!("got: {rows:?}\n  expected: {expected:?}");
+        mismatch("reference engine", &[sql, &results]);
+    }
+}
+
 fn mismatch(what: &str, sqls: &[&str]) -> ! {
-    panic!("TLP mismatch: {what}\n  {};", sqls.join(";\n  "))
+    panic!("{what} mismatch\n  {};", sqls.join(";\n  "))
 }
 
 /// Runs `sql` to completion.
-fn run(db: &Database<LmdbStorage>, sql: &str) -> Result<usize, DatabaseError> {
+fn run(db: &impl Engine, sql: &str) -> Result<usize, Box<dyn Error>> {
     for_each_row(db, sql, |_| {})
 }
 
 /// Runs `sql` to completion, passing every row to `f`; returns the row count.
-fn for_each_row(
-    db: &Database<LmdbStorage>,
-    sql: &str,
-    mut f: impl FnMut(Vec<DataValue>),
-) -> Result<usize, DatabaseError> {
-    let sql = if sql.starts_with("select") {
+fn with_ctes(sql: &str) -> String {
+    if sql.starts_with("select") {
         WITH.with_borrow(|with| format!("{with}{sql}"))
     } else {
         sql.to_string()
-    };
+    }
+}
+
+fn for_each_row(
+    db: &impl Engine,
+    sql: &str,
+    mut f: impl FnMut(Vec<Value>),
+) -> Result<usize, Box<dyn Error>> {
+    let sql = with_ctes(sql);
     // Printed before running so a crashing statement is still visible.
     if debug() {
         eprintln!("{sql};");
     }
     let mut rows = 0;
-    let result = db.run(sql).and_then(|mut iter| {
-        while iter.next_tuple(|_, row| f(row.take_values()))?.is_some() {
-            rows += 1;
-        }
-        iter.done()
+    let result = db.run(&sql, &mut |row| {
+        rows += 1;
+        f(row)
     });
     if let (true, Err(err)) = (debug(), &result) {
         eprintln!("-- {err}");
