@@ -39,6 +39,9 @@ FUZZ_PASS_EXIT_sql_exec = 70
 # sql_gen: bounded generated queries, so crashes, timeouts and OOMs all fail.
 FUZZ_ARGS_sql_gen = -max_len=4096
 FUZZ_PASS_EXIT_sql_gen = 0
+# fk_dml: bounded generated DML over foreign keys, so crashes, timeouts and OOMs all fail.
+FUZZ_ARGS_fk_dml = -max_len=1024
+FUZZ_PASS_EXIT_fk_dml = 0
 MIRI_TOOLCHAIN ?= nightly-2026-10-04
 MIRI_FEATURES ?= spill,decimal,lmdb
 MIRI_TESTS ?= types::tuple:: execution::test::
@@ -116,7 +119,7 @@ codecov-html:
 		$(GRCOV) . --binary-path \"$${CARGO_TARGET_DIR:-target}/debug\" -s . -t html $(COVERAGE_REPORT_ARGS) -o '$(COVERAGE_HTML_DIR)'"
 	@echo "Coverage report: $(COVERAGE_HTML_DIR)/index.html"
 
-## Run fuzz target FUZZ_TARGET (sql_exec | sql_gen) for FUZZ_TIME seconds
+## Run fuzz target FUZZ_TARGET (sql_exec | sql_gen | fk_dml) for FUZZ_TIME seconds
 ## (needs a nightly toolchain and cargo-fuzz). The binary is run directly because
 ## `cargo fuzz run` turns every non-zero exit into a failure.
 fuzz:
