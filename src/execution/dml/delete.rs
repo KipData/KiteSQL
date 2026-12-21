@@ -120,6 +120,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
                 let foreign_key = child
                     .foreign_key(foreign_key)
                     .ok_or(DatabaseError::TableNotFound)?;
+
                 if foreign_key.on_delete == ForeignKeyAction::Cascade {
                     delete_row(arena, plan_arena, child, &row, &mut cascaded).await?;
                 } else {
