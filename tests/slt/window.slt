@@ -153,3 +153,34 @@ window named_window as (partition by k)
 
 statement ok
 drop table window_test
+
+# The Sort under a window reads the same columns as the window; column pruning shifts each once.
+statement ok
+create table window_pruned(id int primary key, a int, c varchar)
+
+statement ok
+insert into window_pruned values (0, 1, 'a'), (1, 2, 'a'), (2, 2, 'b')
+
+query TI rowsort
+select c, count(a) over (partition by c) from window_pruned
+----
+a 2
+a 2
+b 1
+
+query TI rowsort
+select c, count(*) over (partition by c) from window_pruned
+----
+a 2
+a 2
+b 1
+
+query TI rowsort
+select distinct c, row_number() over (order by c, id) from window_pruned
+----
+a 1
+a 2
+b 3
+
+statement ok
+drop table window_pruned
