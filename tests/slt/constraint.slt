@@ -390,8 +390,15 @@ delete from emp where id = 1
 statement ok
 delete from emp where id = 2
 
+# A row that references itself is its own child once its key changes under the reference.
+statement error foreign key constraint: `emp_fk_1` is violated
+update emp set id = 6 where id = 1
+
 statement ok
-delete from emp where id = 1
+update emp set id = 6, manager = 6 where id = 1
+
+statement ok
+delete from emp where id = 6
 
 statement error
 create table bad (id int primary key, u int references users(nope), index (u))

@@ -1,0 +1,1085 @@
+# Foreign key cases ported from SQLite's test/e_fkey.test, which tests the statements of
+# https://www.sqlite.org/foreignkeys.html; an `e_fkey-N` comment names the case, in the order of
+# the original.
+#
+# KiteSQL needs typed columns, a primary key in every table and an index of the child led by
+# its foreign key columns, and it checks a parent key when the child table is created, where
+# SQLite reports a mismatch when a row is written. A case KiteSQL cannot run yet is kept as a
+# commented-out record under a `TODO(reason)`, rewritten for KiteSQL where it can be, so that
+# supporting the feature only needs uncommenting it. A case that does not apply to KiteSQL is
+# left out, with a line on why where it would be.
+
+# TODO(ON UPDATE CASCADE): e_fkey-1, a changed parent key reaches its child.
+# statement ok
+# create table p (i varchar primary key)
+#
+# statement ok
+# create table c (id int primary key, j varchar references p on update cascade, index (j))
+#
+# statement ok
+# insert into p values ('hello')
+#
+# statement ok
+# insert into c values (1, 'hello')
+#
+# statement ok
+# update p set i = 'world'
+#
+# query T
+# select j from c
+# ----
+# world
+
+# e_fkey-2 and e_fkey-3 test builds that omit foreign keys or triggers; nothing to port.
+#
+# e_fkey-4 to e_fkey-6 test PRAGMA foreign_keys, the switch SQLite keeps foreign keys off with
+# for backwards compatibility; KiteSQL always enforces them.
+
+# e_fkey-7 to e_fkey-10: a track needs its artist unless its artist is NULL, and an artist
+# with tracks stays.
+statement ok
+create table artist (artistid int primary key, artistname varchar)
+
+statement ok
+create table track (trackid int primary key, trackname varchar, trackartist int, foreign key (trackartist) references artist(artistid), index (trackartist))
+
+statement error foreign key constraint: `track_fk_1` is violated
+insert into track values (1, 'track 1', 1)
+
+statement ok
+insert into artist values (2, 'artist 1')
+
+statement error foreign key constraint: `track_fk_1` is violated
+insert into track values (1, 'track 1', 1)
+
+statement ok
+insert into track values (1, 'track 1', 2)
+
+statement error foreign key constraint: `track_fk_1` is violated
+delete from artist where artistid = 2
+
+statement ok
+delete from track where trackartist = 2
+
+statement ok
+delete from artist where artistid = 2
+
+statement ok
+insert into track values (1, 'track 1', null), (2, 'track 2', null)
+
+query I
+select count(*) from artist
+----
+0
+
+statement error foreign key constraint: `track_fk_1` is violated
+update track set trackartist = 5 where trackid = 1
+
+statement ok
+insert into artist values (5, 'artist 5')
+
+statement ok
+update track set trackartist = 5 where trackid = 1
+
+statement error foreign key constraint: `track_fk_1` is violated
+delete from artist where artistid = 5
+
+statement ok
+update track set trackartist = null where trackid = 1
+
+statement ok
+delete from artist where artistid = 5
+
+# e_fkey-11: every child key is NULL or has its parent. SQLite checks it after 500 random
+# INSERT, UPDATE and DELETE statements; the fuzz target `fk_dml` does that.
+query I
+select count(*) from track left join artist on artistid = trackartist where trackartist is not null and artistid is null
+----
+0
+
+statement ok
+drop table track
+
+# e_fkey-12: NOT NULL makes the parent required.
+statement ok
+create table track (trackid int primary key, trackname varchar, trackartist int not null, foreign key (trackartist) references artist(artistid), index (trackartist))
+
+statement error cannot be null
+insert into track values (14, 'Mr. Bojangles', null)
+
+statement ok
+drop table track
+
+# e_fkey-13 and e_fkey-14: the examples of section 1.
+statement ok
+create table track (trackid int primary key, trackname varchar, trackartist int, foreign key (trackartist) references artist(artistid), index (trackartist))
+
+statement ok
+insert into artist values (1, 'Dean Martin'), (2, 'Frank Sinatra')
+
+statement ok
+insert into track values (11, 'That''s Amore', 1), (12, 'Christmas Blues', 1), (13, 'My Way', 2)
+
+statement error foreign key constraint: `track_fk_1` is violated
+insert into track values (14, 'Mr. Bojangles', 3)
+
+statement ok
+insert into track values (14, 'Mr. Bojangles', null)
+
+statement error foreign key constraint: `track_fk_1` is violated
+update track set trackartist = 3 where trackname = 'Mr. Bojangles'
+
+statement ok
+insert into artist values (3, 'Sammy Davis Jr.')
+
+statement ok
+update track set trackartist = 3 where trackname = 'Mr. Bojangles'
+
+statement ok
+insert into track values (15, 'Boogie Woogie', 3)
+
+statement error foreign key constraint: `track_fk_1` is violated
+delete from artist where artistname = 'Frank Sinatra'
+
+statement ok
+delete from track where trackname = 'My Way'
+
+statement ok
+delete from artist where artistname = 'Frank Sinatra'
+
+statement error foreign key constraint: `track_fk_1` is violated
+update artist set artistid = 4 where artistname = 'Dean Martin'
+
+statement ok
+delete from track where trackname in ('That''s Amore', 'Christmas Blues')
+
+statement ok
+update artist set artistid = 4 where artistname = 'Dean Martin'
+
+query IT rowsort
+select * from artist
+----
+3 Sammy Davis Jr.
+4 Dean Martin
+
+statement ok
+drop table track
+
+statement ok
+drop table artist
+
+# e_fkey-15 to e_fkey-17 compare keys by SQLite's untyped values, collations and column
+# affinity; a KiteSQL column has one type, and no collation.
+
+# e_fkey-18: the parent key is the primary key, a UNIQUE constraint or a UNIQUE index of the
+# parent. KiteSQL checks it when the child table is created, so the parent must exist first.
+statement error
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+create table t1 (x int primary key)
+
+statement ok
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t2
+
+statement ok
+drop table t1
+
+statement ok
+create table t1 (id int primary key, x int unique)
+
+statement ok
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t2
+
+statement ok
+drop table t1
+
+statement ok
+create table t1 (id int primary key, x int)
+
+statement ok
+create unique index t1i on t1 (x)
+
+statement ok
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t2
+
+statement ok
+drop table t1
+
+# The collation case of e_fkey-18 is left out, see e_fkey-15.
+
+statement ok
+create table t1 (id int primary key, x int)
+
+statement error the referenced columns are not the primary key or a unique key of `t1`
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t1
+
+statement ok
+create table t1 (x int, y int, primary key (x, y))
+
+statement error the referenced columns are not the primary key or a unique key of `t1`
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t1
+
+statement ok
+create table t1 (id int primary key, x int, y int, unique (x, y))
+
+statement error the referenced columns are not the primary key or a unique key of `t1`
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t1
+
+statement ok
+create table t1 (id int primary key, x int, y int)
+
+statement ok
+create unique index t1i on t1 (x, y)
+
+statement error the referenced columns are not the primary key or a unique key of `t1`
+create table t2 (id int primary key, a int references t1(x), index (a))
+
+statement ok
+drop table t1
+
+# e_fkey-19: a parent key is the primary key or a unique key, matched as a whole.
+statement ok
+create table parent (a int primary key, b int unique, c int, d int, e int)
+
+statement ok
+create unique index i1 on parent (c, d)
+
+statement ok
+create index i2 on parent (e)
+
+statement ok
+create table child1 (id int primary key, g int references parent(a), index (g))
+
+statement ok
+create table child2 (id int primary key, i int references parent(b), index (i))
+
+statement ok
+create table child3 (id int primary key, j int, k int, foreign key (j, k) references parent(c, d), index (j, k))
+
+statement error the referenced columns are not the primary key or a unique key of `parent`
+create table child4 (id int primary key, m int references parent(e), index (m))
+
+statement error the referenced columns are not the primary key or a unique key of `parent`
+create table child6 (id int primary key, p int, q int, foreign key (p, q) references parent(b, c), index (p, q))
+
+statement error the referenced columns are not the primary key or a unique key of `parent`
+create table child7 (id int primary key, r int references parent(c), index (r))
+
+# child5 of e_fkey-19 is left out: it needs a collation, see e_fkey-15.
+
+statement ok
+insert into parent values (1, 2, 3, 4, 5)
+
+statement ok
+insert into child1 values (1, 1)
+
+statement ok
+insert into child2 values (1, 2)
+
+statement ok
+insert into child3 values (1, 3, 4)
+
+statement ok
+drop table child3
+
+statement ok
+drop table child2
+
+statement ok
+drop table child1
+
+statement ok
+drop table parent
+
+# e_fkey-20: the schema errors SQLite reports when a row is written, KiteSQL reports when the
+# child table is created: a missing parent table, a missing parent column, a parent key that is
+# no key, and a child key with another number of columns than the primary key it maps to.
+statement error
+create table c1 (id int primary key, c int references nosuchtable, d int, index (c))
+
+statement ok
+create table p2 (id int primary key, a int, b int, unique (a, b))
+
+statement error
+create table c2 (id int primary key, c int, d int, foreign key (c, d) references p2(a, x), index (c, d))
+
+statement ok
+create table p3 (a int primary key, b int)
+
+statement error the referenced columns are not the primary key or a unique key of `p3`
+create table c3 (id int primary key, c int references p3(b), d int, index (c))
+
+# p4 and p5 of e_fkey-20 are left out: they need a collation, see e_fkey-15.
+
+statement ok
+create table p6 (a int primary key, b int)
+
+statement error foreign key `c6_fk_1` has 2 columns but references 1
+create table c6 (id int primary key, c int, d int, foreign key (c, d) references p6, index (c, d))
+
+statement ok
+create table p7 (a int, b int, primary key (a, b))
+
+statement error foreign key `c7_fk_1` has 1 columns but references 2
+create table c7 (id int primary key, c int, d int references p7, index (d))
+
+statement ok
+drop table p7
+
+statement ok
+drop table p6
+
+statement ok
+drop table p3
+
+statement ok
+drop table p2
+
+# e_fkey-21 and e_fkey-22: the child and parent keys have as many columns, and the child
+# columns exist.
+statement ok
+create table parent2 (a int, b int, primary key (a, b))
+
+statement ok
+create table child8 (id int primary key, x int, y int, foreign key (x, y) references parent2, index (x, y))
+
+statement error foreign key `child9_fk_1` has 1 columns but references 2
+create table child9 (id int primary key, x int references parent2, index (x))
+
+statement error foreign key `child10_fk_1` has 3 columns but references 2
+create table child10 (id int primary key, x int, y int, z int, foreign key (x, y, z) references parent2, index (x, y, z))
+
+statement error column: `c` not found
+create table child11 (id int primary key, a int, b int, foreign key (a, c) references parent2(a, b), index (a))
+
+# e_fkey-22 names the parent columns: with fewer or more than the child, they are no key of
+# `parent2`.
+statement error
+create table child12 (id int primary key, x int, y int, foreign key (x, y) references parent2(a), index (x, y))
+
+statement error
+create table child13 (id int primary key, x int, y int, foreign key (x, y) references parent2(a, b, c), index (x, y))
+
+statement ok
+insert into parent2 values (1, 2)
+
+statement ok
+insert into child8 values (1, 1, 2)
+
+# e_fkey-23: REFERENCES without columns maps to the primary key of the parent.
+statement error foreign key constraint: `child8_fk_1` is violated
+insert into child8 values (2, 239, 231)
+
+statement ok
+insert into parent2 values (239, 231)
+
+statement ok
+insert into child8 values (2, 239, 231)
+
+statement ok
+drop table child8
+
+statement ok
+drop table parent2
+
+# e_fkey-23 maps a single column too: `b REFERENCES p2` references the primary key of p2.
+statement ok
+create table p2 (a int, b int primary key)
+
+statement ok
+create table c2 (id int primary key, a int, b int references p2, index (b))
+
+statement error foreign key constraint: `c2_fk_1` is violated
+insert into c2 values (1, 239, 231)
+
+statement ok
+insert into p2 values (239, 231)
+
+statement ok
+insert into c2 values (1, 239, 231)
+
+statement ok
+drop table c2
+
+statement ok
+drop table p2
+
+# e_fkey-24 creates children without an index; KiteSQL requires one, so finding the children of
+# a parent needs no scan.
+#
+# TODO(parent key in another order): e_fkey-24 also references UNIQUE(y, x) as (x, y), which
+# KiteSQL matches against the columns of a key in their order.
+# statement ok
+# create table parent (id int primary key, x int, y int, unique (y, x))
+#
+# statement ok
+# create table c1 (id int primary key, a int, b int, foreign key (a, b) references parent(x, y), index (a, b))
+#
+# statement error foreign key constraint
+# insert into c1 values (1, 1, 2)
+#
+# statement ok
+# insert into parent values (1, 1, 2)
+#
+# statement ok
+# insert into c1 values (1, 1, 2)
+
+# e_fkey-25 to e_fkey-27 check the text of SQLite's query plans for the lookup of children.
+
+# e_fkey-28: the parent and child keys have the same number of columns.
+statement ok
+create table p (id int primary key, x int, y int, unique (x, y))
+
+statement error foreign key `c_fk_1` has 1 columns but references 2
+create table c (id int primary key, jj int references p(x, y), index (jj))
+
+statement error
+create table c (id int primary key, jj int references p(), index (jj))
+
+statement error foreign key `c_fk_1` has 1 columns but references 2
+create table c (id int primary key, jj int, foreign key (jj) references p(x, y), index (jj))
+
+statement error
+create table c (id int primary key, jj int, foreign key (jj) references p(), index (jj))
+
+statement error
+create table c (id int primary key, ii int, jj int, foreign key (jj, ii) references p(), index (jj, ii))
+
+statement error the referenced columns are not the primary key or a unique key of `p`
+create table c (id int primary key, ii int, jj int, foreign key (jj, ii) references p(x), index (jj, ii))
+
+statement error the referenced columns are not the primary key or a unique key of `p`
+create table c (id int primary key, ii int, jj int, foreign key (jj, ii) references p(x, y, id), index (jj, ii))
+
+statement ok
+drop table p
+
+statement ok
+create table p (x int primary key)
+
+statement error foreign key `c_fk_1` has 2 columns but references 1
+create table c (id int primary key, a int, b int, foreign key (a, b) references p, index (a, b))
+
+statement ok
+drop table p
+
+statement ok
+create table p (x int, y int, primary key (x, y))
+
+statement error foreign key `c_fk_1` has 1 columns but references 2
+create table c (id int primary key, a int references p, index (a))
+
+statement ok
+drop table p
+
+# e_fkey-29 and e_fkey-30: a composite foreign key, satisfied when one of its columns is NULL.
+statement ok
+create table album (albumartist varchar, albumname varchar, albumcover varchar, primary key (albumartist, albumname))
+
+statement ok
+create table song (songid int primary key, songartist varchar, songalbum varchar, songname varchar, foreign key (songartist, songalbum) references album(albumartist, albumname), index (songartist, songalbum))
+
+statement ok
+insert into album values ('Elvis Presley', 'Elvis'' Christmas Album', null)
+
+statement ok
+insert into song values (1, 'Elvis Presley', 'Elvis'' Christmas Album', 'Here Comes Santa Clause')
+
+statement error foreign key constraint: `song_fk_1` is violated
+insert into song values (2, 'Elvis Presley', 'Elvis Is Back!', 'Fever')
+
+statement ok
+insert into song values (2, 'Elvis Presley', null, 'Fever'), (3, null, 'Elvis Is Back', 'Soldier Boy')
+
+statement ok
+drop table song
+
+statement ok
+drop table album
+
+# e_fkey-31: a statement that leaves an immediate foreign key violated fails.
+statement ok
+create table king (a int primary key, b int)
+
+statement ok
+create table prince (id int primary key, c int references king, d int, index (c))
+
+statement error foreign key constraint: `prince_fk_1` is violated
+insert into prince values (1, 1, 2)
+
+statement ok
+drop table prince
+
+statement ok
+drop table king
+
+# e_fkey-31.3 to e_fkey-31.5 fix the violation with a trigger; KiteSQL has no triggers.
+
+# TODO(DEFERRABLE): e_fkey-32 to e_fkey-38, a deferred foreign key is checked at COMMIT, and
+# at the RELEASE of a transaction savepoint, rather than after each statement.
+# statement ok
+# create table ll (k int primary key)
+#
+# statement ok
+# create table kk (id int primary key, c int references ll deferrable initially deferred, index (c))
+#
+# statement ok
+# begin
+#
+# statement ok
+# insert into kk values (1, 5), (2, 10)
+#
+# statement error foreign key constraint
+# commit
+#
+# statement ok
+# insert into ll values (10), (5)
+#
+# statement ok
+# commit
+#
+# e_fkey-33: outside an explicit transaction a deferred foreign key acts as an immediate one.
+# statement error foreign key constraint
+# insert into kk values (3, 99)
+#
+# e_fkey-34: only DEFERRABLE INITIALLY DEFERRED defers; NOT DEFERRABLE [INITIALLY DEFERRED |
+# INITIALLY IMMEDIATE], DEFERRABLE INITIALLY IMMEDIATE, DEFERRABLE and no clause are immediate,
+# for the DELETE and UPDATE of a parent and the INSERT and UPDATE of a child.
+# create table c1 (id int primary key, a int, foreign key (a) references ll not deferrable initially deferred, index (a))
+#
+# e_fkey-35: the example of foreignkeys.html, a track inserted before its artist commits once
+# the artist is there.
+#
+# e_fkey-36 to e_fkey-38: a nested savepoint may be released while a deferred foreign key is
+# violated, a transaction savepoint may not, and a failed COMMIT keeps nested savepoints open.
+# statement ok
+# savepoint one
+#
+# statement ok
+# insert into kk values (4, 7)
+#
+# statement error foreign key constraint
+# release one
+
+# TODO(SET NULL, SET DEFAULT, ON UPDATE actions): e_fkey-39, one foreign key with different ON
+# DELETE and ON UPDATE actions.
+# statement ok
+# create table p (a int, b varchar primary key, c varchar)
+#
+# statement ok
+# create table c1 (id int primary key, e varchar, f varchar default 'k0' references p on update set default on delete set null, index (f))
+#
+# statement ok
+# insert into p values (0, 'k0', ''), (1, 'k1', 'I'), (2, 'k2', 'II'), (3, 'k3', 'III')
+#
+# statement ok
+# insert into c1 values (1, 'xx', 'k1'), (2, 'xx', 'k2'), (3, 'xx', 'k3')
+#
+# statement ok
+# update p set b = 'k4' where a = 1
+#
+# statement ok
+# delete from p where a = 2
+#
+# query ITT rowsort
+# select * from c1
+# ----
+# 1 xx k0
+# 2 xx NULL
+# 3 xx k3
+
+# TODO(SET NULL, SET DEFAULT, ON UPDATE actions): e_fkey-40, every foreign key has an ON DELETE
+# and an ON UPDATE action, NO ACTION by default, which PRAGMA foreign_key_list shows. KiteSQL
+# parses NO ACTION and RESTRICT, and ON DELETE CASCADE.
+# statement ok
+# create table parent (x int primary key, y int)
+#
+# statement ok
+# create table child2 (id int primary key, b int references parent on update restrict on delete set null, index (b))
+#
+# statement ok
+# create table child3 (id int primary key, b int references parent on update set null on delete set default, index (b))
+#
+# statement ok
+# create table child4 (id int primary key, b int references parent on update set default on delete cascade, index (b))
+#
+# statement ok
+# create table child5 (id int primary key, b int references parent on update cascade, index (b))
+
+# TODO(DEFERRABLE): e_fkey-41.1 to e_fkey-41.4, NO ACTION leaves a child as it is when its
+# parent goes, and the deferred violation fails at COMMIT.
+# statement ok
+# create table parent (p1 varchar, p2 varchar, primary key (p1, p2))
+#
+# statement ok
+# create table child (id int primary key, c1 varchar, c2 varchar, foreign key (c1, c2) references parent on update no action on delete no action deferrable initially deferred, index (c1, c2))
+
+# e_fkey-41: RESTRICT refuses to delete or change a parent key that a child references, here
+# through child columns in another order.
+statement ok
+create table parent (id int primary key, p1 varchar, p2 varchar)
+
+statement ok
+create unique index parent_i on parent (p1, p2)
+
+statement ok
+create table child1 (id int primary key, c1 varchar, c2 varchar, foreign key (c2, c1) references parent(p1, p2) on delete restrict, index (c2, c1))
+
+statement ok
+create table child2 (id int primary key, c1 varchar, c2 varchar, foreign key (c2, c1) references parent(p1, p2) on update restrict, index (c2, c1))
+
+statement ok
+insert into parent values (1, 'a', 'b'), (2, 'c', 'd')
+
+statement ok
+insert into child1 values (1, 'b', 'a')
+
+statement ok
+insert into child2 values (1, 'd', 'c')
+
+statement error foreign key constraint: `child1_fk_1` is violated
+delete from parent where p1 = 'a'
+
+statement error foreign key constraint: `child2_fk_1` is violated
+update parent set p2 = 'e' where p1 = 'c'
+
+statement ok
+drop table child2
+
+statement ok
+drop table child1
+
+statement ok
+drop table parent
+
+# TODO(NO ACTION at the end of the statement): e_fkey-42.1 to e_fkey-42.6, RESTRICT refuses at
+# once, while NO ACTION waits for the end of the statement. SQLite shows it with triggers that fix
+# the child, which KiteSQL does not have, so this record deletes a child in the same statement.
+# KiteSQL checks NO ACTION at once, as RESTRICT.
+# statement ok
+# create table t (id int primary key, up int references t on delete no action, index (up))
+#
+# statement ok
+# insert into t values (1, null), (2, 1)
+#
+# statement ok
+# delete from t
+
+# TODO(REPLACE deletes): e_fkey-42.7 to e_fkey-42.9, SQLite's REPLACE deletes the conflicting row,
+# so RESTRICT refuses it even when the parent key stays. KiteSQL's REPLACE changes the row in
+# place, so a parent key that stays has nothing to check.
+# statement ok
+# create table parent (x varchar primary key)
+#
+# statement ok
+# create table child1 (id int primary key, c varchar references parent on delete restrict, index (c))
+#
+# statement ok
+# insert into parent values ('key1')
+#
+# statement ok
+# insert into child1 values (1, 'key1')
+#
+# statement error foreign key constraint
+# replace into parent values ('key1')
+
+# TODO(DEFERRABLE): e_fkey-43, RESTRICT refuses at once even when the foreign key is deferred,
+# while NO ACTION waits for COMMIT.
+# create table child1 (id int primary key, c varchar references parent on update restrict deferrable initially deferred, index (c))
+
+# TODO(SET NULL): e_fkey-44, ON DELETE SET NULL and ON UPDATE SET NULL set the child key to NULL.
+# statement ok
+# create table pa (x varchar primary key)
+#
+# statement ok
+# create table ca (id int primary key, c varchar references pa on delete set null, index (c))
+#
+# statement ok
+# create table cb (id int primary key, c varchar references pa on update set null, index (c))
+#
+# statement ok
+# insert into pa values ('ABCD'), ('1234')
+#
+# statement ok
+# insert into ca values (1, 'ABCD')
+#
+# statement ok
+# insert into cb values (1, '1234')
+#
+# statement ok
+# delete from pa where x = 'ABCD'
+#
+# statement ok
+# update pa set x = '8765' where x = '1234'
+#
+# query TT
+# select (select c from ca), (select c from cb)
+# ----
+# NULL NULL
+
+# TODO(SET DEFAULT): e_fkey-45, ON DELETE SET DEFAULT and ON UPDATE SET DEFAULT set the child
+# key to its default.
+# statement ok
+# create table pa (x varchar primary key)
+#
+# statement ok
+# create table ca (id int primary key, c varchar default '0000' references pa on delete set default, index (c))
+#
+# statement ok
+# create table cb (id int primary key, c varchar default '9999' references pa on update set default, index (c))
+#
+# statement ok
+# insert into pa values ('0000'), ('9999'), ('ABCD'), ('1234')
+#
+# statement ok
+# insert into ca values (1, 'ABCD')
+#
+# statement ok
+# insert into cb values (1, '1234')
+#
+# statement ok
+# delete from pa where x = 'ABCD'
+#
+# statement ok
+# update pa set x = '8765' where x = '1234'
+#
+# query TT
+# select (select c from ca), (select c from cb)
+# ----
+# 0000 9999
+
+# e_fkey-46: ON DELETE CASCADE deletes the children of a deleted row; a NULL child key has no
+# parent to go with.
+statement ok
+create table p1 (id int primary key, a int, b int unique)
+
+statement ok
+create table c1 (id int primary key, c int references p1(b) on delete cascade, d int, index (c))
+
+statement ok
+insert into p1 values (1, null, null), (2, 4, 4), (3, 5, 5)
+
+statement ok
+insert into c1 values (1, null, null), (2, 4, 4), (3, 5, 5)
+
+statement ok
+delete from p1 where a = 4
+
+query II rowsort
+select d, c from c1
+----
+5 5
+NULL NULL
+
+statement ok
+delete from p1
+
+query II
+select d, c from c1
+----
+NULL NULL
+
+query I
+select count(*) from p1
+----
+0
+
+statement ok
+drop table c1
+
+statement ok
+drop table p1
+
+# TODO(ON UPDATE CASCADE): e_fkey-47 and e_fkey-48, a child key follows the new value of its
+# parent key; a NULL parent key has no child to change.
+# statement ok
+# create table p1 (id int primary key, a int, b int unique)
+#
+# statement ok
+# create table c1 (id int primary key, c int references p1(b) on update cascade, d int, index (c))
+#
+# statement ok
+# insert into p1 values (1, null, null), (2, 4, 4), (3, 5, 5)
+#
+# statement ok
+# insert into c1 values (1, null, null), (2, 4, 4), (3, 5, 5)
+#
+# statement ok
+# update p1 set b = 10 where b = 5
+#
+# statement ok
+# update p1 set b = 11 where b = 4
+#
+# query II rowsort
+# select d, c from c1
+# ----
+# 4 11
+# 5 10
+# NULL NULL
+
+# TODO(SET DEFAULT): e_fkey-49 and e_fkey-50, the default a child key is set to needs
+# its parent row as well.
+# statement ok
+# create table artist (artistid int primary key, artistname varchar)
+#
+# statement ok
+# create table track (trackid int primary key, trackname varchar, trackartist int default 0 references artist(artistid) on delete set default, index (trackartist))
+#
+# statement ok
+# insert into artist values (3, 'Sammy Davis Jr.')
+#
+# statement ok
+# insert into track values (14, 'Mr. Bojangles', 3)
+#
+# statement error foreign key constraint
+# delete from artist where artistname = 'Sammy Davis Jr.'
+
+# e_fkey-51 orders triggers around the foreign key actions; KiteSQL has no triggers.
+
+# TODO(ON UPDATE CASCADE): e_fkey-52, an ON UPDATE action runs only when the new parent key
+# differs from the old one. SQLite also compares by collation and affinity, see e_fkey-15.
+# statement ok
+# create table zeus (a varchar, b varchar, primary key (a, b))
+#
+# statement ok
+# create table apollo (id int primary key, c varchar, d varchar, foreign key (c, d) references zeus on update cascade, index (c, d))
+#
+# statement ok
+# insert into zeus values ('abc', 'xyz')
+#
+# statement ok
+# insert into apollo values (1, 'abc', 'xyz')
+#
+# statement ok
+# update zeus set a = '1', b = '1'
+#
+# query TT
+# select c, d from apollo
+# ----
+# 1 1
+
+# TODO(ON UPDATE SET NULL): e_fkey-53, setting a parent key to the value it has runs no action.
+# statement ok
+# create table parent (x varchar primary key)
+#
+# statement ok
+# create table child (id int primary key, y varchar references parent on update set null, index (y))
+#
+# statement ok
+# insert into parent values ('key')
+#
+# statement ok
+# insert into child values (1, 'key')
+#
+# statement ok
+# update parent set x = 'key'
+#
+# statement ok
+# update parent set x = 'key2'
+#
+# query T
+# select ifnull(y, 'null') from child
+# ----
+# null
+
+# e_fkey-54: SQLite creates a child whose parent table, parent columns or parent key do not exist
+# and reports them when a row is written; KiteSQL refuses to create such a child, here a table
+# that is its own parent too.
+statement ok
+create table t1 (a int primary key, b int references t1, index (b))
+
+statement ok
+drop table t1
+
+statement error
+create table t1 (a int primary key, b int references t2, index (b))
+
+statement error foreign key `t1_fk_1` has 2 columns but references 1
+create table t1 (a int primary key, b int, foreign key (a, b) references t1, index (a, b))
+
+statement error
+create table t1 (a int primary key, b int, foreign key (a, b) references t2, index (a, b))
+
+statement error
+create table t1 (a int primary key, b int, foreign key (a, b) references t2(n, d), index (a, b))
+
+statement error the referenced columns are not the primary key or a unique key of `t1`
+create table t1 (a int primary key, b int, foreign key (a, b) references t1(a, b), index (a, b))
+
+statement error
+create table t1 (a int primary key, b int, foreign key (c, b) references t2, index (b))
+
+statement error
+create table t1 (a int primary key, b int, foreign key (c, b) references t2(d), index (b))
+
+# TODO(ALTER TABLE ADD COLUMN REFERENCES): e_fkey-56, the first part, a column added with
+# REFERENCES needs a NULL default.
+# statement error
+# alter table tbl add column c int default 0 references xx
+
+# TODO(ON UPDATE CASCADE): e_fkey-56, a RENAME of a parent keeps its foreign keys, checked with
+# an UPDATE that cascades; the RENAME itself is covered by constraint.slt.
+
+# TODO(DROP TABLE runs the foreign key actions, SET NULL, SET DEFAULT): e_fkey-57, a
+# DROP TABLE of a parent first deletes its rows, which runs the foreign key actions but no
+# trigger. KiteSQL refuses to drop a table a foreign key references, see e_fkey-58.
+
+# e_fkey-58: a parent table a child references cannot be dropped.
+statement ok
+create table p (a int, b int, primary key (a, b))
+
+statement ok
+create table c5 (id int primary key, c int, d int, foreign key (c, d) references p on delete no action, index (c, d))
+
+statement ok
+insert into p values (1, 2)
+
+statement ok
+insert into c5 values (1, 1, 2)
+
+statement error cannot drop table `p`: a foreign key of table `c5` references it
+drop table p
+
+query II
+select * from p
+----
+1 2
+
+statement ok
+drop table c5
+
+statement ok
+drop table p
+
+# TODO(DEFERRABLE): e_fkey-59, a DROP TABLE that violates a deferred foreign key fails at COMMIT
+# until the violation is fixed.
+
+# e_fkey-60 and e_fkey-61 test PRAGMA foreign_keys, see e_fkey-4.
+
+# e_fkey-62: MATCH SIMPLE, where a child key with a NULL column needs no parent. MATCH FULL
+# and PARTIAL are rejected rather than parsed and ignored.
+statement ok
+create table p (a int, b int, c int, primary key (b, c))
+
+statement error foreign key MATCH FULL/PARTIAL and DEFERRABLE
+create table c (id int primary key, e int, f int, foreign key (e, f) references p match full, index (e, f))
+
+statement ok
+create table c (id int primary key, e int, f int, foreign key (e, f) references p match simple, index (e, f))
+
+statement ok
+insert into p values (1, 2, 3)
+
+statement ok
+insert into c values (1, 2, 3), (2, 9, null), (3, null, 9), (4, null, null)
+
+statement error foreign key constraint: `c_fk_1` is violated
+insert into c values (5, 2, 4)
+
+statement ok
+drop table c
+
+statement ok
+drop table p
+
+# e_fkey-62: there is no SET CONSTRAINTS.
+statement error
+set constraints all immediate
+
+statement error
+set constraints all deferred
+
+# TODO(DEFERRABLE): e_fkey-62.3 to e_fkey-62.7, a foreign key is deferred or immediate once and
+# for all when it is created.
+# create table cd (id int primary key, c int, d int, foreign key (c, d) references p deferrable initially deferred, index (c, d))
+
+# e_fkey-63: ON DELETE CASCADE runs down a chain of tables.
+statement ok
+create table t0 (a int primary key, b int)
+
+statement ok
+create table t1 (a int primary key, b int references t0 on delete cascade, index (b))
+
+statement ok
+create table t2 (a int primary key, b int references t1 on delete cascade, index (b))
+
+statement ok
+create table t3 (a int primary key, b int references t2 on delete cascade, index (b))
+
+statement ok
+insert into t0 values (0, null)
+
+statement ok
+insert into t1 values (1, 0)
+
+statement ok
+insert into t2 values (2, 1)
+
+statement ok
+insert into t3 values (3, 2)
+
+statement ok
+delete from t0
+
+query I
+select count(*) from t3
+----
+0
+
+statement ok
+drop table t3
+
+statement ok
+drop table t2
+
+statement ok
+drop table t1
+
+statement ok
+drop table t0
+
+# e_fkey-63.1.2 and e_fkey-63.1.4 fail a chain deeper than SQLite's trigger depth; KiteSQL
+# cascades with a loop, so a deep chain needs no limit.
+# TODO(ON UPDATE CASCADE): e_fkey-63.2, the same for ON UPDATE CASCADE.
+
+# e_fkey-64: ON DELETE CASCADE follows a self reference down a chain.
+statement ok
+create table t1 (a int primary key, b int references t1(a) on delete cascade, index (b))
+
+statement ok
+insert into t1 values (1, null), (2, 1), (3, 2), (4, 3), (5, 4)
+
+query I
+select count(*) from t1 where a = 1
+----
+1
+
+statement ok
+delete from t1 where a = 1
+
+query I
+select count(*) from t1
+----
+0
+
+statement ok
+drop table t1

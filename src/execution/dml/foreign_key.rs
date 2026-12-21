@@ -83,19 +83,24 @@ where
         if has_null(link.parent_values(old))? {
             continue;
         }
+        let mut skipped = link.is_self_reference().then(|| old.pk()).flatten();
         let cascaded = match &mut change {
             ParentChange::Delete(cascaded) => {
-                (link.foreign_key.on_delete == ForeignKeyAction::Cascade).then_some(&mut **cascaded)
+                let cascades = link.foreign_key.on_delete == ForeignKeyAction::Cascade;
+                cascades.then_some(&mut **cascaded)
             }
             ParentChange::Update(new) => {
                 if same(link.parent_values(old), link.parent_values(*new))? {
                     continue;
                 }
+                // self reference: A row that still references its old key is its own child.
+                if skipped.is_some() && same(link.child_values(*new), link.parent_values(old))? {
+                    skipped = None;
+                }
                 None
             }
         };
         let restricts = cascaded.is_none();
-        let skipped = link.is_self_reference().then(|| old.pk()).flatten();
         // The scan holds a storage iterator; boxing it keeps every executor future small.
         #[cfg(feature = "async")]
         let found =

@@ -195,6 +195,9 @@ jobs:
       - name: Run sql_gen fuzzer
         run: make fuzz FUZZ_TARGET=sql_gen FUZZ_TIME=150
 
+      - name: Run fk_dml fuzzer
+        run: make fuzz FUZZ_TARGET=fk_dml FUZZ_TIME=150
+
       - name: Upload crash artifacts
         if: failure()
         uses: actions/upload-artifact@v4

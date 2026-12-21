@@ -32,3 +32,10 @@ path  = "fuzz_targets/sql_gen.rs"
 test  = false
 doc   = false
 bench = false
+
+[[bin]]
+name  = "fk_dml"
+path  = "fuzz_targets/fk_dml.rs"
+test  = false
+doc   = false
+bench = false
