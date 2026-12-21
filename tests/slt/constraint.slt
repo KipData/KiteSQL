@@ -412,8 +412,11 @@ create table bad (id int primary key, u int, foreign key (nope) references users
 statement error the referenced columns are not the primary key or a unique key of `orders`
 create table bad (id int primary key, e varchar references orders(email), index (e))
 
-statement error
-create table bad (id int primary key, u int references users(id) on delete cascade, index (u))
+statement error foreign key ON DELETE SET NULL and SET DEFAULT
+create table bad (id int primary key, u int references users(id) on delete set null, index (u))
+
+statement error foreign key ON UPDATE actions other than RESTRICT and NO ACTION
+create table bad (id int primary key, u int references users(id) on update cascade, index (u))
 
 statement error an index name in FOREIGN KEY is not supported
 create table bad (id int primary key, u int, foreign key bad_u (u) references users(id), index (u))
@@ -629,3 +632,130 @@ drop table fk_dc
 
 statement ok
 drop table fk_dp
+
+# ON DELETE CASCADE: a join table and its child go with either parent; RESTRICT still holds.
+statement ok
+create table authors (id int primary key)
+
+statement ok
+create table books (id int primary key)
+
+statement ok
+create table author_book (author_id int references authors(id) on delete cascade, book_id int references books(id) on delete cascade, primary key (author_id, book_id), index (book_id))
+
+statement ok
+create table reviews (id int primary key, author_id int, book_id int, foreign key (author_id, book_id) references author_book on delete cascade, index (author_id, book_id))
+
+statement ok
+create table prizes (id int primary key, book_id int references books(id), index (book_id))
+
+statement ok
+insert into authors values (1), (2)
+
+statement ok
+insert into books values (10), (11)
+
+statement ok
+insert into author_book values (1, 10), (1, 11), (2, 10)
+
+statement ok
+insert into reviews values (100, 1, 10), (101, 2, 10)
+
+statement ok
+insert into prizes values (1, 11)
+
+statement error foreign key constraint: `prizes_fk_1` is violated
+delete from books where id = 11
+
+statement ok
+delete from authors where id = 1
+
+query II rowsort
+select * from author_book
+----
+2 10
+
+query III
+select * from reviews
+----
+101 2 10
+
+statement ok
+delete from books where id = 10
+
+query II
+select (select count(*) from author_book), (select count(*) from reviews)
+----
+0 0
+
+statement ok
+drop table prizes
+
+statement ok
+drop table reviews
+
+statement ok
+drop table author_book
+
+statement ok
+drop table books
+
+statement ok
+drop table authors
+
+# A self reference: a DELETE skips and does not count the rows its cascades deleted.
+statement ok
+create table node (id int primary key, parent int references node(id) on delete cascade, index (parent))
+
+statement ok
+insert into node values (1, null), (2, 1), (3, 1), (4, 2), (5, null), (6, 5)
+
+query I
+delete from node where id <= 2
+----
+1
+
+query I rowsort
+select id from node
+----
+5
+6
+
+statement ok
+drop table node
+
+# Tables that cascade into each other stop once the rows are gone.
+statement ok
+create table ca (id int primary key, b_id int, index (b_id))
+
+statement ok
+create table cb (id int primary key, a_id int references ca(id) on delete cascade, index (a_id))
+
+statement ok
+alter table ca add foreign key (b_id) references cb(id) on delete cascade
+
+statement ok
+insert into ca values (1, null)
+
+statement ok
+insert into cb values (1, 1)
+
+statement ok
+update ca set b_id = 1 where id = 1
+
+statement ok
+delete from ca where id = 1
+
+query II
+select (select count(*) from ca), (select count(*) from cb)
+----
+0 0
+
+statement ok
+alter table ca drop constraint ca_fk_1
+
+statement ok
+drop table cb
+
+statement ok
+drop table ca

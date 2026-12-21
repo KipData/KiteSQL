@@ -1204,6 +1204,7 @@ where
             parent_table: parent.map(|parent| (parent.id(), parent.name().clone())),
             parent_index_id: parent_index.id,
             index,
+            on_delete: foreign_key.on_delete,
         })
     }
 

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::{Expr, Ident, ObjectName, Query, SelectItem, Span, TableWithJoins};
+use crate::types::constraint::ForeignKeyAction;
 use crate::types::LogicalType;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -147,6 +148,7 @@ pub struct ForeignKeyConstraint {
     pub columns: Vec<Ident>,
     pub foreign_table: ObjectName,
     pub referred_columns: Vec<Ident>,
+    pub on_delete: ForeignKeyAction,
 }
 
 /// A column of a key constraint, with the prefix length of `col(n)`.

@@ -14,7 +14,7 @@
 
 use crate::catalog::table::DmlTable;
 use crate::errors::DatabaseError;
-use crate::execution::dml::foreign_key::{check_children, check_parents};
+use crate::execution::dml::foreign_key::{check_children, check_parents, ParentChange};
 use crate::execution::dml::{write_index_entries, IndexWrite};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
@@ -152,7 +152,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 catalog,
                 catalog.referenced_by_reading(is_updated, plan_arena),
                 &tuple,
-                Some(&new_row),
+                ParentChange::Update(&new_row),
             )
             .await?;
             // A joined update reads joined columns after the target row; only the row is written.
