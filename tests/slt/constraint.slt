@@ -419,8 +419,17 @@ create table bad (id int primary key, u int, foreign key (nope) references users
 statement error the referenced columns are not the primary key or a unique key of `orders`
 create table bad (id int primary key, e varchar references orders(email), index (e))
 
-statement error foreign key ON DELETE SET NULL and SET DEFAULT
-create table bad (id int primary key, u int references users(id) on delete set null, index (u))
+statement error foreign key `bad_fk_1`: SET NULL sets column `u` to NULL, so it must be nullable
+create table bad (id int primary key, u int not null references users(id) on delete set null, index (u))
+
+statement error foreign key `bad_fk_1`: SET NULL cannot set primary key column `u`
+create table bad (u int primary key references users(id) on delete set null)
+
+statement error foreign key `bad_fk_1`: SET DEFAULT sets column `u` to NULL, so it must be nullable
+create table bad (id int primary key, u int not null references users(id) on delete set default, index (u))
+
+statement error foreign key `bad_fk_1`: SET DEFAULT cannot set primary key column `u`
+create table bad (u int primary key default 1 references users(id) on delete set default)
 
 statement error foreign key ON UPDATE actions other than RESTRICT and NO ACTION
 create table bad (id int primary key, u int references users(id) on update cascade, index (u))
@@ -766,3 +775,154 @@ drop table cb
 
 statement ok
 drop table ca
+
+# ON DELETE SET NULL. A RESTRICT foreign key is checked before any child changes.
+statement ok
+create table teams (id int primary key, code varchar unique)
+
+statement ok
+create table players (id int primary key, team_id int references teams(id) on delete set null, team_code varchar references teams(code), index (team_id), index (team_code))
+
+statement ok
+insert into teams values (1, 't1'), (2, 't2')
+
+statement ok
+insert into players values (10, 1, 't1'), (11, 2, 't2'), (12, 1, 't2')
+
+statement error cannot make column `team_id` NOT NULL: foreign key `players_fk_1` sets it to NULL
+alter table players alter column team_id set not null
+
+statement error foreign key constraint: `players_fk_2` is violated
+delete from teams where id = 1
+
+statement ok
+update players set team_code = null where id = 10
+
+statement ok
+delete from teams where id = 1
+
+query IIT rowsort
+select * from players
+----
+10 NULL NULL
+11 2 t2
+12 NULL t2
+
+query I rowsort
+select id from players where team_id is null
+----
+10
+12
+
+statement ok
+drop table players
+
+statement ok
+drop table teams
+
+# The child row SET NULL writes passes its checks, and the RESTRICT children of its key.
+statement ok
+create table clubs (id int primary key, code int unique)
+
+statement ok
+create table members (id int primary key, club_id int references clubs(id) on delete set null, club_code int unique references clubs(code) on delete set null, check (club_id is not null or id > 100), index (club_id))
+
+statement ok
+create table badges (id int primary key, member_code int references members(club_code), index (member_code))
+
+statement ok
+insert into clubs values (1, 1), (2, 2), (3, 3)
+
+statement ok
+insert into members values (1, 1, null), (101, 2, null), (102, 3, 3)
+
+statement ok
+insert into badges values (1, 3)
+
+statement error check constraint: `members_chk_1` is violated
+delete from clubs where id = 1
+
+statement error foreign key constraint: `badges_fk_1` is violated
+delete from clubs where id = 3
+
+statement ok
+delete from clubs where id = 2
+
+query III rowsort
+select * from members
+----
+1 1 NULL
+101 NULL NULL
+102 3 3
+
+statement ok
+drop table badges
+
+statement ok
+drop table members
+
+statement ok
+drop table clubs
+
+# A self reference: a DELETE reads the rows its SET NULL already changed again.
+statement ok
+create table staff (id int primary key, manager int references staff(id) on delete set null, index (manager))
+
+statement ok
+insert into staff values (1, null), (2, 1), (3, 2), (4, 2)
+
+query I
+delete from staff where id <= 2
+----
+2
+
+query II rowsort
+select * from staff
+----
+3 NULL
+4 NULL
+
+statement ok
+drop table staff
+
+# ON DELETE SET DEFAULT: the default needs its parent row too.
+statement ok
+create table owners (id int primary key)
+
+statement ok
+create table tasks (id int primary key, owner int default 0 references owners(id) on delete set default, index (owner))
+
+statement ok
+insert into owners values (1)
+
+statement ok
+insert into tasks values (1, 1)
+
+statement error foreign key constraint: `tasks_fk_1` is violated
+delete from owners where id = 1
+
+statement ok
+insert into owners values (0)
+
+statement ok
+delete from owners where id = 1
+
+query II
+select * from tasks
+----
+1 0
+
+# A default equal to the deleted key still needs its parent row.
+statement error foreign key constraint: `tasks_fk_1` is violated
+delete from owners where id = 0
+
+query II
+select * from tasks
+----
+1 0
+
+statement ok
+drop table tasks
+
+statement ok
+drop table owners

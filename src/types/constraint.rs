@@ -61,6 +61,8 @@ pub struct ForeignKeyConstraint {
 pub enum ForeignKeyAction {
     Restrict,
     Cascade,
+    SetNull,
+    SetDefault,
 }
 
 impl ForeignKeyConstraint {

@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::catalog::table::DmlTable;
 use crate::catalog::{TableCatalog, TableId};
 use crate::errors::DatabaseError;
-use crate::execution::dml::foreign_key::{check_children, ParentChange};
-use crate::execution::dml::{write_index_entries, IndexWrite};
+use crate::execution::dml::foreign_key::{check_children, ChildRow, ParentChange};
+use crate::execution::dml::{update_row, write_index_entries, IndexWrite};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -23,9 +24,13 @@ use crate::planner::operator::delete::DeleteOperator;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
-use crate::types::constraint::ForeignKeyAction;
+use crate::types::constraint::{
+    CheckConstraint, ConstraintId, ForeignKeyAction, ForeignKeyConstraint,
+};
+use crate::types::index::IndexMeta;
 use crate::types::tuple::{TupleId, TupleImpl};
 use crate::types::tuple_builder::TupleBuilder;
+use crate::types::value::DataValue;
 use std::mem;
 
 pub struct Delete<'a> {
@@ -82,9 +87,11 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
             table_cache
                 .get(&reference.table_id)
                 .and_then(|child| child.foreign_key(reference.constraint_id))
-                .is_some_and(|foreign_key| foreign_key.on_delete == ForeignKeyAction::Cascade)
+                .is_some_and(|foreign_key| foreign_key.on_delete != ForeignKeyAction::Restrict)
         });
         let mut cascaded = Vec::new();
+        let mut set_tables = Vec::new();
+        let mut changes = Vec::new();
         let mut row = TupleImpl::default();
         let mut deleted_count = 0;
 
@@ -103,14 +110,31 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
             };
             delete_row(arena, plan_arena, table, target, &mut cascaded).await?;
             deleted_count += 1;
-            while let Some((child_id, tuple_id)) = cascaded.pop() {
+            while let Some((child_id, foreign_key, tuple_id)) = cascaded.pop() {
                 let child = table_cache
                     .get(&child_id)
                     .ok_or(DatabaseError::TableNotFound)?;
                 if !read_row(arena, child, &tuple_id, &mut row).await? {
                     continue;
                 }
-                delete_row(arena, plan_arena, child, &row, &mut cascaded).await?;
+                let foreign_key = child
+                    .foreign_key(foreign_key)
+                    .ok_or(DatabaseError::TableNotFound)?;
+                if foreign_key.on_delete == ForeignKeyAction::Cascade {
+                    delete_row(arena, plan_arena, child, &row, &mut cascaded).await?;
+                } else {
+                    let table = set_table(&mut set_tables, plan_arena, child, foreign_key)?;
+                    for column in &foreign_key.columns {
+                        let value = match foreign_key.on_delete {
+                            ForeignKeyAction::SetDefault => plan_arena
+                                .column(table.columns[column.position])
+                                .default_value(plan_arena)?,
+                            _ => None,
+                        };
+                        changes.push((column.position, value.unwrap_or(DataValue::Null)));
+                    }
+                    update_row(arena, plan_arena, table, child, &mut row, &mut changes).await?;
+                }
             }
         }
 
@@ -149,7 +173,7 @@ async fn delete_row<'a, T, M>(
     plan_arena: &M,
     table: &TableCatalog,
     row: &TupleImpl,
-    cascaded: &mut Vec<(TableId, TupleId)>,
+    cascaded: &mut Vec<ChildRow>,
 ) -> Result<(), DatabaseError>
 where
     T: StorageTransaction + 'a,
@@ -166,4 +190,33 @@ where
     transaction
         .remove_tuple(table_codec, table_id, tuple_id)
         .await
+}
+
+fn set_table<'t>(
+    set_tables: &'t mut Vec<(TableId, ConstraintId, DmlTable)>,
+    plan_arena: &(dyn MetaArena + '_),
+    child: &TableCatalog,
+    foreign_key: &ForeignKeyConstraint,
+) -> Result<&'t DmlTable, DatabaseError> {
+    let made = set_tables
+        .iter()
+        .position(|(table_id, id, _)| *table_id == child.id() && *id == foreign_key.id);
+    let i = match made {
+        Some(i) => i,
+        None => {
+            let reads = |index: &IndexMeta| {
+                index
+                    .columns
+                    .iter()
+                    .any(|column| foreign_key.reads(|read| read == column.position))
+            };
+            let checks = |check: &CheckConstraint, arena: &dyn MetaArena| {
+                check.reads(arena, |position| foreign_key.reads(|read| read == position))
+            };
+            let table = child.dml_table(plan_arena, reads, checks)?;
+            set_tables.push((child.id(), foreign_key.id, table));
+            set_tables.len() - 1
+        }
+    };
+    Ok(&set_tables[i].2)
 }

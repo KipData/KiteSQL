@@ -58,6 +58,7 @@ use crate::planner::operator::{CommandType, Operator};
 use crate::planner::MetaArena;
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena};
 use crate::storage::{Storage, StorageTransaction};
+use crate::types::constraint::ForeignKeyAction;
 use crate::types::index::{IndexType, IndexValType, IndexedColumn};
 use crate::types::value::{DataValue, Utf8Type};
 use crate::types::{CharLengthUnits, ColumnId, LogicalType};
@@ -1173,6 +1174,27 @@ where
             let id = child_column
                 .id()
                 .ok_or_else(|| DatabaseError::column_not_found(column.to_string()))?;
+            let sets = match foreign_key.on_delete {
+                ForeignKeyAction::SetNull => Some("SET NULL"),
+                ForeignKeyAction::SetDefault => Some("SET DEFAULT"),
+                ForeignKeyAction::Restrict | ForeignKeyAction::Cascade => None,
+            };
+            if let Some(action) = sets {
+                if child_column.desc().is_primary() {
+                    return Err(DatabaseError::InvalidValue(format!(
+                        "foreign key `{name}`: {action} cannot set primary key column `{}`",
+                        child_column.name()
+                    )));
+                }
+                let to_null = foreign_key.on_delete == ForeignKeyAction::SetNull
+                    || child_column.desc().default.is_none();
+                if to_null && !child_column.nullable() {
+                    return Err(DatabaseError::InvalidValue(format!(
+                        "foreign key `{name}`: {action} sets column `{}` to NULL, so it must be nullable",
+                        child_column.name()
+                    )));
+                }
+            }
             indexed_columns.push(IndexedColumn { id, position });
             value_ty.push(child_column.datatype().clone().into());
         }

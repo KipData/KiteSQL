@@ -302,7 +302,7 @@ impl TableCatalog {
     /// `keep_index` picks the secondary indexes the write maintains.
     pub(crate) fn dml_table(
         &self,
-        arena: &mut (dyn MetaArena + '_),
+        arena: &(dyn MetaArena + '_),
         keep_index: impl Fn(&IndexMeta) -> bool,
         keep_check: impl Fn(&CheckConstraint, &dyn MetaArena) -> Result<bool, DatabaseError>,
     ) -> Result<DmlTable, DatabaseError> {

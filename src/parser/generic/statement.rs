@@ -407,12 +407,9 @@ impl Lower<'_> {
         };
         let on_delete = match foreign_key.on_delete {
             Some(ReferentialAction::Cascade) => ForeignKeyAction::Cascade,
-            action if restricts(action) => ForeignKeyAction::Restrict,
-            _ => {
-                return Err(unsupported(
-                    "foreign key ON DELETE SET NULL and SET DEFAULT",
-                ))
-            }
+            Some(ReferentialAction::SetNull) => ForeignKeyAction::SetNull,
+            Some(ReferentialAction::SetDefault) => ForeignKeyAction::SetDefault,
+            _ => ForeignKeyAction::Restrict,
         };
         if !restricts(foreign_key.on_update) {
             return Err(unsupported(
