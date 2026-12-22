@@ -24,8 +24,8 @@
 //! `Err` results are expected and ignored. Any panic, sanitizer report or OOM
 //! is a bug.
 //!
-//! A recursive CTE that never converges fails after 1000 recursive steps, as in
-//! MySQL.
+//! A recursive CTE fails after 10 recursive steps: one that never converges
+//! may also double its rows at each step, so a deeper bound would not stop it.
 //!
 //! TODO: timeouts are skipped (`make fuzz` runs libFuzzer in fork mode with
 //! `-ignore_timeouts=1`). Mutations still produce other legitimately unbounded
@@ -65,7 +65,7 @@ fn open_db() -> Database<LmdbStorage> {
     let _ = std::fs::remove_dir_all(&path);
     DataBaseBuilder::path(path)
         .lmdb_no_sync(true)
-        .cte_max_recursion_depth(1000)
+        .cte_max_recursion_depth(10)
         .build_lmdb()
         .expect("lmdb database")
 }
