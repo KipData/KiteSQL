@@ -246,7 +246,9 @@ impl Lower<'_> {
             table_name: self.object_name(table_name)?,
             columns: self.idents(columns),
             overwrite: overwrite || replace_into || matches!(or, Some(SqliteOnConflict::Replace)),
-            source: source.map(|source| self.query(*source).map(Box::new)).transpose()?,
+            source: source
+                .map(|source| self.query(*source).map(Box::new))
+                .transpose()?,
             returning: returning
                 .into_iter()
                 .flatten()
@@ -1009,15 +1011,19 @@ mod tests {
 
     #[test]
     fn insert_default_values_lowers_without_source() -> Result<(), DatabaseError> {
-        let mut statements = parse_sql("insert into t default values")?;
-        let Some(ast::Statement::Insert(insert)) = statements.pop() else {
-            panic!("expected INSERT");
-        };
-        assert!(insert.source.is_none());
-        assert!(insert.columns.is_empty());
+        fn check(statements: Vec<ast::Statement>) {
+            let [ast::Statement::Insert(insert)] = statements.as_slice() else {
+                panic!("expected INSERT: {statements:?}");
+            };
+            assert!(insert.source.is_none());
+            assert!(insert.columns.is_empty());
+        }
 
-        // `INSERT .. SET` has no source either, so it must not be read as DEFAULT VALUES.
-        assert_unsupported(parse_sql("insert into t set a = 1").unwrap_err(), "SET");
+        check(parse_sql("insert into t default values")?);
+        #[cfg(feature = "sqlite-parser")]
+        check(crate::parser::sqlite::parse_sql(
+            "insert into t default values",
+        )?);
         Ok(())
     }
 

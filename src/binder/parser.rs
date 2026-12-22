@@ -1496,7 +1496,9 @@ where
                 }
                 _ => self.insert_query(table_name, &insert.columns, query, insert.overwrite)?,
             },
-            None if insert.columns.is_empty() => self.insert_defaults(table_name, insert.overwrite)?,
+            None if insert.columns.is_empty() => {
+                self.insert_defaults(table_name, insert.overwrite)?
+            }
             None => {
                 return Err(DatabaseError::UnsupportedStmt(
                     "INSERT without source requires an empty column list".to_string(),
