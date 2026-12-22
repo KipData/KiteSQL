@@ -220,9 +220,15 @@ impl<T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
                 .chain(group.order_by)
                 .collect();
             if !sort_fields.is_empty() {
+                // The Sort gets its own copies: a node it shared with the Window would be
+                // shifted twice by position rewrites such as column pruning.
+                let mut sort_copy = sort_fields.clone();
+                for field in &mut sort_copy {
+                    field.expr = field.expr.clone_expression(arena)?;
+                }
                 children = LogicalPlan::new(
                     Operator::Sort(SortOperator {
-                        sort_fields: sort_fields.clone(),
+                        sort_fields: sort_copy,
                     }),
                     Childrens::Only(Box::new(children)),
                 );

@@ -241,3 +241,22 @@ SELECT * FROM selected
 
 statement ok
 drop table cte_source
+
+# Each reference to a CTE is a relation of its own, even when the CTE joins tables.
+statement ok
+create table cte_twice (id int primary key, d double)
+
+statement ok
+insert into cte_twice values (0, 1.5), (1, 2.5)
+
+query IR rowsort
+with w as (select q1.* from cte_twice as q1 join cte_twice as q2 on q1.id = q2.id)
+select x.id, y.d from w as x cross join w as y
+----
+0 1.5
+0 2.5
+1 1.5
+1 2.5
+
+statement ok
+drop table cte_twice

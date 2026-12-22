@@ -27,7 +27,6 @@ use crate::planner::operator::join::{JoinCondition, JoinType};
 use crate::planner::operator::limit::LimitOperator;
 use crate::planner::operator::sort::{SortField, SortOperator};
 use crate::planner::operator::table_scan::TableScanOperator;
-use crate::planner::operator::visitor::{ChildrenVisit, OperatorExprVisitor, OperatorVisitor};
 use crate::planner::operator::visitor_mut::{
     ChildrenVisitMut, OperatorExprVisitorMut, OperatorVisitorMut,
 };
@@ -213,15 +212,6 @@ impl NormalizationRule for EliminateProject {
         let Operator::Project(project) = &child.operator else {
             return Ok(false);
         };
-        let mut check = OpaqueCheck { found: false };
-        OperatorExprVisitor::new(&mut check, arena).visit_operator(
-            &plan.operator,
-            None,
-            &mut ChildrenVisit::empty(),
-        )?;
-        if check.found {
-            return Ok(false);
-        }
         let mut substitute = Substitute {
             exprs: Some(&project.exprs),
             offset: 0,

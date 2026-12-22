@@ -150,3 +150,34 @@ drop view gc_col
 
 statement ok
 drop table gc
+
+# Each reference to a view is a relation of its own, even when the view joins tables.
+statement ok
+create table view_twice(id int primary key, d double)
+
+statement ok
+insert into view_twice values (0, 1.5), (1, 2.5)
+
+statement ok
+create view view_twice_joined as select q1.* from view_twice as q1 join view_twice as q2 on q1.id = q2.id
+
+query IR rowsort
+select x.id, y.d from view_twice_joined as x cross join view_twice_joined as y
+----
+0 1.5
+0 2.5
+1 1.5
+1 2.5
+
+# `*` keeps the columns of a joined view.
+query IRIR rowsort
+select * from view_twice left join view_twice_joined as w on view_twice.id = w.id
+----
+0 1.5 0 1.5
+1 2.5 1 2.5
+
+statement ok
+drop view view_twice_joined
+
+statement ok
+drop table view_twice

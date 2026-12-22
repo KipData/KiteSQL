@@ -34,7 +34,7 @@ use crate::catalog::{ColumnRef, ColumnRelation, TableName};
 use crate::errors::DatabaseError;
 use crate::execution::dql::join::joins_nullable;
 use crate::expression::visitor::ExprVisitor;
-use crate::expression::visitor_mut::{walk_mut_expr, ExprCloner, ExprVisitorMut, PositionShift};
+use crate::expression::visitor_mut::{walk_mut_expr, ExprVisitorMut, PositionShift};
 use crate::expression::{AliasType, BinaryOperator, TypeCast};
 use crate::iter_ext::Itertools;
 use crate::planner::operator::function_scan::FunctionScanOperator;
@@ -42,11 +42,10 @@ use crate::planner::operator::join::JoinCondition;
 use crate::planner::operator::set_membership::{SetMembershipKind, SetMembershipOperator};
 use crate::planner::operator::sort::{SortField, SortOperator};
 use crate::planner::operator::union::UnionOperator;
-use crate::planner::operator::visitor_mut::{OperatorExprVisitorMut, OperatorVisitorMut};
 use crate::planner::{Childrens, ExprRef, LogicalPlan, PlanArena, ScalarQueryRef};
 use crate::storage::StorageTransaction;
 use crate::types::tuple::Schema;
-use crate::types::{ColumnId, LogicalType};
+use crate::types::LogicalType;
 
 struct InputPositionBinder<'a> {
     schema: &'a Schema,
@@ -917,25 +916,6 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
             })
     }
 
-    pub(crate) fn is_joined_values_source(
-        join_type: Option<JoinType>,
-        source: &Source<'a>,
-        arena: &PlanArena,
-    ) -> bool {
-        join_type.is_some()
-            && matches!(
-                source,
-                Source::Schema(schema_ref)
-                    if !schema_ref.is_empty()
-                        && schema_ref.iter().all(|column| {
-                            matches!(
-                                &arena.column(*column).summary().relation,
-                                ColumnRelation::Source { is_temp: true, .. }
-                            ) && arena.column(*column).id() == Some(ColumnId::default())
-                        })
-            )
-    }
-
     pub(crate) fn resolve_source_columns_in_scope<'context>(
         context: &'context BinderContext<'a, T, D>,
         table_name: &str,
@@ -1255,8 +1235,8 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
         self.context
             .ensure_unique_source_name(table_alias.as_ref().unwrap_or(&table_name))?;
         if let Some(plan_ref) = self.context.cte(&table_name).map(|cte| cte.plan_ref) {
-            let mut plan = arena.plan(plan_ref).clone();
-            OperatorExprVisitorMut::new(&mut ExprCloner, arena).visit_plan(&mut plan)?;
+            let cte = arena.plan(plan_ref).clone();
+            let mut plan = cte.clone_with_fresh_sources(arena)?;
             if let Some(alias) = alias {
                 plan = self.bind_alias(
                     plan,
@@ -1272,6 +1252,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                 table_alias,
                 join_type,
                 Source::Schema(output_schema),
+                false,
                 arena,
             );
             return Ok(plan);
@@ -1285,11 +1266,9 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
             Source::Table(table) => {
                 TableScanOperator::build(table, self.is_scan_with_pk(table.id()), arena)?
             }
-            Source::View(view) => {
-                // Cached view expressions live in the persistent arena. Clone the
-                // complete graph before optimizer passes rewrite expression nodes.
-                view.plan.clone_plan(arena)?
-            }
+            // Cached view expressions live in the persistent arena. Clone the
+            // complete graph before optimizer passes rewrite expression nodes.
+            Source::View(view) => view.plan.clone_with_fresh_sources(arena)?,
             Source::Schema(_) => {
                 return Err(DatabaseError::UnsupportedStmt(
                     "derived source cannot be rebound as a base relation".to_string(),
@@ -1306,11 +1285,20 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                 arena,
             )?;
             Source::Schema(plan.output_schema(arena).clone())
+        } else if let Source::View(_) = source {
+            // The copy's columns, not the ones the view was stored with.
+            Source::Schema(plan.output_schema(arena).clone())
         } else {
             source
         };
-        self.context
-            .add_bound_source(table_name.into(), table_alias, join_type, source, arena);
+        self.context.add_bound_source(
+            table_name.into(),
+            table_alias,
+            join_type,
+            source,
+            false,
+            arena,
+        );
         Ok(plan)
     }
 
@@ -1321,6 +1309,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
         joint_type: Option<JoinType>,
         arena: &mut PlanArena,
     ) -> Result<LogicalPlan, DatabaseError> {
+        let is_values = matches!(plan.operator, Operator::Values(_));
         if let Some(alias) = alias {
             self.context.ensure_unique_source_name(&alias.name)?;
             plan = self.bind_alias(
@@ -1336,6 +1325,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                 Some(alias.name),
                 joint_type,
                 Source::Schema(output_schema),
+                is_values,
                 arena,
             );
         } else {
@@ -1374,6 +1364,7 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
                 None,
                 joint_type,
                 Source::Schema(output_schema),
+                is_values,
                 arena,
             );
         }
@@ -1417,8 +1408,14 @@ impl<'a: 'b, 'b, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sql
         }
 
         let source = Source::Schema(plan.output_schema(arena).clone());
-        self.context
-            .add_bound_source(table_name.into(), table_alias, joint_type, source, arena);
+        self.context.add_bound_source(
+            table_name.into(),
+            table_alias,
+            joint_type,
+            source,
+            false,
+            arena,
+        );
         Ok(plan)
     }
 

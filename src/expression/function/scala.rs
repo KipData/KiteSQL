@@ -62,6 +62,7 @@ impl Hash for ScalarFunction {
     }
 }
 pub trait ScalarFunctionImpl: Debug + Send + Sync {
+    /// Reads its inputs only through `args`, never `tuple` by position.
     fn eval(
         &self,
         args: &[ExprRef],

@@ -1,23 +1,29 @@
 ### What problem does this PR solve?
 
-Add corresponding issue link with summary if exists -->
+<!-- One or two sentences: the problem, and the issue it closes if there is one. -->
 
 Issue link:
 
 ### What is changed and how it works?
 
+<!-- A brief summary of the change and why it works; the diff has the details. -->
+
 ### Code changes
+
+<!-- Only tick the boxes that apply; add no text here. -->
 
 - [ ] Has Rust code change
 - [ ] Has CI related scripts change
 
 ### Check List
 
-Tests <!-- At least one of them must be included. -->
+<!-- Only tick the boxes that apply, at least one under Tests; add no text here. -->
+
+Tests
 
 - [ ] Unit test
 - [ ] Integration test
-- [ ] Manual test (add detailed scripts or steps below)
+- [ ] Manual test
 - [ ] No code
 
 Side effects
@@ -27,3 +33,5 @@ Side effects
 - [ ] Breaking backward compatibility
 
 ### Note for reviewer
+
+<!-- Leave empty unless a reviewer must know something the summary does not say. -->

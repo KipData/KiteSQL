@@ -985,6 +985,7 @@ where
             None,
             None,
             Source::Schema(schema),
+            false,
             self.arena,
         );
 
@@ -1034,6 +1035,7 @@ where
             None,
             None,
             Source::Table(table),
+            false,
             self.arena,
         );
         self.bind_check(name, &check.expr)
@@ -3051,11 +3053,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                         ));
                     }
                     for bound_source in &self.context.bind_table {
-                        if Self::is_joined_values_source(
-                            bound_source.join_type,
-                            &bound_source.source,
-                            arena,
-                        ) {
+                        if bound_source.join_type.is_some() && bound_source.is_values {
                             continue;
                         }
                         Self::bind_table_column_refs(

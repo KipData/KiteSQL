@@ -17,9 +17,10 @@ pub mod operator;
 mod plan_keeper;
 mod scalar_query_ref;
 
-use crate::catalog::TableId;
+use crate::catalog::{ColumnRef, ColumnRelation, SourceId, TableId};
 use crate::errors::DatabaseError;
-use crate::expression::visitor_mut::ExprCloner;
+use crate::expression::visitor_mut::{ExprCloner, ExprVisitorMut};
+use crate::expression::AliasType;
 use crate::planner::operator::join::JoinType;
 use crate::planner::operator::recursive_cte::{RecursiveCteOperator, RecursiveScanOperator};
 use crate::planner::operator::set_membership::SetMembershipOperator;
@@ -217,6 +218,17 @@ impl LogicalPlan {
     ) -> Result<LogicalPlan, DatabaseError> {
         let mut plan = self.clone();
         OperatorExprVisitorMut::new(&mut ExprCloner, arena).visit_plan(&mut plan)?;
+        Ok(plan)
+    }
+
+    pub(crate) fn clone_with_fresh_sources<A: MetaArena + ?Sized>(
+        &self,
+        arena: &mut A,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        let mut plan = self.clone_plan(arena)?;
+        let mut sources = FreshSources::default();
+        OperatorExprVisitorMut::new(&mut sources, arena).visit_plan(&mut plan)?;
+        sources.operator_columns(&mut plan, arena);
         Ok(plan)
     }
 
@@ -503,6 +515,83 @@ impl LogicalPlan {
             Explain::explain(self, arena, type_visitor),
             indent = indentation
         )
+    }
+}
+
+/// Maps each source of a copied plan to a new one, see [`LogicalPlan::clone_with_fresh_sources`].
+#[derive(Default)]
+struct FreshSources(Vec<(SourceId, SourceId)>);
+
+impl FreshSources {
+    fn column<A: MetaArena + ?Sized>(&mut self, column: &mut ColumnRef, arena: &mut A) {
+        let catalog = arena.column(*column);
+        let ColumnRelation::Source {
+            source_id,
+            column_id,
+            is_temp,
+        } = catalog.summary().relation
+        else {
+            return;
+        };
+        let mut catalog = catalog.clone();
+        let source = match self.0.iter().find(|(old, _)| *old == source_id) {
+            Some((_, new)) => *new,
+            None => {
+                let new = arena.alloc_source();
+                self.0.push((source_id, new));
+                new
+            }
+        };
+        catalog.set_source(source, column_id, is_temp);
+        *column = arena.alloc_column(catalog);
+    }
+
+    fn operator_columns<A: MetaArena + ?Sized>(&mut self, plan: &mut LogicalPlan, arena: &mut A) {
+        let (left, right): (&mut [ColumnRef], &mut [ColumnRef]) = match &mut plan.operator {
+            Operator::Values(op) => (&mut op.schema_ref, &mut []),
+            Operator::Union(op) => (&mut op.left_schema_ref, &mut op._right_schema_ref),
+            Operator::SetMembership(op) => (&mut op.left_schema_ref, &mut op._right_schema_ref),
+            Operator::RecursiveCte(op) => (&mut op.schema_ref, &mut []),
+            Operator::RecursiveScan(op) => (&mut op.schema_ref, &mut []),
+            Operator::Window(op) => (&mut op.output_columns, &mut []),
+            _ => (&mut [], &mut []),
+        };
+        for column in left.iter_mut().chain(right) {
+            self.column(column, arena);
+        }
+        plan.reset_output_schema_cache();
+        match plan.childrens.as_mut() {
+            Childrens::Only(child) => self.operator_columns(child, arena),
+            Childrens::Twins { left, right } => {
+                self.operator_columns(left, arena);
+                self.operator_columns(right, arena);
+            }
+            Childrens::None => {}
+        }
+    }
+}
+
+impl<A: MetaArena + ?Sized> ExprVisitorMut<A> for FreshSources {
+    fn visit_column_ref(
+        &mut self,
+        column: &mut ColumnRef,
+        _position: &mut usize,
+        arena: &mut A,
+    ) -> Result<(), DatabaseError> {
+        self.column(column, arena);
+        Ok(())
+    }
+
+    fn visit_alias(
+        &mut self,
+        expr: &mut ExprRef,
+        alias: &mut AliasType,
+        arena: &mut A,
+    ) -> Result<(), DatabaseError> {
+        if let AliasType::Column(column) = alias {
+            self.column(column, arena);
+        }
+        self.visit(expr, arena)
     }
 }
 

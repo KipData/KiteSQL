@@ -277,3 +277,23 @@ select count(b) from t_pk_cover where c = 100;
 
 statement ok
 drop table t_pk_cover;
+
+# A function in the filter does not keep the filter above a table alias, off the index.
+statement ok
+create table t_alias_fn(id int primary key, c varchar);
+
+statement ok
+insert into t_alias_fn values (0, 'a'), (1, 'b'), (2, 'A');
+
+query T
+explain select q.id from t_alias_fn as q where q.id = 2 and lower(q.c) = 'a';
+----
+Projection [(t_alias_fn.id) as (<slt:ignore>.id)] [Project => (Sort Option: Follow)] TableScan t_alias_fn -> [t_alias_fn.id, t_alias_fn.c], Filter: (lower((t_alias_fn.c) as (<slt:ignore>.c)) = a) [IndexScan By pk_index => 2 => (Sort Option: OrderBy: (t_alias_fn.id Asc Nulls Last) ignore_prefix_len: 0)]
+
+query I
+select q.id from t_alias_fn as q where q.id = 2 and lower(q.c) = 'a';
+----
+2
+
+statement ok
+drop table t_alias_fn;

@@ -11,6 +11,8 @@ cargo-fuzz = true
 libfuzzer-sys = { version = "=0.4.10" }
 # LMDB storage; no RocksDB build, no `copy`/`spill` file IO.
 kite_sql      = { path = "..", default-features = false, features = ["parser", "macros", "time", "decimal", "lmdb"] }
+# The reference engine `sql_gen` compares results with; bundled so its version is fixed.
+rusqlite      = { version = "0.44", features = ["bundled", "functions"] }
 
 # Standalone workspace: fuzzing needs nightly, the main workspace stays on stable.
 [workspace]
