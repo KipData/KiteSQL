@@ -218,6 +218,8 @@ impl Lower<'_> {
             or,
             replace_into,
             source,
+            assignments,
+            format_clause,
             returning,
             on,
             ..
@@ -230,16 +232,21 @@ impl Lower<'_> {
             };
             return Err(unsupported(format!("INSERT {clause} is not supported")));
         }
+        if !assignments.is_empty() {
+            return Err(unsupported("INSERT .. SET is not supported"));
+        }
+        if format_clause.is_some() {
+            return Err(unsupported("INSERT .. FORMAT is not supported"));
+        }
         let TableObject::TableName(table_name) = table else {
             return Err(unsupported("insert into table function is not supported"));
         };
-        let source = source.ok_or_else(|| unsupported("insert without source is not supported"))?;
 
         Ok(ast::Insert {
             table_name: self.object_name(table_name)?,
             columns: self.idents(columns),
             overwrite: overwrite || replace_into || matches!(or, Some(SqliteOnConflict::Replace)),
-            source: self.query(*source).map(Box::new)?,
+            source: source.map(|source| self.query(*source).map(Box::new)).transpose()?,
             returning: returning
                 .into_iter()
                 .flatten()
@@ -997,6 +1004,20 @@ mod tests {
             parse_sql("create table t (a int, check (a > 0) not enforced)").unwrap_err(),
             "NOT ENFORCED",
         );
+        Ok(())
+    }
+
+    #[test]
+    fn insert_default_values_lowers_without_source() -> Result<(), DatabaseError> {
+        let mut statements = parse_sql("insert into t default values")?;
+        let Some(ast::Statement::Insert(insert)) = statements.pop() else {
+            panic!("expected INSERT");
+        };
+        assert!(insert.source.is_none());
+        assert!(insert.columns.is_empty());
+
+        // `INSERT .. SET` has no source either, so it must not be read as DEFAULT VALUES.
+        assert_unsupported(parse_sql("insert into t set a = 1").unwrap_err(), "SET");
         Ok(())
     }
 

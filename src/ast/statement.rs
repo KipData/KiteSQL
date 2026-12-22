@@ -61,7 +61,8 @@ pub struct Insert {
     pub columns: Vec<Ident>,
     /// `INSERT OVERWRITE` or `REPLACE INTO`: rows replace those with the same primary key.
     pub overwrite: bool,
-    pub source: Box<Query>,
+    /// `None` is `INSERT INTO .. DEFAULT VALUES`: one row of defaults.
+    pub source: Option<Box<Query>>,
     /// `RETURNING`: evaluated on each row as it was written.
     pub returning: Vec<SelectItem>,
 }

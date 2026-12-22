@@ -1489,15 +1489,19 @@ where
 
     fn insert(mut self, insert: &Insert) -> Result<LogicalPlan, DatabaseError> {
         let table_name = sql_table_name(&insert.table_name)?;
-        let mut plan = if let SetExpr::Values(rows) = insert.source.body.as_ref() {
-            self.insert_values(table_name, &insert.columns, rows, insert.overwrite)?
-        } else {
-            self.insert_query(
-                table_name,
-                &insert.columns,
-                &insert.source,
-                insert.overwrite,
-            )?
+        let mut plan = match insert.source.as_deref() {
+            Some(query) => match query.body.as_ref() {
+                SetExpr::Values(rows) => {
+                    self.insert_values(table_name, &insert.columns, rows, insert.overwrite)?
+                }
+                _ => self.insert_query(table_name, &insert.columns, query, insert.overwrite)?,
+            },
+            None if insert.columns.is_empty() => self.insert_defaults(table_name, insert.overwrite)?,
+            None => {
+                return Err(DatabaseError::UnsupportedStmt(
+                    "INSERT without source requires an empty column list".to_string(),
+                ))
+            }
         };
         if !insert.returning.is_empty() {
             let table_name = sql_table_name(&insert.table_name)?;
@@ -1586,6 +1590,15 @@ where
             is_overwrite,
             self.arena,
         )
+    }
+
+    fn insert_defaults(
+        &mut self,
+        table_name: TableName,
+        is_overwrite: bool,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        self.binder
+            .bind_insert_defaults(&table_name, is_overwrite, self.arena)
     }
 
     fn insert_query(

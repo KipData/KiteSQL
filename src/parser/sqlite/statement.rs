@@ -60,10 +60,8 @@ impl Lower<'_> {
                     InsertBody::Select(_, Some(_)) => {
                         return Err(unsupported("INSERT ON CONFLICT is not supported"))
                     }
-                    InsertBody::Select(query, None) => self.select(query)?,
-                    InsertBody::DefaultValues => {
-                        return Err(unsupported("INSERT DEFAULT VALUES is not supported"))
-                    }
+                    InsertBody::Select(query, None) => Some(Box::new(self.select(query)?)),
+                    InsertBody::DefaultValues => None,
                 };
                 ast::Statement::Insert(Box::new(ast::Insert {
                     table_name: qualified_name(tbl_name),
@@ -73,7 +71,7 @@ impl Lower<'_> {
                         .map(name)
                         .collect(),
                     overwrite,
-                    source: Box::new(source),
+                    source,
                     returning: returning
                         .iter()
                         .flat_map(|columns| columns.iter())

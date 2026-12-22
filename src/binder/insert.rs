@@ -75,15 +75,36 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         }
         let values_plan = self.bind_values(values, row_count, table.columns.clone());
 
-        Ok(LogicalPlan::new(
+        Ok(self.insert_plan(table, is_overwrite, values_plan))
+    }
+
+    /// `INSERT INTO .. DEFAULT VALUES`: one row made of the column defaults.
+    pub(crate) fn bind_insert_defaults(
+        &mut self,
+        table_name: &str,
+        is_overwrite: bool,
+        arena: &mut PlanArena<'_>,
+    ) -> Result<LogicalPlan, DatabaseError> {
+        let (table, _) = self.insert_table(table_name, &[], arena)?;
+        let mut values = Vec::with_capacity(table.columns.len());
+        for &column in &table.columns {
+            values.push(Self::insert_default(column, arena)?);
+        }
+        let values_plan = self.bind_values(values, 1, table.columns.clone());
+
+        Ok(self.insert_plan(table, is_overwrite, values_plan))
+    }
+
+    fn insert_plan(&self, table: DmlTable, is_overwrite: bool, input: LogicalPlan) -> LogicalPlan {
+        LogicalPlan::new(
             Operator::Insert(InsertOperator {
                 table,
                 is_overwrite,
                 identity_zero_generates: self.context.dialect.identity_zero_generates(),
                 return_rows: false,
             }),
-            Childrens::Only(Box::new(values_plan)),
-        ))
+            Childrens::Only(Box::new(input)),
+        )
     }
 
     pub(crate) fn bind_insert_query(
@@ -108,15 +129,7 @@ impl<'a, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: SqlDialect>
         }
         let input_plan = self.bind_project(input_plan, projection, arena)?;
 
-        Ok(LogicalPlan::new(
-            Operator::Insert(InsertOperator {
-                table,
-                is_overwrite,
-                identity_zero_generates: self.context.dialect.identity_zero_generates(),
-                return_rows: false,
-            }),
-            Childrens::Only(Box::new(input_plan)),
-        ))
+        Ok(self.insert_plan(table, is_overwrite, input_plan))
     }
 
     pub(crate) fn bind_returning(
