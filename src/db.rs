@@ -1392,6 +1392,7 @@ impl<S: Storage, D: SqlDialect> Database<S, D> {
             inner: transaction,
             state: &self.state,
             read_only,
+            aborted: false,
         })
     }
 
@@ -1881,18 +1882,33 @@ impl<S: Storage> ResultIter for DatabaseIter<'_, S> {
 }
 
 /// Explicit transaction handle created by [`Database::new_transaction`].
+///
+/// A failed write statement aborts the transaction; it then only accepts a rollback.
 pub struct Transaction<'a, S: Storage + 'a, D: SqlDialect = GenericSqlDialect> {
     pub(crate) inner: S::TransactionType<'a>,
     pub(crate) state: &'a State<S, D>,
     read_only: bool,
+    pub(crate) aborted: bool,
 }
 
 #[maybe_async]
 impl<'txn, S: Storage, D: SqlDialect> Transaction<'txn, S, D> {
     /// Commits the current transaction.
     pub async fn commit(self) -> Result<(), DatabaseError> {
+        self.check_aborted()?;
         self.inner.commit().await?;
 
+        Ok(())
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        self.aborted
+    }
+
+    pub(crate) fn check_aborted(&self) -> Result<(), DatabaseError> {
+        if self.aborted {
+            return Err(DatabaseError::TransactionAborted);
+        }
         Ok(())
     }
 }
@@ -1913,14 +1929,23 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
             ) -> Result<(Executor<'s>, PlanArena<'s>), DatabaseError>
             + MaybeSend,
     {
+        self.check_aborted()?;
         let (executor, arena) = build(self.state, &self.inner)?;
         if self.read_only && !executor.plan().command_type().is_read_only() {
             return Err(DatabaseError::UnsupportedStmt(
                 "cannot write in a read-only transaction".into(),
             ));
         }
-        let (arena, executor) = self.state.execute(&mut self.inner, executor, arena).await?;
-        Ok(TransactionIter::new(arena, executor))
+        let writes = !executor.plan().command_type().is_read_only();
+        let (arena, executor) = match self.state.execute(&mut self.inner, executor, arena).await {
+            Ok(execution) => execution,
+            Err(err) => {
+                self.aborted |= writes;
+                return Err(err);
+            }
+        };
+        Ok(TransactionIter::new(arena, executor)
+            .abort_on_error(writes.then_some(&mut self.aborted)))
     }
 
     #[cfg(feature = "orm")]
@@ -1940,6 +1965,7 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
 struct TransactionGuard<'a, 'p, T: StorageTransaction + 'p> {
     arena: ExecArena<'p, 'a, T>,
     active: bool,
+    aborted: Option<&'a mut bool>,
 }
 
 impl<T: StorageTransaction> TransactionGuard<'_, '_, T> {
@@ -1983,6 +2009,9 @@ impl<'p, T: StorageTransaction + 'p> TransactionGuard<'_, 'p, T> {
             }
             Err(err) => {
                 self.finish(Some(&mut executor.buffer));
+                if let Some(aborted) = self.aborted.as_deref_mut() {
+                    *aborted = true;
+                }
                 Err(err)
             }
         }
@@ -2016,10 +2045,16 @@ impl<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p> TransactionIter<'a, 
             guard: TransactionGuard {
                 arena,
                 active: true,
+                aborted: None,
             },
             executor,
             plan_arena,
         }
+    }
+
+    pub(crate) fn abort_on_error(mut self, aborted: Option<&'a mut bool>) -> Self {
+        self.guard.aborted = aborted;
+        self
     }
 
     #[inline]
@@ -3476,6 +3511,12 @@ pub(crate) mod test {
         tx_1.run("insert into t1 values(1, 1)")?.done()?;
 
         assert!(tx_2.run("insert into t1 values(0, 0)")?.done().is_err());
+        assert!(matches!(
+            tx_2.run("insert into t1 values(3, 3)"),
+            Err(DatabaseError::TransactionAborted)
+        ));
+        drop(tx_2);
+        let mut tx_2 = kite_sql.new_transaction(false)?;
         tx_2.run("insert into t1 values(3, 3)")?.done()?;
 
         let mut iter_1 = tx_1.run("select * from t1")?;
@@ -3540,6 +3581,126 @@ pub(crate) mod test {
             vec![DataValue::Int64(2)]
         );
         check_iter.done().await?;
+
+        Ok(())
+    }
+
+    async fn ids<I: ResultIter>(mut iter: I) -> Result<Vec<i32>, DatabaseError> {
+        let mut ids = Vec::new();
+        while let Some(row) = next_values(&mut iter).await? {
+            match row[0] {
+                DataValue::Int32(id) => ids.push(id),
+                ref value => panic!("unexpected id {value:?}"),
+            }
+        }
+        iter.done().await?;
+        Ok(ids)
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) async fn rollback_db(
+        _path: &std::path::Path,
+    ) -> Result<crate::db::Database<crate::storage::TestStorage>, DatabaseError> {
+        DataBaseBuilder::path(".").build_in_memory().await
+    }
+
+    #[cfg(all(not(feature = "async"), feature = "rocksdb"))]
+    pub(crate) fn rollback_db(
+        path: &std::path::Path,
+    ) -> Result<crate::db::Database<crate::storage::rocksdb::RocksStorage>, DatabaseError> {
+        DataBaseBuilder::path(path).build_rocksdb()
+    }
+
+    #[cfg(any(feature = "async", feature = "rocksdb"))]
+    #[test]
+    async fn test_failed_write_aborts_transaction() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let mut kite_sql = rollback_db(temp_dir.path()).await?;
+        kite_sql
+            .ddl("create table t_abort (id int primary key, v int)")
+            .await?;
+        kite_sql
+            .run("insert into t_abort values (1, 10)")
+            .await?
+            .done()
+            .await?;
+
+        let mut tx = kite_sql.new_transaction(false)?;
+        assert!(tx
+            .run("select 10 / (1 - id) from t_abort")
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(tx.run("insert into t_missing values (1)").await.is_err());
+        assert!(!tx.is_aborted());
+
+        let result = tx
+            .run("insert into t_abort values (2, 20), (3, 30), (1, 99)")
+            .await?
+            .done()
+            .await;
+        assert!(matches!(result, Err(DatabaseError::DuplicatePrimaryKey)));
+        assert!(tx.is_aborted());
+        assert!(matches!(
+            tx.run("select id from t_abort").await,
+            Err(DatabaseError::TransactionAborted)
+        ));
+        assert!(matches!(
+            tx.commit().await,
+            Err(DatabaseError::TransactionAborted)
+        ));
+
+        assert_eq!(
+            ids(kite_sql.run("select id from t_abort order by id").await?).await?,
+            [1]
+        );
+
+        Ok(())
+    }
+
+    #[cfg(any(feature = "async", feature = "rocksdb"))]
+    #[test]
+    async fn test_failed_program_write_aborts_transaction() -> Result<(), DatabaseError> {
+        let temp_dir = TempDir::new().expect("unable to create temporary working directory");
+        let mut kite_sql = rollback_db(temp_dir.path()).await?;
+        kite_sql
+            .ddl("create table t_abort_program (id int primary key, v int)")
+            .await?;
+
+        let mut tx = kite_sql.new_transaction(false)?;
+        let mut insert = tx.program_sql(
+            "insert into t_abort_program values ($1, 0)",
+            &[(1, LogicalType::Integer)],
+        )?;
+        insert
+            .execute(&mut tx, [(1, DataValue::Int32(1).into())])
+            .await?
+            .done()
+            .await?;
+        assert!(insert
+            .execute(&mut tx, [(1, DataValue::Int32(1).into())])
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(tx.is_aborted());
+        assert!(matches!(
+            insert
+                .execute(&mut tx, [(1, DataValue::Int32(2).into())])
+                .await,
+            Err(DatabaseError::TransactionAborted)
+        ));
+        drop(insert);
+        assert!(matches!(
+            tx.commit().await,
+            Err(DatabaseError::TransactionAborted)
+        ));
+
+        assert_eq!(
+            ids(kite_sql.run("select id from t_abort_program").await?).await?,
+            Vec::<i32>::new()
+        );
 
         Ok(())
     }
