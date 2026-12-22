@@ -177,7 +177,7 @@ impl Load {
         for i_id in 1..MAX_ITEMS + 1 {
             let i_im_id = rng.gen_range(1..10000);
             let i_name = generate_string(rng, 14, 24);
-            let i_price = Decimal::from_f64_retain(rng.gen_range(1.0..1000.0))
+            let i_price = Decimal::from_f64_retain(rng.gen_range(1.0..999.99))
                 .unwrap()
                 .round_dp(2);
             let mut i_data = generate_string(rng, 26, 50);

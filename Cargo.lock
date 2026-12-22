@@ -1992,7 +1992,7 @@ dependencies = [
 
 [[package]]
 name = "kite_sql"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "bumpalo",
  "chrono",
@@ -2027,7 +2027,7 @@ dependencies = [
 
 [[package]]
 name = "kite_sql_serde_macros"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "darling",
  "proc-macro2",

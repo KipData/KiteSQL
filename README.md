@@ -142,10 +142,10 @@ print(list(db.run("select * from demo")))
 
 | Backend | TpmC | New-Order | Payment | Order-Status | Delivery | Stock-Level |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| KiteSQL LMDB | 254023 | 211 | 38 | 25 | 293 | 175 |
-| KiteSQL RocksDB | 47488 | 372 | 85 | 415 | 15471 | 389 |
+| KiteSQL LMDB | 257418 | 208 | 43 | 29 | 302 | 182 |
+| KiteSQL RocksDB | 54504 | 349 | 82 | 143 | 13319 | 395 |
 | KiteSQL SlateDB (S3) | 12016 | 677 | 240 | 399 | 74047 | 1638 |
-| SQLite (WAL, `synchronous=OFF`) | 214001 | 251 | 37 | 32 | 338 | 227 |
+| SQLite (WAL, `synchronous=OFF`) | 220167 | 245 | 36 | 32 | 329 | 231 |
 
 4 threads, 4 warehouses (one home warehouse per terminal), pinned to four P-cores:
 

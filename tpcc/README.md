@@ -95,10 +95,10 @@ Local 720-second comparison on the machine above. Latencies are p90 in µs.
 
 | Backend | TpmC | New-Order p90 (µs) | Payment p90 (µs) | Order-Status p90 (µs) | Delivery p90 (µs) | Stock-Level p90 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| KiteSQL LMDB | 254023 | 211 | 38 | 25 | 293 | 175 |
-| KiteSQL RocksDB | 47488 | 372 | 85 | 415 | 15471 | 389 |
+| KiteSQL LMDB | 257418 | 208 | 43 | 29 | 302 | 182 |
+| KiteSQL RocksDB | 54504 | 349 | 82 | 143 | 13319 | 395 |
 | KiteSQL SlateDB (S3) | 12016 | 677 | 240 | 399 | 74047 | 1638 |
-| SQLite | 214001 | 251 | 37 | 32 | 338 | 227 |
+| SQLite | 220167 | 245 | 36 | 32 | 329 | 231 |
 
 4 threads, 4 warehouses:
 
