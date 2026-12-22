@@ -68,7 +68,7 @@ impl TpccTransaction for OrderStat {
                     (3, DataValue::from(args.c_last.clone()).into()),
                 ],
                 &mut |tuple| {
-                    name_cnt = tuple[0].i32().unwrap() as usize;
+                    name_cnt = tuple[0].i64().unwrap() as usize;
                     Ok(())
                 },
             )

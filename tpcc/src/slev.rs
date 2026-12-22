@@ -84,7 +84,7 @@ impl TpccTransaction for Slev {
                     (3, DataValue::Int16(args.level as i16).into()),
                 ],
                 &mut |tuple| {
-                    _low_stock += tuple[0].i32().unwrap();
+                    _low_stock += tuple[0].i64().unwrap() as i32;
                     Ok(())
                 },
             )

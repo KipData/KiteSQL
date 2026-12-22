@@ -720,7 +720,7 @@ fn statement_specs() -> Vec<Vec<StatementSpec>> {
             stmt(
                 "SELECT count(c_id) FROM customer WHERE c_w_id = $1 AND c_d_id = $2 AND c_last = $3",
                 vec![Smallint, Tinyint, Varchar(None, kite_sql::types::CharLengthUnits::Characters)],
-                vec![Integer],
+                vec![Bigint],
             ),
             stmt(
                 "SELECT c_id FROM customer WHERE c_w_id = $1 AND c_d_id = $2 AND c_last = $3 ORDER BY c_first",
@@ -773,7 +773,7 @@ fn statement_specs() -> Vec<Vec<StatementSpec>> {
             stmt(
                 "SELECT count(c_id) FROM customer WHERE c_w_id = $1 AND c_d_id = $2 AND c_last = $3",
                 vec![Smallint, Tinyint, Varchar(None, kite_sql::types::CharLengthUnits::Characters)],
-                vec![Integer],
+                vec![Bigint],
             ),
             // "SELECT c_balance, c_first, c_middle, c_last FROM customer WHERE ... ORDER BY c_first"
             stmt(
@@ -875,7 +875,7 @@ fn statement_specs() -> Vec<Vec<StatementSpec>> {
             stmt(
                 "SELECT count(*) FROM stock WHERE s_w_id = $1 AND s_i_id = $2 AND s_quantity < $3",
                 vec![Smallint, Integer, Smallint],
-                vec![Integer],
+                vec![Bigint],
             ),
         ],
     ]
