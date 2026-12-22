@@ -128,6 +128,7 @@ pub enum DatabaseError {
     ParserSql(String),
     PrimaryKeyNotFound,
     PrimaryKeyTooManyLayers,
+    RecursionTooDeep(usize),
     #[cfg(all(not(target_arch = "wasm32"), feature = "lmdb"))]
     Lmdb(lmdb::Error),
     #[cfg(all(not(target_arch = "wasm32"), feature = "rocksdb"))]
@@ -245,6 +246,9 @@ impl fmt::Display for DatabaseError {
             Self::PrimaryKeyNotFound => f.write_str("must contain primary key!"),
             Self::PrimaryKeyTooManyLayers => {
                 f.write_str("primaryKey only allows single or multiple values")
+            }
+            Self::RecursionTooDeep(depth) => {
+                write!(f, "recursive query ran more than {depth} times")
             }
             #[cfg(all(not(target_arch = "wasm32"), feature = "lmdb"))]
             Self::Lmdb(err) => write!(f, "lmdb: {err}"),
@@ -779,6 +783,10 @@ mod tests {
             (
                 DatabaseError::PrimaryKeyTooManyLayers,
                 "primaryKey only allows single or multiple values",
+            ),
+            (
+                DatabaseError::RecursionTooDeep(2),
+                "recursive query ran more than 2 times",
             ),
             (
                 DatabaseError::SharedNotAlign,

@@ -2273,6 +2273,19 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
         expr: &Expr,
         arena: &mut PlanArena,
     ) -> Result<ScalarExpression, DatabaseError> {
+        // DEFAULT is a whole value of INSERT or UPDATE, never an operand of an expression.
+        let allow_default = self.context.allow_default;
+        self.context.allow_default &= matches!(expr, Expr::Identifier(_));
+        let expr = self.bind_expr_inner(expr, arena);
+        self.context.allow_default = allow_default;
+        expr
+    }
+
+    fn bind_expr_inner(
+        &mut self,
+        expr: &Expr,
+        arena: &mut PlanArena,
+    ) -> Result<ScalarExpression, DatabaseError> {
         match expr {
             Expr::Identifier(ident) => {
                 self.bind_column_ref_from_identifiers(slice::from_ref(ident), None, arena)

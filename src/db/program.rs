@@ -87,6 +87,7 @@ impl<'p> Program<'p> {
         let arena = start_execution_inner(
             transaction.state.table_cache(),
             transaction.state.functions(),
+            transaction.state.cte_max_recursion_depth(),
             &mut transaction.inner,
             &mut self.executor,
             &mut self.arena,

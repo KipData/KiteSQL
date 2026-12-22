@@ -166,6 +166,7 @@ pub struct DataBaseBuilder<D: SqlDialect = GenericSqlDialect> {
     hll_precision: Option<u8>,
     statistics_relative_error: Option<f64>,
     transaction_isolation: Option<TransactionIsolationLevel>,
+    cte_max_recursion_depth: Option<usize>,
     dialect: D,
     #[cfg(all(not(target_arch = "wasm32"), feature = "rocksdb"))]
     storage_config: StorageConfig,
@@ -200,6 +201,7 @@ impl DataBaseBuilder {
             hll_precision: None,
             statistics_relative_error: None,
             transaction_isolation: None,
+            cte_max_recursion_depth: None,
             dialect: GenericSqlDialect::new(),
             #[cfg(all(not(target_arch = "wasm32"), feature = "rocksdb"))]
             storage_config: Default::default(),
@@ -253,6 +255,14 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
         self
     }
 
+    /// Sets how many times the recursive part of a `WITH RECURSIVE` query may run before the
+    /// query fails, as MySQL's `cte_max_recursion_depth`. Unset never stops a recursive query, as
+    /// PostgreSQL and SQLite.
+    pub fn cte_max_recursion_depth(mut self, depth: usize) -> Self {
+        self.cte_max_recursion_depth = Some(depth);
+        self
+    }
+
     /// Sets the SQL dialect used to parse and bind statements, [`GenericSqlDialect`] by default.
     pub fn dialect<T: SqlDialect>(self, dialect: T) -> DataBaseBuilder<T> {
         DataBaseBuilder {
@@ -265,6 +275,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             hll_precision: self.hll_precision,
             statistics_relative_error: self.statistics_relative_error,
             transaction_isolation: self.transaction_isolation,
+            cte_max_recursion_depth: self.cte_max_recursion_depth,
             dialect,
             #[cfg(all(not(target_arch = "wasm32"), feature = "rocksdb"))]
             storage_config: self.storage_config,
@@ -356,6 +367,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -371,6 +383,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -386,6 +399,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -403,6 +417,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -418,6 +433,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -434,6 +450,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             self.hll_precision,
             self.statistics_relative_error,
             self.transaction_isolation,
+            self.cte_max_recursion_depth,
             self.dialect,
         )
     }
@@ -444,6 +461,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
         hll_precision: Option<u8>,
         statistics_relative_error: Option<f64>,
         transaction_isolation: Option<TransactionIsolationLevel>,
+        cte_max_recursion_depth: Option<usize>,
         dialect: D,
     ) -> Result<Database<T, D>, DatabaseError> {
         if matches!(histogram_buckets, Some(0)) {
@@ -484,6 +502,7 @@ impl<D: SqlDialect> DataBaseBuilder<D> {
             histogram_buckets,
             hll_precision,
             statistics_relative_error: statistics_relative_error.map(OrderedFloat),
+            cte_max_recursion_depth,
             dialect,
             _p: Default::default(),
         };
@@ -691,6 +710,7 @@ fn statement_stamp<T: StorageTransaction>(
 async fn start_execution<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p>(
     table_cache: &'p TableCache,
     functions: FunctionRegistries<'p>,
+    cte_max_recursion_depth: Option<usize>,
     transaction: &'a mut T,
     mut executor: Executor<'p>,
     plan_arena: A,
@@ -702,6 +722,7 @@ where
     let arena = start_execution_inner(
         table_cache,
         functions,
+        cte_max_recursion_depth,
         transaction,
         &mut executor,
         &mut plan_arena,
@@ -715,6 +736,7 @@ where
 async fn start_execution_inner<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p>(
     table_cache: &'p TableCache,
     functions: FunctionRegistries<'p>,
+    cte_max_recursion_depth: Option<usize>,
     transaction: &'a mut T,
     executor: &mut Executor<'p>,
     plan_arena: &mut ExecMetaArena<A>,
@@ -724,7 +746,9 @@ where
 {
     let stamp = statement_stamp(transaction, executor.plan())?;
     let iters = executor.buffer.iter_slots(executor.iters());
-    let mut arena = ExecArena::new(table_cache, functions, transaction).with_iters(iters);
+    let mut arena = ExecArena::new(table_cache, functions, transaction)
+        .with_iters(iters)
+        .with_cte_max_recursion_depth(cte_max_recursion_depth);
     executor.buffer.set_statement_stamp(stamp);
     executor.start(&mut arena, plan_arena).await?;
 
@@ -741,6 +765,7 @@ pub(crate) struct State<S, D> {
     histogram_buckets: Option<usize>,
     hll_precision: Option<u8>,
     statistics_relative_error: Option<OrderedFloat<f64>>,
+    cte_max_recursion_depth: Option<usize>,
     dialect: D,
     _p: PhantomData<S>,
 }
@@ -759,6 +784,10 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
     fn aggregate_functions(&self) -> &AggFunctions {
         &self.aggregate_functions
     }
+    pub(crate) fn cte_max_recursion_depth(&self) -> Option<usize> {
+        self.cte_max_recursion_depth
+    }
+
     pub(crate) fn functions(&self) -> FunctionRegistries<'_> {
         (
             self.scala_functions(),
@@ -948,6 +977,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         start_execution(
             self.table_cache(),
             self.functions(),
+            self.cte_max_recursion_depth,
             transaction,
             executor,
             plan_arena,
@@ -979,6 +1009,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
             histogram_buckets,
             hll_precision,
             statistics_relative_error,
+            cte_max_recursion_depth,
             dialect,
             ..
         } = self;
@@ -1022,6 +1053,7 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         start_execution(
             table_cache,
             (scala_functions, table_functions, aggregate_functions),
+            *cte_max_recursion_depth,
             transaction,
             executor,
             plan_arena,
@@ -3698,6 +3730,39 @@ pub(crate) mod test {
                     if message == format!("hll precision must be between 4 and 26, got {precision}")
             ));
         }
+    }
+
+    #[test]
+    async fn cte_max_recursion_depth_stops_a_recursive_query() -> Result<(), DatabaseError> {
+        // The recursive part runs three times: twice for a row and once to find no more.
+        let sql = "with recursive c(n) as (select 1 union all select n + 1 from c where n < 3) \
+                   select max(n) from c";
+        let unlimited = DataBaseBuilder::path(".").build_in_memory().await?;
+        assert_eq!(read_single_i32(unlimited.run(sql).await?).await?, 3);
+
+        let db = DataBaseBuilder::path(".")
+            .cte_max_recursion_depth(3)
+            .build_in_memory()
+            .await?;
+        assert_eq!(read_single_i32(db.run(sql).await?).await?, 3);
+
+        let db = DataBaseBuilder::path(".")
+            .cte_max_recursion_depth(2)
+            .build_in_memory()
+            .await?;
+        let result = match db.run(sql).await {
+            Ok(iter) => read_single_i32(iter).await,
+            Err(err) => Err(err),
+        };
+        assert!(matches!(result, Err(DatabaseError::RecursionTooDeep(2))));
+        let mut program = db.program_sql(sql, &[])?;
+        let mut tx = db.new_transaction(false)?;
+        let result = match program.execute(&mut tx, &[]).await {
+            Ok(mut iter) => next_tuple_owned(&mut iter).await,
+            Err(err) => Err(err),
+        };
+        assert!(matches!(result, Err(DatabaseError::RecursionTooDeep(2))));
+        Ok(())
     }
 
     #[test]

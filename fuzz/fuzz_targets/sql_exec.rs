@@ -24,9 +24,12 @@
 //! `Err` results are expected and ignored. Any panic, sanitizer report or OOM
 //! is a bug.
 //!
+//! A recursive CTE that never converges fails after 1000 recursive steps, as in
+//! MySQL.
+//!
 //! TODO: timeouts are skipped (`make fuzz` runs libFuzzer in fork mode with
-//! `-ignore_timeouts=1`). Mutations easily produce legitimately unbounded
-//! queries, e.g. a recursive CTE that never converges, and KiteSQL cannot
+//! `-ignore_timeouts=1`). Mutations still produce other legitimately unbounded
+//! queries, e.g. a cross join of large generated tables, and KiteSQL cannot
 //! interrupt a running statement, so they are indistinguishable from real
 //! hangs. Revisit once the executor has a cheap interrupt point or the
 //! structured generator avoids unbounded queries.
@@ -62,6 +65,7 @@ fn open_db() -> Database<LmdbStorage> {
     let _ = std::fs::remove_dir_all(&path);
     DataBaseBuilder::path(path)
         .lmdb_no_sync(true)
+        .cte_max_recursion_depth(1000)
         .build_lmdb()
         .expect("lmdb database")
 }

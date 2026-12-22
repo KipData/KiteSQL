@@ -753,6 +753,7 @@ pub(crate) struct ExecArena<'a, 't, T: StorageTransaction + 'a> {
     transaction: TxnPtr<T>,
     ddl_apply: Vec<DDLApply>,
     recursive_input: Option<RecursiveInput>,
+    cte_max_recursion_depth: Option<usize>,
     iters: Vec<StorageIter<'t, T>>,
     _lifetimes: PhantomData<&'t &'a ()>,
 }
@@ -903,6 +904,7 @@ impl<'a, 't, T: StorageTransaction + 'a> ExecArena<'a, 't, T> {
             transaction: TxnPtr(transaction as *const T as *mut T),
             ddl_apply: Vec::new(),
             recursive_input: None,
+            cte_max_recursion_depth: None,
             iters: Vec::new(),
             _lifetimes: PhantomData,
         }
@@ -910,6 +912,11 @@ impl<'a, 't, T: StorageTransaction + 'a> ExecArena<'a, 't, T> {
 
     pub(crate) fn with_iters(mut self, iters: Vec<StorageIter<'t, T>>) -> Self {
         self.iters = iters;
+        self
+    }
+
+    pub(crate) fn with_cte_max_recursion_depth(mut self, depth: Option<usize>) -> Self {
+        self.cte_max_recursion_depth = depth;
         self
     }
 
@@ -937,6 +944,10 @@ impl<'c, 'a, 't, T: StorageTransaction + 'a> ExecContext<'c, 'a, 't, T> {
 
     pub(crate) fn push_ddl_apply(&mut self, apply: DDLApply) {
         self.arena.ddl_apply.push(apply);
+    }
+
+    pub(crate) fn cte_max_recursion_depth(&self) -> Option<usize> {
+        self.arena.cte_max_recursion_depth
     }
 
     pub(crate) fn table_cache(&self) -> &'a TableCache {

@@ -188,6 +188,13 @@ insert into t1 (v1, id) values (DEFAULT, 5)
 statement ok
 insert into t1 (v1) values (123)
 
+# DEFAULT is a whole value, not an operand.
+statement error column: `default` not found
+insert into t1 values (7, 1 + DEFAULT)
+
+statement error column: `default` not found
+insert into t1 values (7, 3 < DEFAULT)
+
 query III rowsort
 select * from t1
 ----
