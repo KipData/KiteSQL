@@ -18,7 +18,9 @@ use crate::execution::ExecContext;
 use crate::planner::MetaArena;
 use crate::storage::table_codec::TableCodec;
 use crate::storage::{InnerIter, StorageTransaction, TableCache};
-use crate::types::constraint::{ForeignKeyAction, ForeignKeyConstraint, ForeignKeyRef};
+use crate::types::constraint::{
+    ConstraintId, ForeignKeyAction, ForeignKeyConstraint, ForeignKeyRef,
+};
 use crate::types::index::{Index, IndexMeta, IndexType};
 use crate::types::serialize::BytesPool;
 use crate::types::tuple::{Input, TupleId, TupleImpl};
@@ -56,9 +58,11 @@ where
     Ok(())
 }
 
+pub(crate) type ChildRow = (TableId, ConstraintId, TupleId);
+
 pub(crate) enum ParentChange<'a, N: ?Sized> {
-    /// ON DELETE CASCADE adds the children it deletes here.
-    Delete(&'a mut Vec<(TableId, TupleId)>),
+    /// ON DELETE CASCADE, SET NULL and SET DEFAULT add the children they change here.
+    Delete(&'a mut Vec<ChildRow>),
     Update(&'a N),
 }
 
@@ -86,8 +90,8 @@ where
         let mut skipped = link.is_self_reference().then(|| old.pk()).flatten();
         let cascaded = match &mut change {
             ParentChange::Delete(cascaded) => {
-                let cascades = link.foreign_key.on_delete == ForeignKeyAction::Cascade;
-                cascades.then_some(&mut **cascaded)
+                let acts = link.foreign_key.on_delete != ForeignKeyAction::Restrict;
+                acts.then_some(&mut **cascaded)
             }
             ParentChange::Update(new) => {
                 if same(link.parent_values(old), link.parent_values(*new))? {
@@ -239,13 +243,13 @@ impl<'a> Link<'a> {
         table_codec: &mut TableCodec,
         parent: &R,
         skipped: Option<&TupleId>,
-        mut cascaded: Option<&mut Vec<(TableId, TupleId)>>,
+        mut cascaded: Option<&mut Vec<ChildRow>>,
     ) -> Result<bool, DatabaseError> {
         let prefix = self.prefix_values(parent);
         encode_index_key(table_codec, self.child.id(), self.child_index, prefix).await?;
         let is_primary = matches!(self.child_index.ty, IndexType::PrimaryKey { .. });
         let pk_ty = self.child.primary_keys_type();
-        let child_id = self.child.id();
+        let (child_id, foreign_key) = (self.child.id(), self.foreign_key.id);
         let mut found = false;
         let visit = |key: &[u8], value: &[u8]| {
             if skipped.is_none() && cascaded.is_none() {
@@ -263,7 +267,7 @@ impl<'a> Link<'a> {
             found = true;
             match cascaded.as_deref_mut() {
                 Some(cascaded) => {
-                    cascaded.push((child_id, tuple_id));
+                    cascaded.push((child_id, foreign_key, tuple_id));
                     Ok(true)
                 }
                 None => Ok(false),
@@ -573,7 +577,8 @@ mod tests {
         assert!(!has_child(parent_row(1, 2), Some(&child_id), None).await?);
         let mut cascaded = Vec::new();
         assert!(has_child(parent_row(1, 2), None, Some(&mut cascaded)).await?);
-        assert_eq!(cascaded, vec![(child.id(), child_id)]);
+        let foreign_key = child.foreign_keys().next().unwrap().id;
+        assert_eq!(cascaded, vec![(child.id(), foreign_key, child_id)]);
         Ok(())
     }
 
@@ -609,7 +614,8 @@ mod tests {
         assert!(!has_child(parent_row(1), Some(&tuple_id), None).await?);
         let mut cascaded = Vec::new();
         assert!(has_child(parent_row(1), None, Some(&mut cascaded)).await?);
-        assert_eq!(cascaded, vec![(keyed.id(), tuple_id.clone())]);
+        let foreign_key = keyed.foreign_keys().next().unwrap().id;
+        assert_eq!(cascaded, vec![(keyed.id(), foreign_key, tuple_id.clone())]);
         Ok(())
     }
 

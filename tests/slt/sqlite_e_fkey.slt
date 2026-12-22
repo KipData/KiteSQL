@@ -580,8 +580,8 @@ drop table king
 # statement error foreign key constraint
 # release one
 
-# TODO(SET NULL, SET DEFAULT, ON UPDATE actions): e_fkey-39, one foreign key with different ON
-# DELETE and ON UPDATE actions.
+# TODO(ON UPDATE SET DEFAULT): e_fkey-39, one foreign key with different ON DELETE and ON
+# UPDATE actions.
 # statement ok
 # create table p (a int, b varchar primary key, c varchar)
 #
@@ -607,14 +607,24 @@ drop table king
 # 2 xx NULL
 # 3 xx k3
 
-# TODO(SET NULL, SET DEFAULT, ON UPDATE actions): e_fkey-40, every foreign key has an ON DELETE
-# and an ON UPDATE action, NO ACTION by default, which PRAGMA foreign_key_list shows. KiteSQL
-# parses NO ACTION and RESTRICT, and ON DELETE CASCADE.
+# e_fkey-40: every foreign key has an ON DELETE and an ON UPDATE action, NO ACTION by default,
+# which PRAGMA foreign_key_list shows.
+statement ok
+create table parent (x int primary key, y int)
+
+statement ok
+create table child2 (id int primary key, b int references parent on update restrict on delete set null, index (b))
+
+statement ok
+drop table child2
+
+statement ok
+drop table parent
+
+# TODO(ON UPDATE actions): e_fkey-40, the foreign keys with an ON UPDATE action other than
+# RESTRICT.
 # statement ok
 # create table parent (x int primary key, y int)
-#
-# statement ok
-# create table child2 (id int primary key, b int references parent on update restrict on delete set null, index (b))
 #
 # statement ok
 # create table child3 (id int primary key, b int references parent on update set null on delete set default, index (b))
@@ -706,7 +716,34 @@ drop table parent
 # while NO ACTION waits for COMMIT.
 # create table child1 (id int primary key, c varchar references parent on update restrict deferrable initially deferred, index (c))
 
-# TODO(SET NULL): e_fkey-44, ON DELETE SET NULL and ON UPDATE SET NULL set the child key to NULL.
+# e_fkey-44: ON DELETE SET NULL sets the child key to NULL.
+statement ok
+create table pa (x varchar primary key)
+
+statement ok
+create table ca (id int primary key, c varchar references pa on delete set null, index (c))
+
+statement ok
+insert into pa values ('ABCD'), ('1234')
+
+statement ok
+insert into ca values (1, 'ABCD')
+
+statement ok
+delete from pa where x = 'ABCD'
+
+query T
+select c from ca
+----
+NULL
+
+statement ok
+drop table ca
+
+statement ok
+drop table pa
+
+# TODO(ON UPDATE SET NULL): e_fkey-44, ON UPDATE SET NULL sets the child key to NULL.
 # statement ok
 # create table pa (x varchar primary key)
 #
@@ -736,8 +773,35 @@ drop table parent
 # ----
 # NULL NULL
 
-# TODO(SET DEFAULT): e_fkey-45, ON DELETE SET DEFAULT and ON UPDATE SET DEFAULT set the child
-# key to its default.
+# e_fkey-45: ON DELETE SET DEFAULT sets the child key to its default.
+statement ok
+create table pa (x varchar primary key)
+
+statement ok
+create table ca (id int primary key, c varchar default '0000' references pa on delete set default, index (c))
+
+statement ok
+insert into pa values ('0000'), ('9999'), ('ABCD'), ('1234')
+
+statement ok
+insert into ca values (1, 'ABCD')
+
+statement ok
+delete from pa where x = 'ABCD'
+
+query T
+select c from ca
+----
+0000
+
+statement ok
+drop table ca
+
+statement ok
+drop table pa
+
+# TODO(ON UPDATE SET DEFAULT): e_fkey-45, ON UPDATE SET DEFAULT sets the child key to its
+# default.
 # statement ok
 # create table pa (x varchar primary key)
 #
@@ -836,22 +900,38 @@ drop table p1
 # 5 10
 # NULL NULL
 
-# TODO(SET DEFAULT): e_fkey-49 and e_fkey-50, the default a child key is set to needs
-# its parent row as well.
-# statement ok
-# create table artist (artistid int primary key, artistname varchar)
-#
-# statement ok
-# create table track (trackid int primary key, trackname varchar, trackartist int default 0 references artist(artistid) on delete set default, index (trackartist))
-#
-# statement ok
-# insert into artist values (3, 'Sammy Davis Jr.')
-#
-# statement ok
-# insert into track values (14, 'Mr. Bojangles', 3)
-#
-# statement error foreign key constraint
-# delete from artist where artistname = 'Sammy Davis Jr.'
+# e_fkey-49 and e_fkey-50: the default a child key is set to needs its parent row as well.
+statement ok
+create table artist (artistid int primary key, artistname varchar)
+
+statement ok
+create table track (trackid int primary key, trackname varchar, trackartist int default 0 references artist(artistid) on delete set default, index (trackartist))
+
+statement ok
+insert into artist values (3, 'Sammy Davis Jr.')
+
+statement ok
+insert into track values (14, 'Mr. Bojangles', 3)
+
+statement error foreign key constraint
+delete from artist where artistname = 'Sammy Davis Jr.'
+
+statement ok
+insert into artist values (0, 'Unknown Artist')
+
+statement ok
+delete from artist where artistname = 'Sammy Davis Jr.'
+
+query ITI
+select * from track
+----
+14 Mr. Bojangles 0
+
+statement ok
+drop table track
+
+statement ok
+drop table artist
 
 # e_fkey-51 orders triggers around the foreign key actions; KiteSQL has no triggers.
 
@@ -939,7 +1019,7 @@ create table t1 (a int primary key, b int, foreign key (c, b) references t2(d), 
 # TODO(ON UPDATE CASCADE): e_fkey-56, a RENAME of a parent keeps its foreign keys, checked with
 # an UPDATE that cascades; the RENAME itself is covered by constraint.slt.
 
-# TODO(DROP TABLE runs the foreign key actions, SET NULL, SET DEFAULT): e_fkey-57, a
+# TODO(DROP TABLE runs the foreign key actions): e_fkey-57, a
 # DROP TABLE of a parent first deletes its rows, which runs the foreign key actions but no
 # trigger. KiteSQL refuses to drop a table a foreign key references, see e_fkey-58.
 

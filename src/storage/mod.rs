@@ -41,7 +41,7 @@ use crate::planner::{MetaArena, TableArenaCell};
 use crate::serdes::ReferenceDecodeContext;
 pub(crate) use crate::storage::staged_map::StagedMap;
 use crate::storage::table_codec::{Bytes, IndexStatisticsCodecType, TableCodec, BOUND_MAX_TAG};
-use crate::types::constraint::{Constraint, ForeignKeyRef, ReferencedByUpdate};
+use crate::types::constraint::{Constraint, ForeignKeyAction, ForeignKeyRef, ReferencedByUpdate};
 use crate::types::index::{
     Index, IndexId, IndexMeta, IndexMetaRef, IndexType, IndexValType, IndexedColumn,
 };
@@ -583,7 +583,19 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                 }
                 match not_null_change {
                     NotNullChange::NoChange => {}
-                    NotNullChange::Set => new_column.set_nullable(false),
+                    NotNullChange::Set => {
+                        let sets_null = table.foreign_keys().find(|foreign_key| {
+                            foreign_key.on_delete == ForeignKeyAction::SetNull
+                                && foreign_key.reads(|read| read == position)
+                        });
+                        if let Some(foreign_key) = sets_null {
+                            return Err(DatabaseError::UnsupportedStmt(format!(
+                                "cannot make column `{old_column_name}` NOT NULL: foreign key `{}` sets it to NULL",
+                                foreign_key.name
+                            )));
+                        }
+                        new_column.set_nullable(false)
+                    }
                     NotNullChange::Drop => new_column.set_nullable(true),
                 }
                 if new_column.desc().is_primary() {

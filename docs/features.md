@@ -263,12 +263,11 @@ If `unsafe_txdb_checkpoint` is not enabled, `build_rocksdb()` returns an explici
 
 ### Constraints
 - CHECK: column or table `CHECK (expr)`, optionally named. INSERT, UPDATE, REPLACE and COPY FROM reject a row the check finds FALSE; NULL passes.
-- FOREIGN KEY: column `REFERENCES parent [(col)]` or table `[CONSTRAINT name] FOREIGN KEY (cols) REFERENCES parent [(cols)]` in CREATE TABLE, or `ALTER TABLE ADD [CONSTRAINT name] FOREIGN KEY`.
-  - The referenced columns are the parent's primary key or a unique key, of the same types.
-  - The child needs an index led by the foreign key columns, such as `INDEX (cols)` in CREATE TABLE.
-  - A child row needs its parent row unless a key column is NULL; a parent row a child references cannot be deleted or have its referenced columns changed.
-  - `ON DELETE CASCADE` deletes the children with their parent row, and their own children in turn.
-  - Other actions are `NO ACTION` / `RESTRICT`, checked at once; `ON DELETE SET NULL` / `SET DEFAULT`, `ON UPDATE` actions, `MATCH FULL` and `DEFERRABLE` are not supported.
+- FOREIGN KEY: column `REFERENCES parent [(col)]` or table `[CONSTRAINT name] FOREIGN KEY (cols) REFERENCES parent [(cols)]`, in CREATE TABLE or `ALTER TABLE ADD`.
+  - It references the parent's primary key or a unique key of the same types, and the child needs an index led by its columns, such as `INDEX (cols)`.
+  - A child row needs its parent row unless a key column is NULL.
+  - `ON DELETE`: `RESTRICT` / `NO ACTION` (the default) rejects deleting a referenced parent row, `CASCADE` deletes the children as well, and `SET NULL` / `SET DEFAULT` set the child key, which cannot be in the primary key.
+  - Changing referenced parent columns is rejected. Other `ON UPDATE` actions, `MATCH FULL` and `DEFERRABLE` are not supported.
 
 ### Supports index type
 - PrimaryKey

@@ -16,11 +16,12 @@
 //! child key is NULL or has its parent, the invariant SQLite's e_fkey-11 checks after random
 //! statements. A child left without its parent stays so, so one check after the statements finds
 //! it at a fraction of the cost of a check after each. The check scans the tables, while KiteSQL enforces a foreign key
-//! through the child and parent indexes, so an index a cascade left without a row lets its parent
+//! through the child and parent indexes, so an index an action left without a row lets its parent
 //! go and shows up as a child without its parent.
 //!
-//! The schema mixes RESTRICT and ON DELETE CASCADE, a chain (p, c, g), a self reference (s) and
-//! two paths from p to the same rows. Every statement runs in its own transaction, so a rejected
+//! The schema mixes RESTRICT and ON DELETE CASCADE, SET NULL and SET DEFAULT, a chain (p, c, g),
+//! a self reference (s) and several paths from p to the same rows. The default of `s.cid` is a key
+//! the statements may delete, so SET DEFAULT can find its parent gone. Every statement runs in its own transaction, so a rejected
 //! one leaves nothing behind and the check holds after errors too. Any failed check, panic,
 //! timeout or OOM is a bug; `Err` results are expected and ignored.
 //!
@@ -39,26 +40,31 @@ const SCHEMA: &[&str] = &[
     "create table p(id int primary key, k int unique)",
     "create table c(id int primary key, pid int references p(id) on delete cascade, \
      pkey int references p(k), index (pid), index (pkey))",
-    "create table g(id int primary key, cid int references c(id) on delete cascade, index (cid))",
+    "create table g(id int primary key, cid int references c(id) on delete cascade, \
+     pkey int references p(k) on delete set null, index (cid), index (pkey))",
     "create table s(id int primary key, up int references s(id) on delete cascade, \
-     pid int references p(id) on delete cascade, index (up), index (pid))",
+     pid int references p(id) on delete cascade, \
+     cid int default 0 references c(id) on delete set default, \
+     index (up), index (pid), index (cid))",
 ];
 /// The columns after `id` of each table, in the order an INSERT fills them.
 const COLUMNS: &[(&str, &[&str])] = &[
     ("p", &["k"]),
     ("c", &["pid", "pkey"]),
-    ("g", &["cid"]),
-    ("s", &["up", "pid"]),
+    ("g", &["cid", "pkey"]),
+    ("s", &["up", "pid", "cid"]),
 ];
-/// Children before parents, so emptying them meets no RESTRICT foreign key.
-const TABLES: &[&str] = &["g", "c", "s", "p"];
+/// Children before parents, so emptying them meets no RESTRICT or SET DEFAULT foreign key.
+const TABLES: &[&str] = &["g", "s", "c", "p"];
 /// The foreign keys, as (child, column, parent, parent column).
 const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("c", "pid", "p", "id"),
     ("c", "pkey", "p", "k"),
     ("g", "cid", "c", "id"),
+    ("g", "pkey", "p", "k"),
     ("s", "up", "s", "id"),
     ("s", "pid", "p", "id"),
+    ("s", "cid", "c", "id"),
 ];
 const MAX_ID: usize = 8;
 const MAX_STATEMENTS: usize = 32;
