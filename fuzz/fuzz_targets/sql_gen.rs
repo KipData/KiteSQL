@@ -226,7 +226,11 @@ impl Select {
         let arg = arg.map(&item).unwrap_or_default();
         let mut spec = format!("partition by {}", item(*partition));
         if !order.is_empty() {
-            let order: Vec<_> = order.iter().map(|&i| item(i)).collect();
+            // SQLite puts NULL first in ascending order, KiteSQL last.
+            let order: Vec<_> = order
+                .iter()
+                .map(|&i| format!("{} nulls last", item(i)))
+                .collect();
             let _ = write!(spec, " order by {}", order.join(", "));
         }
         Some(format!("{func}({arg}) over ({spec})"))
@@ -411,8 +415,8 @@ impl<'a, 'b> Gen<'a, 'b> {
                 let op = self.pick(ops)?;
                 let r = self.num_expr(scope, next)?;
                 match op {
-                    // SQLite divides integers as integers.
-                    "/" => format!("(cast({l} as double) / {r})"),
+                    // SQLite divides integers as integers, and by zero into NULL.
+                    "/" => format!("(cast({l} as double) / nullif({r}, 0))"),
                     _ => format!("({l} {op} {r})"),
                 }
             }
@@ -868,11 +872,22 @@ enum Value {
 }
 
 impl Value {
+    /// A whole number below 9e18 is an `Int`, whichever type holds it.
     fn real(value: f64) -> Self {
         if value.fract() == 0.0 && value.abs() < 9.0e18 {
             Value::Int(value as i64)
         } else {
             Value::Real(format!("{value:.9e}"))
+        }
+    }
+
+    /// Above 9e18 an integer is compared as a double: KiteSQL casts a bigint mixed with a
+    /// double in one expression, while SQLite keeps each row's type.
+    fn int(value: i64) -> Self {
+        if value.unsigned_abs() < 9_000_000_000_000_000_000 {
+            Value::Int(value)
+        } else {
+            Value::real(value as f64)
         }
     }
 }
@@ -885,7 +900,7 @@ impl From<DataValue> for Value {
             DataValue::Int8(value) => Value::Int(value.into()),
             DataValue::Int16(value) => Value::Int(value.into()),
             DataValue::Int32(value) => Value::Int(value.into()),
-            DataValue::Int64(value) => Value::Int(value),
+            DataValue::Int64(value) => Value::int(value),
             DataValue::Float32(value) => Value::real(value.0.into()),
             DataValue::Float64(value) => Value::real(value.0),
             DataValue::Utf8 { value, .. } => Value::Text(value.to_string()),
@@ -898,7 +913,7 @@ impl From<ValueRef<'_>> for Value {
     fn from(value: ValueRef<'_>) -> Self {
         match value {
             ValueRef::Null => Value::Null,
-            ValueRef::Integer(value) => Value::Int(value),
+            ValueRef::Integer(value) => Value::int(value),
             ValueRef::Real(value) => Value::real(value),
             ValueRef::Text(text) | ValueRef::Blob(text) => {
                 Value::Text(String::from_utf8_lossy(text).into_owned())
