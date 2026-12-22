@@ -133,6 +133,8 @@ pub struct BoundSource<'a> {
     pub(crate) source: Source<'a>,
     // The first source with this visible name owns qualified name resolution.
     qualified_visible: bool,
+    // A `VALUES` list bound as a derived table.
+    pub(crate) is_values: bool,
 }
 
 // Sorted by (name, visible source name, source index, position). A source entry
@@ -528,7 +530,14 @@ impl<'a, T: StorageTransaction, D: SqlDialect> BinderContext<'a, T, D> {
                 Source::View(view) => Cow::Borrowed(view.name.as_str()),
                 Source::Schema(_) => Cow::Owned(table_name.to_string()),
             };
-            self.add_bound_source(name, alias.cloned(), join_type, source.clone(), arena);
+            self.add_bound_source(
+                name,
+                alias.cloned(),
+                join_type,
+                source.clone(),
+                false,
+                arena,
+            );
         }
         Ok(source)
     }
@@ -577,6 +586,7 @@ impl<'a, T: StorageTransaction, D: SqlDialect> BinderContext<'a, T, D> {
         alias: Option<TableName>,
         join_type: Option<JoinType>,
         source: Source<'a>,
+        is_values: bool,
         arena: &PlanArena,
     ) {
         if self
@@ -600,6 +610,7 @@ impl<'a, T: StorageTransaction, D: SqlDialect> BinderContext<'a, T, D> {
             join_type,
             source,
             qualified_visible,
+            is_values,
         });
         self.name_bindings
             .reserve(self.bind_table[index].source.schema_len() + 1);
@@ -819,6 +830,7 @@ impl<'a, 'parent, T: StorageTransaction, A: AsRef<[(usize, LogicalType)]>, D: Sq
                 bound_source.alias,
                 bound_source.join_type,
                 bound_source.source,
+                bound_source.is_values,
                 arena,
             );
         }
@@ -1011,6 +1023,7 @@ pub mod test {
             Some("c1".into()),
             None,
             Source::Schema(vec![c1, c1]),
+            false,
             &plan_arena,
         );
         assert!(matches!(
@@ -1022,6 +1035,7 @@ pub mod test {
             None,
             None,
             Source::Schema(vec![c2]),
+            false,
             &plan_arena,
         );
         assert!(matches!(
@@ -1034,6 +1048,7 @@ pub mod test {
             None,
             None,
             Source::Schema(vec![c1]),
+            false,
             &plan_arena,
         );
         assert!(matches!(
@@ -1049,6 +1064,7 @@ pub mod test {
             Some("c1".into()),
             None,
             Source::Schema(vec![c2]),
+            false,
             &plan_arena,
         );
         assert_eq!(
@@ -1072,6 +1088,7 @@ pub mod test {
             None,
             None,
             Source::Schema(vec![c1]),
+            false,
             &plan_arena,
         );
         assert!(matches!(
