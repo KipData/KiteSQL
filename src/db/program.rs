@@ -78,13 +78,15 @@ impl<'p> Program<'p> {
         'txn: 'p,
         'p: 'a,
     {
+        transaction.check_aborted()?;
         self.bind(transaction.state.table_arena(), params.as_ref())?;
         if transaction.read_only && !self.read_only() {
             return Err(DatabaseError::UnsupportedStmt(
                 "cannot write in a read-only transaction".into(),
             ));
         }
-        let arena = start_execution_inner(
+        let writes = !self.read_only();
+        let arena = match start_execution_inner(
             transaction.state.table_cache(),
             transaction.state.functions(),
             transaction.state.cte_max_recursion_depth(),
@@ -92,11 +94,19 @@ impl<'p> Program<'p> {
             &mut self.executor,
             &mut self.arena,
         )
-        .await?;
+        .await
+        {
+            Ok(arena) => arena,
+            Err(err) => {
+                transaction.aborted |= writes;
+                return Err(err);
+            }
+        };
         Ok(ProgramIter {
             guard: TransactionGuard {
                 arena,
                 active: true,
+                aborted: writes.then_some(&mut transaction.aborted),
             },
             program: self,
         })

@@ -141,6 +141,7 @@ pub enum DatabaseError {
     SourceNotFound,
     TableExists,
     TableNotFound,
+    TransactionAborted,
     TransactionAlreadyExists,
     #[cfg(feature = "decimal")]
     TryFromDecimal(rust_decimal::Error),
@@ -264,6 +265,9 @@ impl fmt::Display for DatabaseError {
             Self::SourceNotFound => f.write_str("the table or view not found"),
             Self::TableExists => f.write_str("the table already exists"),
             Self::TableNotFound => f.write_str("the table not found"),
+            Self::TransactionAborted => f.write_str(
+                "the transaction is aborted by a failed write statement and must be rolled back",
+            ),
             Self::TransactionAlreadyExists => f.write_str("transaction already exists"),
             #[cfg(feature = "decimal")]
             Self::TryFromDecimal(err) => write!(f, "try from decimal: {err}"),
@@ -795,6 +799,10 @@ mod tests {
             (DatabaseError::SourceNotFound, "the table or view not found"),
             (DatabaseError::TableExists, "the table already exists"),
             (DatabaseError::TableNotFound, "the table not found"),
+            (
+                DatabaseError::TransactionAborted,
+                "the transaction is aborted by a failed write statement and must be rolled back",
+            ),
             (
                 DatabaseError::TransactionAlreadyExists,
                 "transaction already exists",

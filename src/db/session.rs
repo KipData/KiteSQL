@@ -17,8 +17,7 @@ use super::*;
 /// Runs SQL with `BEGIN`/`START TRANSACTION`, `COMMIT` and `ROLLBACK` as statements.
 ///
 /// Outside a transaction each statement commits on its own, as with [`Database::run`]; inside
-/// one, statements run as with [`Transaction::run`], and a failed statement leaves the
-/// transaction open with whatever it wrote. DDL and `ANALYZE` still go through
+/// one, statements run as with [`Transaction::run`]. DDL and `ANALYZE` still go through
 /// [`Database::ddl`]/[`Database::analyze`]. `COMMIT`/`ROLLBACK` without a transaction do
 /// nothing, and dropping the session rolls back. Nested `BEGIN` follows
 /// [`SqlDialect::begin_commits_active_transaction`]. With `SET autocommit = 0`, which needs a
