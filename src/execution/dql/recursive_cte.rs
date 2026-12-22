@@ -218,6 +218,7 @@ pub struct RecursiveCte<'a> {
     working: RecursiveRows,
     next: RecursiveRows,
     phase: RecursivePhase,
+    depth: usize,
 }
 
 #[maybe_async]
@@ -231,6 +232,7 @@ impl<'a> RecursiveCte<'a> {
             working: RecursiveRows::default(),
             next: RecursiveRows::default(),
             phase: RecursivePhase::Anchor,
+            depth: 0,
         }
     }
 
@@ -242,6 +244,13 @@ impl<'a> RecursiveCte<'a> {
         let Some(input) = mem::take(&mut self.working).into_input()? else {
             return Ok(false);
         };
+        self.depth += 1;
+        if let Some(max) = arena
+            .cte_max_recursion_depth()
+            .filter(|max| self.depth > *max)
+        {
+            return Err(DatabaseError::RecursionTooDeep(max));
+        }
 
         self.iter_mark = arena.iter_len();
         arena.set_recursive_input(input);
@@ -273,6 +282,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for RecursiveCte<'a> {
         self.working = RecursiveRows::default();
         self.next = RecursiveRows::default();
         self.phase = RecursivePhase::Anchor;
+        self.depth = 0;
         if self.recursive_root.take().is_some() {
             arena.truncate_iters(self.iter_mark);
         }

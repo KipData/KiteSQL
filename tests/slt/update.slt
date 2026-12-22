@@ -34,6 +34,9 @@ select * from t
 statement ok
 update t set v3 = default
 
+statement error column: `default` not found
+update t set v3 = default + 1
+
 query IIII rowsort
 select * from t
 ----

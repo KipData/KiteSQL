@@ -94,7 +94,9 @@ const BIGINT_VALUES: &[&str] = &[
     "9223372036854775807",
     "-9223372036854775808",
 ];
-const DOUBLE_VALUES: &[&str] = &["null", "0.0", "1.5", "-2.5", "1e300", "-0.0"];
+// Below 1e38, so the product of the 2^MAX_DEPTH leaves of an expression stays finite: an
+// infinity times 0 is NaN in KiteSQL and NULL in SQLite.
+const DOUBLE_VALUES: &[&str] = &["null", "0.0", "1.5", "-2.5", "1e30", "-0.0"];
 const STR_VALUES: &[&str] = &["null", "''", "'a'", "'b'", "'ab'", "'A'", "'%'", "'a b'"];
 const NUM_LITERALS: &[&str] = &["null", "0", "1", "2", "-1", "3", "2147483647", "1.5"];
 const INT_LITERALS: &[&str] = &["null", "0", "1", "2", "-1", "3", "2147483647"];
