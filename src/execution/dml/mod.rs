@@ -125,9 +125,11 @@ where
         changes,
     };
     CheckConstraint::check_row(&table.checks, plan_arena, &new_row)?;
+
     let is_updated = |position| changes.iter().any(|(changed, _)| *changed == position);
     let foreign_keys = catalog.foreign_keys_reading(is_updated);
     check_parents(arena, plan_arena, catalog, foreign_keys, &new_row).await?;
+
     let references = catalog.referenced_by_reading(is_updated, plan_arena);
     let change = ParentChange::Update(&new_row);
     check_children(arena, plan_arena, catalog, references, &*row, change).await?;
