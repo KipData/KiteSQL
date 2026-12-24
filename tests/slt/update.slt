@@ -154,5 +154,29 @@ select id, a, b, c from t_update_old_row order by id
 1 21 10 40
 2 40 30 0
 
+# The subquery reads the table as it was before the UPDATE.
+statement ok
+create table t_update_tree(id int primary key, parent int, done int)
+
+statement ok
+insert into t_update_tree values (1, null, 0), (2, 1, 0), (3, 2, 0)
+
+query I
+update t_update_tree set done = 1 where not exists (
+    select 1 from t_update_tree p where p.id = t_update_tree.parent and p.done = 0
+) and exists (select 1 from t_update_old_row)
+----
+1
+
+query III rowsort
+select * from t_update_tree
+----
+1 NULL 1
+2 1 0
+3 2 0
+
+statement ok
+drop table t_update_tree
+
 statement ok
 drop table t_update_old_row

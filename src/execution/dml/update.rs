@@ -16,7 +16,8 @@ use crate::catalog::table::DmlTable;
 use crate::errors::DatabaseError;
 use crate::execution::dml::delete::read_row;
 use crate::execution::dml::foreign_key::run_actions;
-use crate::execution::dml::update_row;
+use crate::execution::dml::{revisits, update_row};
+use crate::execution::hash::FxHashMap;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -34,6 +35,7 @@ pub struct Update<'a> {
     table: &'a DmlTable,
     value_exprs: &'a [(usize, ExprRef)],
     input: ExecNode<'a>,
+    revisits: bool,
     done: bool,
 }
 
@@ -50,6 +52,7 @@ impl<'a> WriteExecutor<'a> for Update<'a> {
             table,
             value_exprs,
             input,
+            revisits: revisits(input_plan, table.table_id),
             done: false,
         }))
     }
@@ -79,6 +82,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
             table,
             value_exprs,
             input,
+            revisits,
             ..
         } = self;
         let mut updated_count = 0;
@@ -94,6 +98,10 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 .and_then(|child| child.foreign_key(reference.constraint_id))
                 .is_some_and(|foreign_key| foreign_key.on_update != ForeignKeyAction::Restrict)
         });
+        // A foreign key action may also change rows the input has yet to read.
+        let collects = has_cascades || *revisits;
+        let mut collected = Vec::new();
+        let mut positions = FxHashMap::default();
         let mut cascaded = Vec::new();
         let mut set_tables = Vec::new();
         let mut row = TupleImpl::default();
@@ -103,15 +111,22 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
             let Some(tuple_id) = tuple.pk() else {
                 continue;
             };
-            if has_cascades && !read_row(arena, catalog, tuple_id, &mut row).await? {
-                continue;
-            }
 
             for (position, expr) in value_exprs.iter() {
                 let value = plan_arena
                     .expression(*expr)
                     .eval(plan_arena, Some(&tuple))?;
                 changes.push((*position, value.into_owned()));
+            }
+            if collects {
+                // Each row changes once. If it matches several times, the last match counts.
+                let values = mem::replace(&mut changes, Vec::with_capacity(value_exprs.len()));
+                let i = *positions.entry(tuple_id.clone()).or_insert(collected.len());
+                match collected.get_mut(i) {
+                    Some((_, last)) => *last = values,
+                    None => collected.push((tuple_id.clone(), values)),
+                }
+                continue;
             }
             // A joined update reads joined columns after the target row; only the row is written.
             if tuple.len() > table.columns.len() {
@@ -120,13 +135,28 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 };
                 row.values.truncate(table.columns.len());
             }
-            let target = if has_cascades { &mut row } else { &mut tuple };
             update_row(
                 arena,
                 plan_arena,
                 table,
                 catalog,
-                target,
+                &mut tuple,
+                &mut changes,
+                &mut cascaded,
+            )
+            .await?;
+            updated_count += 1;
+        }
+        for (tuple_id, mut changes) in collected {
+            if !read_row(arena, catalog, &tuple_id, &mut row).await? {
+                continue;
+            }
+            update_row(
+                arena,
+                plan_arena,
+                table,
+                catalog,
+                &mut row,
                 &mut changes,
                 &mut cascaded,
             )

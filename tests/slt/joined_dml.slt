@@ -291,3 +291,68 @@ drop table joined_dml_order
 
 statement ok
 drop table joined_dml_user
+
+# A self join reads the table as it was before the DELETE. A row that matches twice counts once.
+statement ok
+create table joined_dml_tree(id int primary key, parent int)
+
+statement ok
+insert into joined_dml_tree values (1, 5), (2, 5), (3, null), (5, 3)
+
+query I
+delete from joined_dml_tree inner join joined_dml_tree c on c.parent = joined_dml_tree.id
+----
+2
+
+query II rowsort
+select * from joined_dml_tree
+----
+1 5
+2 5
+
+statement ok
+drop table joined_dml_tree
+
+# An updated row is not joined again by its new key. Of its two matches the last one counts.
+statement ok
+create table joined_dml_code(id int primary key, k int, v int unique)
+
+statement ok
+create table joined_dml_map(id int primary key, old int, new int)
+
+statement ok
+insert into joined_dml_code values (1, 7, 10), (5, 8, 50)
+
+statement ok
+insert into joined_dml_map values (1, 1, 2), (2, 2, 3), (3, 1, 4), (4, 7, 11), (5, 7, 12)
+
+query I
+update joined_dml_code inner join joined_dml_map on joined_dml_code.id = joined_dml_map.old
+set id = joined_dml_map.new
+----
+1
+
+query III rowsort
+select * from joined_dml_code
+----
+4 7 10
+5 8 50
+
+# The first match leaves no index entry behind.
+statement ok
+update joined_dml_code left join joined_dml_map on joined_dml_code.k = joined_dml_map.old
+set v = joined_dml_map.new
+
+query III
+select * from joined_dml_code where id = 4
+----
+4 7 12
+
+statement ok
+insert into joined_dml_code values (6, 9, 11)
+
+statement ok
+drop table joined_dml_code
+
+statement ok
+drop table joined_dml_map

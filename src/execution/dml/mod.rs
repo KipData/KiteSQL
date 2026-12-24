@@ -28,13 +28,29 @@ use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::{check_children, check_parents, ChildRow, ParentChange};
 use crate::execution::ExecContext;
 use crate::maybe_async::MaybeSync;
-use crate::planner::MetaArena;
+use crate::planner::operator::Operator;
+use crate::planner::{Childrens, LogicalPlan, MetaArena};
 use crate::storage::StorageTransaction;
 use crate::types::constraint::CheckConstraint;
 use crate::types::index::{Index, IndexKey, IndexMetaRef};
 use crate::types::tuple::{Input, Tuple, TupleId, TupleImpl, TupleLike};
 use crate::types::value::DataValue;
 use std::borrow::Cow;
+
+/// Whether `input` may come back to a row of `table_id` it has already produced: a subquery or a join
+/// scans the table again, or the row matches several rows of another table. The statement then
+/// changes its rows only after the input has ended, so that each is found as it was before.
+pub(crate) fn revisits(input: &LogicalPlan, table_id: TableId) -> bool {
+    match input.childrens.as_ref() {
+        Childrens::None => false,
+        Childrens::Only(child) => revisits(child, table_id),
+        Childrens::Twins { left, right } => {
+            let mut scanned = false;
+            right.visit_referenced_tables(&mut |id| scanned |= id == table_id);
+            scanned || matches!(input.operator, Operator::Join(_)) || revisits(left, table_id)
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum IndexWrite {
