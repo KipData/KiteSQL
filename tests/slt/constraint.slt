@@ -431,8 +431,17 @@ create table bad (id int primary key, u int not null references users(id) on del
 statement error foreign key `bad_fk_1`: SET DEFAULT cannot set primary key column `u`
 create table bad (u int primary key default 1 references users(id) on delete set default)
 
-statement error foreign key ON UPDATE actions other than RESTRICT and NO ACTION
-create table bad (id int primary key, u int references users(id) on update cascade, index (u))
+statement ok
+create table ok_update (id int primary key, u int references users(id) on update cascade, index (u))
+
+statement ok
+drop table ok_update
+
+statement error foreign key ON UPDATE SET NULL and SET DEFAULT
+create table bad (id int primary key, u int references users(id) on update set null, index (u))
+
+statement error foreign key ON UPDATE SET NULL and SET DEFAULT
+create table bad (id int primary key, u int references users(id) on update set default, index (u))
 
 statement error an index name in FOREIGN KEY is not supported
 create table bad (id int primary key, u int, foreign key bad_u (u) references users(id), index (u))
@@ -926,3 +935,30 @@ drop table tasks
 
 statement ok
 drop table owners
+
+# ON UPDATE CASCADE is stored; changing a referenced key with children still fails.
+statement ok
+create table parents (id int primary key)
+
+statement ok
+create table children (id int primary key, pid int references parents(id) on update cascade, index (pid))
+
+statement ok
+insert into parents values (1)
+
+statement ok
+insert into children values (10, 1)
+
+statement error foreign key constraint: `children_fk_1` is violated
+update parents set id = 2 where id = 1
+
+query II
+select * from children
+----
+10 1
+
+statement ok
+drop table children
+
+statement ok
+drop table parents

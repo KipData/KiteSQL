@@ -621,8 +621,20 @@ drop table child2
 statement ok
 drop table parent
 
-# TODO(ON UPDATE actions): e_fkey-40, the foreign keys with an ON UPDATE action other than
-# RESTRICT.
+# e_fkey-40: ON UPDATE CASCADE is accepted (runtime cascade is a later change).
+statement ok
+create table parent (x int primary key, y int)
+
+statement ok
+create table child5 (id int primary key, b int references parent on update cascade, index (b))
+
+statement ok
+drop table child5
+
+statement ok
+drop table parent
+
+# TODO(ON UPDATE SET NULL / SET DEFAULT): e_fkey-40, child3 and child4.
 # statement ok
 # create table parent (x int primary key, y int)
 #
@@ -631,9 +643,6 @@ drop table parent
 #
 # statement ok
 # create table child4 (id int primary key, b int references parent on update set default on delete cascade, index (b))
-#
-# statement ok
-# create table child5 (id int primary key, b int references parent on update cascade, index (b))
 
 # TODO(DEFERRABLE): e_fkey-41.1 to e_fkey-41.4, NO ACTION leaves a child as it is when its
 # parent goes, and the deferred violation fails at COMMIT.

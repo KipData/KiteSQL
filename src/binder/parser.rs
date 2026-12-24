@@ -1229,6 +1229,7 @@ where
             parent_index_id: parent_index.id,
             index,
             on_delete: foreign_key.on_delete,
+            on_update: foreign_key.on_update,
         })
     }
 

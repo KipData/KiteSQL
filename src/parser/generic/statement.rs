@@ -420,11 +420,15 @@ impl Lower<'_> {
             Some(ReferentialAction::SetDefault) => ForeignKeyAction::SetDefault,
             _ => ForeignKeyAction::Restrict,
         };
-        if !restricts(foreign_key.on_update) {
-            return Err(unsupported(
-                "foreign key ON UPDATE actions other than RESTRICT and NO ACTION",
-            ));
-        }
+        let on_update = match foreign_key.on_update {
+            Some(ReferentialAction::Cascade) => ForeignKeyAction::Cascade,
+            action if restricts(action) => ForeignKeyAction::Restrict,
+            _ => {
+                return Err(unsupported(
+                    "foreign key ON UPDATE SET NULL and SET DEFAULT",
+                ))
+            }
+        };
         if !matches!(
             foreign_key.match_kind,
             None | Some(ConstraintReferenceMatchKind::Simple)
@@ -450,6 +454,7 @@ impl Lower<'_> {
                 .map(|name| self.ident(name))
                 .collect(),
             on_delete,
+            on_update,
         })
     }
 

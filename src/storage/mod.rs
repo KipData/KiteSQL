@@ -951,6 +951,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             parent_table_id,
             foreign_key.parent_index_id,
             foreign_key.on_delete,
+            foreign_key.on_update,
         );
         let reference = ForeignKeyRef {
             table_id,

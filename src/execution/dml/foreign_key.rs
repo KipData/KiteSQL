@@ -520,6 +520,7 @@ mod tests {
                 parent_index_id,
                 index: None,
                 on_delete: ForeignKeyAction::Restrict,
+                on_update: ForeignKeyAction::Restrict,
             };
             transaction.create_foreign_key(table_codec, arena, table, &foreign_key)?;
         }
