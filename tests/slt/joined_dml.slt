@@ -261,3 +261,33 @@ drop table joined_dml_target
 
 statement ok
 drop table joined_dml_source
+
+# The key of a joined row found through an index is not taken for the key of the target row.
+statement ok
+create table joined_dml_user(id int primary key, email varchar unique, name varchar)
+
+statement ok
+create table joined_dml_order(id int primary key, user_id int)
+
+statement ok
+insert into joined_dml_user values (1, 'a', 'x'), (3, 'c', 'z')
+
+statement ok
+insert into joined_dml_order values (1, 3), (2, 3), (3, 1)
+
+query I
+delete from joined_dml_order inner join joined_dml_user on joined_dml_order.user_id = joined_dml_user.id
+where joined_dml_user.email = 'c'
+----
+2
+
+query II
+select * from joined_dml_order
+----
+3 1
+
+statement ok
+drop table joined_dml_order
+
+statement ok
+drop table joined_dml_user
