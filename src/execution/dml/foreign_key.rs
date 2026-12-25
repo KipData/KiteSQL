@@ -96,7 +96,7 @@ where
         if has_null(link.parent_values(old))? {
             continue;
         }
-        let mut skipped = link.is_self_reference().then(|| old.pk()).flatten();
+        let skipped = link.is_self_reference().then(|| old.pk()).flatten();
         let mut key = None;
         let cascaded = match &mut change {
             ParentChange::Delete(cascaded) => {
@@ -109,7 +109,7 @@ where
                 }
                 // self reference: A row that still references its old key is its own child.
                 if skipped.is_some() && same(link.child_values(*new), link.parent_values(old))? {
-                    skipped = None;
+                    return Err(link.violation());
                 }
                 let cascaded = cascaded
                     .as_deref_mut()

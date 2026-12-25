@@ -47,7 +47,7 @@ const SCHEMA: &[&str] = &[
     "create table g(id int primary key, \
      cid int references c(id) on delete cascade on update cascade, \
      pkey int references p(k) on delete set null on update cascade, index (cid), index (pkey))",
-    "create table s(id int primary key, up int references s(id) on delete cascade, \
+    "create table s(id int primary key, up int references s(id) on delete cascade on update cascade, \
      pid int references p(id) on delete cascade on update set null, \
      cid int default 0 references c(id) on delete set default on update set default, \
      index (up), index (pid), index (cid))",
@@ -109,7 +109,6 @@ impl Gen<'_, '_> {
                     .iter()
                     .map(|_| self.value())
                     .collect::<arbitrary::Result<Vec<_>>>()?;
-                // REPLACE changes an existing row in place, so it runs the ON UPDATE actions.
                 let verb = if kind == 0 { "insert" } else { "replace" };
                 format!("{verb} into {table} values ({id}, {})", values.join(", "))
             }

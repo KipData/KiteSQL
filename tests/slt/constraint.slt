@@ -440,14 +440,11 @@ create table bad (u int primary key references users(id) on update cascade)
 statement error foreign key `bad_fk_1`: SET DEFAULT cannot set primary key column `u`
 create table bad (u int primary key default 1 references users(id) on update set default)
 
-statement error an ON UPDATE action other than RESTRICT and NO ACTION on a self reference
+statement error ON UPDATE SET NULL and SET DEFAULT on a self reference
 alter table orders add foreign key (user_id) references orders(id) on update set null
 
 statement error ON UPDATE CASCADE cannot set primary key column `id`
 alter table orders add foreign key (id) references users(id) on update cascade
-
-statement error foreign key `bad_fk_1`: an ON UPDATE action other than RESTRICT and NO ACTION on a self reference
-create table bad (id int primary key, up int references bad(id) on update cascade, index (up))
 
 statement error an index name in FOREIGN KEY is not supported
 create table bad (id int primary key, u int, foreign key bad_u (u) references users(id), index (u))
@@ -630,7 +627,19 @@ statement ok
 insert into fk_e values (1, 1), (2, 1)
 
 statement ok
-alter table fk_e add foreign key (m) references fk_e(id)
+alter table fk_e add foreign key (m) references fk_e(id) on update cascade
+
+statement error foreign key constraint: `fk_e_fk_1` is violated
+update fk_e set id = 3 where id = 1
+
+statement ok
+update fk_e set id = 3, m = 3 where id = 1
+
+query II rowsort
+select * from fk_e
+----
+2 3
+3 3
 
 statement ok
 drop table fk_e
@@ -881,10 +890,21 @@ drop table clubs
 
 # A self reference: a DELETE reads the rows its SET NULL already changed again.
 statement ok
-create table staff (id int primary key, manager int references staff(id) on delete set null, index (manager))
+create table staff (id int primary key, manager int references staff(id) on delete set null on update cascade, index (manager))
 
 statement ok
 insert into staff values (1, null), (2, 1), (3, 2), (4, 2)
+
+statement ok
+update staff set id = 0 where id = 1
+
+query II rowsort
+select * from staff
+----
+0 NULL
+2 0
+3 2
+4 2
 
 query I
 delete from staff where id <= 2

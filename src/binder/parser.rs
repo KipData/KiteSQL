@@ -1087,9 +1087,14 @@ where
                 .ok_or(DatabaseError::TableNotFound)?;
             Some(parent)
         };
-        if parent.is_none() && foreign_key.on_update != ForeignKeyAction::Restrict {
+        if parent.is_none()
+            && matches!(
+                foreign_key.on_update,
+                ForeignKeyAction::SetNull | ForeignKeyAction::SetDefault
+            )
+        {
             return Err(DatabaseError::UnsupportedStmt(format!(
-                "foreign key `{name}`: an ON UPDATE action other than RESTRICT and NO ACTION on a self reference"
+                "foreign key `{name}`: ON UPDATE SET NULL and SET DEFAULT on a self reference"
             )));
         }
         let columns = column.map_or(foreign_key.columns.as_slice(), slice::from_ref);
