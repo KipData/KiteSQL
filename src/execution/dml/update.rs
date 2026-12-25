@@ -14,6 +14,8 @@
 
 use crate::catalog::table::DmlTable;
 use crate::errors::DatabaseError;
+use crate::execution::dml::delete::read_row;
+use crate::execution::dml::foreign_key::run_actions;
 use crate::execution::dml::update_row;
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
@@ -23,6 +25,7 @@ use crate::planner::ExprRef;
 use crate::planner::LogicalPlan;
 use crate::planner::{ExecMetaArena, MetaArena};
 use crate::storage::StorageTransaction;
+use crate::types::constraint::ForeignKeyAction;
 use crate::types::tuple::TupleImpl;
 use crate::types::tuple_builder::TupleBuilder;
 use std::mem;
@@ -84,10 +87,23 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
             .table_cache()
             .get(&table.table_id)
             .ok_or(DatabaseError::TableNotFound)?;
+        let table_cache = arena.table_cache();
+        let has_cascades = catalog.referenced_by().iter().any(|reference| {
+            table_cache
+                .get(&reference.table_id)
+                .and_then(|child| child.foreign_key(reference.constraint_id))
+                .is_some_and(|foreign_key| foreign_key.on_update != ForeignKeyAction::Restrict)
+        });
+        let mut cascaded = Vec::new();
+        let mut set_tables = Vec::new();
+        let mut row = TupleImpl::default();
 
         while input.next_tuple(arena, plan_arena).await? {
             let mut tuple = arena.take_tuple();
-            if tuple.pk().is_none() {
+            let Some(tuple_id) = tuple.pk() else {
+                continue;
+            };
+            if has_cascades && !read_row(arena, catalog, tuple_id, &mut row).await? {
                 continue;
             }
 
@@ -104,7 +120,26 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Update<'a> {
                 };
                 row.values.truncate(table.columns.len());
             }
-            update_row(arena, plan_arena, table, catalog, &mut tuple, &mut changes).await?;
+            let target = if has_cascades { &mut row } else { &mut tuple };
+            update_row(
+                arena,
+                plan_arena,
+                table,
+                catalog,
+                target,
+                &mut changes,
+                &mut cascaded,
+            )
+            .await?;
+            run_actions(
+                arena,
+                plan_arena,
+                &mut cascaded,
+                &mut set_tables,
+                &mut changes,
+                &mut row,
+            )
+            .await?;
             updated_count += 1;
         }
         arena.produce(TupleBuilder::build_result(updated_count.to_string()).into());

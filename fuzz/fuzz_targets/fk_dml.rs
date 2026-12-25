@@ -19,11 +19,14 @@
 //! through the child and parent indexes, so an index an action left without a row lets its parent
 //! go and shows up as a child without its parent.
 //!
-//! The schema mixes RESTRICT and ON DELETE CASCADE, SET NULL and SET DEFAULT, a chain (p, c, g),
-//! a self reference (s) and several paths from p to the same rows. The default of `s.cid` is a key
-//! the statements may delete, so SET DEFAULT can find its parent gone. Every statement runs in its own transaction, so a rejected
-//! one leaves nothing behind and the check holds after errors too. Any failed check, panic,
-//! timeout or OOM is a bug; `Err` results are expected and ignored.
+//! The schema mixes RESTRICT with the CASCADE, SET NULL and SET DEFAULT actions of ON DELETE and
+//! ON UPDATE, a chain (p, c, g), a self reference (s) and several paths from p to the same rows.
+//! An ON UPDATE CASCADE goes on from p through `c.pid` into k, and an ON DELETE SET NULL of
+//! `c.pid` goes on into k as well. `p.cpid` closes a cycle (p, c, p), so an UPDATE of several p
+//! rows can have its cascade change a row it has yet to read. The default of `s.cid` is a key the
+//! statements may delete, so SET DEFAULT can find its parent gone. Every statement runs in its own
+//! transaction, so a rejected one leaves nothing behind and the check holds after errors too. Any
+//! failed check, panic, timeout or OOM is a bug; `Err` results are expected and ignored.
 //!
 //! Set `KITESQL_FUZZ_DEBUG=1` to print every statement before it runs.
 
@@ -37,25 +40,32 @@ use libfuzzer_sys::fuzz_target;
 use std::sync::OnceLock;
 
 const SCHEMA: &[&str] = &[
-    "create table p(id int primary key, k int unique)",
-    "create table c(id int primary key, pid int references p(id) on delete cascade, \
-     pkey int references p(k), index (pid), index (pkey))",
-    "create table g(id int primary key, cid int references c(id) on delete cascade, \
-     pkey int references p(k) on delete set null, index (cid), index (pkey))",
+    "create table p(id int primary key, k int unique, cpid int, index (cpid))",
+    "create table c(id int primary key, \
+     pid int unique references p(id) on delete set null on update cascade, \
+     pkey int references p(k) on update set null, index (pkey))",
+    "create table g(id int primary key, \
+     cid int references c(id) on delete cascade on update cascade, \
+     pkey int references p(k) on delete set null on update cascade, index (cid), index (pkey))",
     "create table s(id int primary key, up int references s(id) on delete cascade, \
-     pid int references p(id) on delete cascade, \
-     cid int default 0 references c(id) on delete set default, \
+     pid int references p(id) on delete cascade on update set null, \
+     cid int default 0 references c(id) on delete set default on update set default, \
      index (up), index (pid), index (cid))",
+    "create table k(id int primary key, \
+     cpid int references c(pid) on delete cascade on update cascade, \
+     pkey int references p(k) on update cascade, index (cpid), index (pkey))",
+    "alter table p add foreign key (cpid) references c(pid) on delete set null on update cascade",
 ];
 /// The columns after `id` of each table, in the order an INSERT fills them.
 const COLUMNS: &[(&str, &[&str])] = &[
-    ("p", &["k"]),
+    ("p", &["k", "cpid"]),
     ("c", &["pid", "pkey"]),
     ("g", &["cid", "pkey"]),
     ("s", &["up", "pid", "cid"]),
+    ("k", &["cpid", "pkey"]),
 ];
 /// Children before parents, so emptying them meets no RESTRICT or SET DEFAULT foreign key.
-const TABLES: &[&str] = &["g", "s", "c", "p"];
+const TABLES: &[&str] = &["g", "s", "k", "c", "p"];
 /// The foreign keys, as (child, column, parent, parent column).
 const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("c", "pid", "p", "id"),
@@ -65,6 +75,9 @@ const FOREIGN_KEYS: &[(&str, &str, &str, &str)] = &[
     ("s", "up", "s", "id"),
     ("s", "pid", "p", "id"),
     ("s", "cid", "c", "id"),
+    ("k", "cpid", "c", "pid"),
+    ("k", "pkey", "p", "k"),
+    ("p", "cpid", "c", "pid"),
 ];
 const MAX_ID: usize = 8;
 const MAX_STATEMENTS: usize = 32;
@@ -96,14 +109,15 @@ impl Gen<'_, '_> {
                     .iter()
                     .map(|_| self.value())
                     .collect::<arbitrary::Result<Vec<_>>>()?;
-                // REPLACE changes an existing row in place, so it runs the ON UPDATE checks.
+                // REPLACE changes an existing row in place, so it runs the ON UPDATE actions.
                 let verb = if kind == 0 { "insert" } else { "replace" };
                 format!("{verb} into {table} values ({id}, {})", values.join(", "))
             }
             2 => {
                 let column = columns[self.below(columns.len())?];
                 let value = self.value()?;
-                format!("update {table} set {column} = {value} where id = {id}")
+                let op = ["=", "<", ">="][self.below(3)?];
+                format!("update {table} set {column} = {value} where id {op} {id}")
             }
             3 => {
                 let new_id = self.below(MAX_ID)?;

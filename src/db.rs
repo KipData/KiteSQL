@@ -2676,10 +2676,6 @@ pub(crate) mod test {
     #[test]
     fn test_foreign_key_on_update_cascade_survives_reopen() -> Result<(), DatabaseError> {
         let temp_dir = TempDir::new().expect("unable to create temporary working directory");
-        let violation = |result: Result<(), DatabaseError>| match result {
-            Err(DatabaseError::ForeignKeyViolation(name)) => name,
-            other => panic!("expected a foreign key violation, got {other:?}"),
-        };
         {
             let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
             kite_sql.ddl("create table parents (id int primary key)")?;
@@ -2696,15 +2692,10 @@ pub(crate) mod test {
         let mut kite_sql = DataBaseBuilder::path(temp_dir.path()).build_rocksdb()?;
         kite_sql.load(CatalogKind::Table("parents".to_string()))?;
         kite_sql.load(CatalogKind::Table("children".to_string()))?;
-        assert_eq!(
-            violation(
-                kite_sql
-                    .run("update parents set id = 2 where id = 1")
-                    .and_then(|iter| iter.done())
-            ),
-            "children_fk_1"
-        );
-        let mut count = kite_sql.run("select count(*) from children where pid = 1")?;
+        kite_sql
+            .run("update parents set id = 2 where id = 1")?
+            .done()?;
+        let mut count = kite_sql.run("select count(*) from children where pid = 2")?;
         assert_eq!(
             count.next_tuple(|_, row| row.clone())?.unwrap(),
             vec![DataValue::Int64(1)]
