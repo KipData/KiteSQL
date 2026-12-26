@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::catalog::table::DmlTable;
 use crate::catalog::{TableCatalog, TableId};
 use crate::errors::DatabaseError;
+use crate::execution::dml::delete::{delete_row, read_row, set_table};
+use crate::execution::dml::update_row;
 use crate::execution::ExecContext;
 use crate::planner::MetaArena;
 use crate::storage::table_codec::TableCodec;
@@ -58,12 +61,18 @@ where
     Ok(())
 }
 
-pub(crate) type ChildRow = (TableId, ConstraintId, TupleId);
+#[derive(Debug, PartialEq)]
+pub(crate) struct ChildRow {
+    pub(crate) table_id: TableId,
+    pub(crate) constraint_id: ConstraintId,
+    pub(crate) tuple_id: TupleId,
+    pub(crate) new_key: Option<Vec<DataValue>>,
+}
 
 pub(crate) enum ParentChange<'a, N: ?Sized> {
     /// ON DELETE CASCADE, SET NULL and SET DEFAULT add the children they change here.
     Delete(&'a mut Vec<ChildRow>),
-    Update(&'a N),
+    Update(&'a N, Option<&'a mut Vec<ChildRow>>),
 }
 
 #[maybe_async]
@@ -87,34 +96,98 @@ where
         if has_null(link.parent_values(old))? {
             continue;
         }
-        let mut skipped = link.is_self_reference().then(|| old.pk()).flatten();
+        let skipped = link.is_self_reference().then(|| old.pk()).flatten();
+        let mut key = None;
         let cascaded = match &mut change {
             ParentChange::Delete(cascaded) => {
                 let acts = link.foreign_key.on_delete != ForeignKeyAction::Restrict;
                 acts.then_some(&mut **cascaded)
             }
-            ParentChange::Update(new) => {
+            ParentChange::Update(new, cascaded) => {
                 if same(link.parent_values(old), link.parent_values(*new))? {
                     continue;
                 }
                 // self reference: A row that still references its old key is its own child.
                 if skipped.is_some() && same(link.child_values(*new), link.parent_values(old))? {
-                    skipped = None;
+                    return Err(link.violation());
                 }
-                None
+                let cascaded = cascaded
+                    .as_deref_mut()
+                    .filter(|_| link.foreign_key.on_update != ForeignKeyAction::Restrict);
+                if cascaded.is_some() {
+                    key = Some(owned(link.parent_values(*new))?);
+                }
+                cascaded
             }
         };
         let restricts = cascaded.is_none();
         // The scan holds a storage iterator; boxing it keeps every executor future small.
         #[cfg(feature = "async")]
         let found =
-            Box::pin(link.has_child(transaction, table_codec, old, skipped, cascaded)).await?;
+            Box::pin(link.has_child(transaction, table_codec, old, skipped, cascaded, key)).await?;
         #[cfg(not(feature = "async"))]
         let found = link
-            .has_child(transaction, table_codec, old, skipped, cascaded)
+            .has_child(transaction, table_codec, old, skipped, cascaded, key)
             .await?;
         if restricts && found {
             return Err(link.violation());
+        }
+    }
+    Ok(())
+}
+
+#[maybe_async]
+pub(crate) async fn run_actions<'a, T, M>(
+    arena: &mut ExecContext<'_, 'a, '_, T>,
+    plan_arena: &M,
+    cascaded: &mut Vec<ChildRow>,
+    set_tables: &mut Vec<(TableId, ConstraintId, DmlTable)>,
+    changes: &mut Vec<(usize, DataValue)>,
+    row: &mut TupleImpl,
+) -> Result<(), DatabaseError>
+where
+    T: StorageTransaction + 'a,
+    M: MetaArena + 'a,
+{
+    let table_cache = arena.table_cache();
+    while let Some(ChildRow {
+        table_id,
+        constraint_id,
+        tuple_id,
+        mut new_key,
+    }) = cascaded.pop()
+    {
+        let child = table_cache
+            .get(&table_id)
+            .ok_or(DatabaseError::TableNotFound)?;
+        if !read_row(arena, child, &tuple_id, row).await? {
+            continue;
+        }
+        let foreign_key = child
+            .foreign_key(constraint_id)
+            .ok_or(DatabaseError::TableNotFound)?;
+        let action = match new_key {
+            Some(_) => foreign_key.on_update,
+            None => foreign_key.on_delete,
+        };
+
+        if new_key.is_none() && action == ForeignKeyAction::Cascade {
+            delete_row(arena, plan_arena, child, row, cascaded).await?;
+        } else {
+            let table = set_table(set_tables, plan_arena, child, foreign_key)?;
+            for (i, column) in foreign_key.columns.iter().enumerate() {
+                let value = match action {
+                    ForeignKeyAction::Cascade => new_key
+                        .as_mut()
+                        .map(|key| mem::replace(&mut key[i], DataValue::Null)),
+                    ForeignKeyAction::SetDefault => plan_arena
+                        .column(table.columns[column.position])
+                        .default_value(plan_arena)?,
+                    _ => None,
+                };
+                changes.push((column.position, value.unwrap_or(DataValue::Null)));
+            }
+            update_row(arena, plan_arena, table, child, row, changes, cascaded).await?;
         }
     }
     Ok(())
@@ -244,6 +317,7 @@ impl<'a> Link<'a> {
         parent: &R,
         skipped: Option<&TupleId>,
         mut cascaded: Option<&mut Vec<ChildRow>>,
+        new_key: Option<Vec<DataValue>>,
     ) -> Result<bool, DatabaseError> {
         let prefix = self.prefix_values(parent);
         encode_index_key(table_codec, self.child.id(), self.child_index, prefix).await?;
@@ -267,7 +341,12 @@ impl<'a> Link<'a> {
             found = true;
             match cascaded.as_deref_mut() {
                 Some(cascaded) => {
-                    cascaded.push((child_id, foreign_key, tuple_id));
+                    cascaded.push(ChildRow {
+                        table_id: child_id,
+                        constraint_id: foreign_key,
+                        tuple_id,
+                        new_key: new_key.clone(),
+                    });
                     Ok(true)
                 }
                 None => Ok(false),
@@ -403,7 +482,7 @@ async fn scan_prefix<T: StorageTransaction>(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[maybe_async]
 mod tests {
-    use super::Link;
+    use super::{ChildRow, Link};
     use crate::catalog::{ColumnCatalog, ColumnDesc, TableCatalog};
     use crate::errors::DatabaseError;
     use crate::planner::operator::create_table::{ForeignKeyDef, IndexDef, UniqueKey};
@@ -520,6 +599,7 @@ mod tests {
                 parent_index_id,
                 index: None,
                 on_delete: ForeignKeyAction::Restrict,
+                on_update: ForeignKeyAction::Restrict,
             };
             transaction.create_foreign_key(table_codec, arena, table, &foreign_key)?;
         }
@@ -569,6 +649,7 @@ mod tests {
                 &parent[..],
                 skipped,
                 cascaded,
+                None,
             )
             .await
         };
@@ -578,7 +659,13 @@ mod tests {
         let mut cascaded = Vec::new();
         assert!(has_child(parent_row(1, 2), None, Some(&mut cascaded)).await?);
         let foreign_key = child.foreign_keys().next().unwrap().id;
-        assert_eq!(cascaded, vec![(child.id(), foreign_key, child_id)]);
+        let child_row = ChildRow {
+            table_id: child.id(),
+            constraint_id: foreign_key,
+            tuple_id: child_id,
+            new_key: None,
+        };
+        assert_eq!(cascaded, vec![child_row]);
         Ok(())
     }
 
@@ -606,6 +693,7 @@ mod tests {
                 &parent[..],
                 skipped,
                 cascaded,
+                None,
             )
             .await
         };
@@ -615,7 +703,13 @@ mod tests {
         let mut cascaded = Vec::new();
         assert!(has_child(parent_row(1), None, Some(&mut cascaded)).await?);
         let foreign_key = keyed.foreign_keys().next().unwrap().id;
-        assert_eq!(cascaded, vec![(keyed.id(), foreign_key, tuple_id.clone())]);
+        let child_row = ChildRow {
+            table_id: keyed.id(),
+            constraint_id: foreign_key,
+            tuple_id: tuple_id.clone(),
+            new_key: None,
+        };
+        assert_eq!(cascaded, vec![child_row]);
         Ok(())
     }
 

@@ -365,7 +365,7 @@ impl<const N: usize> EqRangeInput for [Range; N] {
 
 impl EqRangeInput for Vec<Range> {
     fn len(&self) -> usize {
-        self.as_slice().len()
+        Vec::len(self)
     }
 
     fn get(&self, level: usize) -> Option<EqRangeItem<'_>> {

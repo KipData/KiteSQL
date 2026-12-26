@@ -25,7 +25,7 @@ pub(crate) mod update;
 use crate::catalog::table::DmlTable;
 use crate::catalog::{TableCatalog, TableId};
 use crate::errors::DatabaseError;
-use crate::execution::dml::foreign_key::{check_children, check_parents, ParentChange};
+use crate::execution::dml::foreign_key::{check_children, check_parents, ChildRow, ParentChange};
 use crate::execution::ExecContext;
 use crate::maybe_async::MaybeSync;
 use crate::planner::MetaArena;
@@ -109,6 +109,7 @@ pub(crate) async fn update_row<'a, T, M>(
     catalog: &TableCatalog,
     row: &mut TupleImpl,
     changes: &mut Vec<(usize, DataValue)>,
+    cascaded: &mut Vec<ChildRow>,
 ) -> Result<(), DatabaseError>
 where
     T: StorageTransaction + 'a,
@@ -131,7 +132,7 @@ where
     check_parents(arena, plan_arena, catalog, foreign_keys, &new_row).await?;
 
     let references = catalog.referenced_by_reading(is_updated, plan_arena);
-    let change = ParentChange::Update(&new_row);
+    let change = ParentChange::Update(&new_row, Some(cascaded));
     check_children(arena, plan_arena, catalog, references, &*row, change).await?;
 
     let (table_id, indexes) = (table.table_id, &table.indexes);

@@ -585,7 +585,8 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
                     NotNullChange::NoChange => {}
                     NotNullChange::Set => {
                         let sets_null = table.foreign_keys().find(|foreign_key| {
-                            foreign_key.on_delete == ForeignKeyAction::SetNull
+                            [foreign_key.on_delete, foreign_key.on_update]
+                                .contains(&ForeignKeyAction::SetNull)
                                 && foreign_key.reads(|read| read == position)
                         });
                         if let Some(foreign_key) = sets_null {
@@ -951,6 +952,7 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
             parent_table_id,
             foreign_key.parent_index_id,
             foreign_key.on_delete,
+            foreign_key.on_update,
         );
         let reference = ForeignKeyRef {
             table_id,

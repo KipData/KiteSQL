@@ -150,6 +150,7 @@ pub struct ForeignKeyConstraint {
     pub foreign_table: ObjectName,
     pub referred_columns: Vec<Ident>,
     pub on_delete: ForeignKeyAction,
+    pub on_update: ForeignKeyAction,
 }
 
 /// A column of a key constraint, with the prefix length of `col(n)`.

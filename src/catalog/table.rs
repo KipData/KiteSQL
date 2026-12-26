@@ -174,6 +174,7 @@ impl TableCatalog {
         parent_table_id: TableId,
         parent_index_id: IndexId,
         on_delete: ForeignKeyAction,
+        on_update: ForeignKeyAction,
     ) -> &Constraint {
         let id = self.next_constraint_id();
         self.constraints
@@ -184,6 +185,7 @@ impl TableCatalog {
                 parent_table_id,
                 parent_index_id,
                 on_delete,
+                on_update,
             }))
     }
 

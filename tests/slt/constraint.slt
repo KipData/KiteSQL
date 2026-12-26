@@ -431,8 +431,20 @@ create table bad (id int primary key, u int not null references users(id) on del
 statement error foreign key `bad_fk_1`: SET DEFAULT cannot set primary key column `u`
 create table bad (u int primary key default 1 references users(id) on delete set default)
 
-statement error foreign key ON UPDATE actions other than RESTRICT and NO ACTION
-create table bad (id int primary key, u int references users(id) on update cascade, index (u))
+statement error foreign key `bad_fk_1`: SET NULL cannot set primary key column `u`
+create table bad (u int primary key references users(id) on update set null)
+
+statement error foreign key `bad_fk_1`: ON UPDATE CASCADE cannot set primary key column `u`
+create table bad (u int primary key references users(id) on update cascade)
+
+statement error foreign key `bad_fk_1`: SET DEFAULT cannot set primary key column `u`
+create table bad (u int primary key default 1 references users(id) on update set default)
+
+statement error ON UPDATE SET NULL and SET DEFAULT on a self reference
+alter table orders add foreign key (user_id) references orders(id) on update set null
+
+statement error ON UPDATE CASCADE cannot set primary key column `id`
+alter table orders add foreign key (id) references users(id) on update cascade
 
 statement error an index name in FOREIGN KEY is not supported
 create table bad (id int primary key, u int, foreign key bad_u (u) references users(id), index (u))
@@ -615,7 +627,19 @@ statement ok
 insert into fk_e values (1, 1), (2, 1)
 
 statement ok
-alter table fk_e add foreign key (m) references fk_e(id)
+alter table fk_e add foreign key (m) references fk_e(id) on update cascade
+
+statement error foreign key constraint: `fk_e_fk_1` is violated
+update fk_e set id = 3 where id = 1
+
+statement ok
+update fk_e set id = 3, m = 3 where id = 1
+
+query II rowsort
+select * from fk_e
+----
+2 3
+3 3
 
 statement ok
 drop table fk_e
@@ -866,10 +890,21 @@ drop table clubs
 
 # A self reference: a DELETE reads the rows its SET NULL already changed again.
 statement ok
-create table staff (id int primary key, manager int references staff(id) on delete set null, index (manager))
+create table staff (id int primary key, manager int references staff(id) on delete set null on update cascade, index (manager))
 
 statement ok
 insert into staff values (1, null), (2, 1), (3, 2), (4, 2)
+
+statement ok
+update staff set id = 0 where id = 1
+
+query II rowsort
+select * from staff
+----
+0 NULL
+2 0
+3 2
+4 2
 
 query I
 delete from staff where id <= 2
@@ -926,3 +961,122 @@ drop table tasks
 
 statement ok
 drop table owners
+
+# ON UPDATE CASCADE, SET NULL and SET DEFAULT, also through a chain and from an ON DELETE SET
+# NULL; each row of an UPDATE runs its actions before the next row, a RESTRICT child stops a
+# cascade, and REPLACE treats the actions as RESTRICT.
+statement ok
+create table depts (id int primary key, code int unique)
+
+statement ok
+create table emps (id int primary key, dept_code int unique references depts(code) on update cascade on delete set null)
+
+statement ok
+create table desks (id int primary key, emp_code int default 9 references emps(dept_code) on update set default, index (emp_code))
+
+statement ok
+create table badges (id int primary key, dept_code int references depts(code) on update set null, emp_code int references emps(dept_code), index (dept_code), index (emp_code))
+
+statement error cannot make column `dept_code` NOT NULL: foreign key `badges_fk_1` sets it to NULL
+alter table badges alter column dept_code set not null
+
+statement ok
+insert into depts values (1, 1), (2, 2), (3, 3), (9, 9)
+
+statement ok
+insert into emps values (1, 1), (2, 2), (3, 3), (9, 9)
+
+statement ok
+insert into desks values (1, 1), (2, 2), (3, 3)
+
+statement ok
+insert into badges values (1, 1, null), (2, null, 3)
+
+statement error foreign key constraint: `badges_fk_2` is violated
+update depts set code = 4 where id = 3
+
+statement ok
+update depts set code = code - 1 where id < 3
+
+statement ok
+delete from badges where id = 2
+
+statement ok
+delete from depts where id = 3
+
+statement error foreign key constraint: `emps_fk_1` is violated
+replace into depts values (9, 8)
+
+query II rowsort
+select * from emps
+----
+1 0
+2 1
+3 NULL
+9 9
+
+query II rowsort
+select * from desks
+----
+1 9
+2 9
+3 9
+
+query III
+select * from badges
+----
+1 NULL NULL
+
+statement ok
+drop table badges
+
+statement ok
+drop table desks
+
+statement ok
+drop table emps
+
+statement ok
+drop table depts
+
+# Tables that cascade into each other: an UPDATE reads again a row a cascade changed.
+statement ok
+create table nodes (id int primary key, k int unique, link_k int, index (link_k))
+
+statement ok
+create table links (id int primary key, node_k int unique references nodes(k) on update cascade)
+
+statement ok
+alter table nodes add constraint nodes_to_links foreign key (link_k) references links(node_k) on update cascade
+
+statement ok
+insert into nodes values (1, 1, null), (2, 2, null)
+
+statement ok
+insert into links values (1, 1)
+
+statement ok
+update nodes set link_k = 1 where id = 2
+
+statement ok
+update nodes set k = k + 10
+
+query III rowsort
+select * from nodes
+----
+1 11 NULL
+2 12 11
+
+query II
+select * from links
+----
+1 11
+
+statement ok
+alter table nodes drop constraint nodes_to_links
+
+statement ok
+drop table links
+
+statement ok
+drop table nodes

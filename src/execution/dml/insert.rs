@@ -175,7 +175,7 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Insert<'a> {
                         catalog,
                         catalog.referenced_by(),
                         &old,
-                        ParentChange::Update(&*tuple),
+                        ParentChange::Update(&*tuple, None),
                     )
                     .await?;
                     write_index_entries(

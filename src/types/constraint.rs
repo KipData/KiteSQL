@@ -55,6 +55,7 @@ pub struct ForeignKeyConstraint {
     pub(crate) parent_table_id: TableId,
     pub(crate) parent_index_id: IndexId,
     pub(crate) on_delete: ForeignKeyAction,
+    pub(crate) on_update: ForeignKeyAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, ReferenceSerialization)]

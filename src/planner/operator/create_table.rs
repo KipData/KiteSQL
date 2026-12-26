@@ -63,6 +63,7 @@ pub struct ForeignKeyDef {
     pub parent_index_id: IndexId,
     pub index: Option<IndexDef>,
     pub on_delete: ForeignKeyAction,
+    pub on_update: ForeignKeyAction,
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Hash, ReferenceSerialization)]
