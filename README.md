@@ -142,7 +142,7 @@ print(list(db.run("select * from demo")))
 | Backend | TpmC | New-Order | Payment | Order-Status | Delivery | Stock-Level |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | KiteSQL LMDB | 257418 | 208 | 43 | 29 | 302 | 182 |
-| KiteSQL RocksDB | 54504 | 349 | 82 | 143 | 13319 | 395 |
+| KiteSQL RocksDB | 106693 | 354 | 89 | 152 | 1626 | 373 |
 | KiteSQL SlateDB (S3) | 12016 | 677 | 240 | 399 | 74047 | 1638 |
 | SQLite (WAL, `synchronous=OFF`) | 220167 | 245 | 36 | 32 | 329 | 231 |
 
@@ -151,7 +151,7 @@ print(list(db.run("select * from demo")))
 | Backend | TpmC | New-Order | Payment | Order-Status | Delivery | Stock-Level |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | KiteSQL LMDB | 240584 | 930 | 780 | 29 | 890 | 207 |
-| KiteSQL RocksDB | 212936 | 505 | 109 | 285 | 8991 | 400 |
+| KiteSQL RocksDB | 287497 | 544 | 134 | 275 | 2135 | 425 |
 | KiteSQL SlateDB (S3) | 19010 | 1749 | 1816 | 2481 | 66495 | 2523 |
 | SQLite (WAL, `synchronous=OFF`) | 205896 | 254 | 41 | 45 | 336 | 380 |
 

@@ -96,7 +96,7 @@ Local 720-second comparison on the machine above. Latencies are p90 in µs.
 | Backend | TpmC | New-Order p90 (µs) | Payment p90 (µs) | Order-Status p90 (µs) | Delivery p90 (µs) | Stock-Level p90 (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | KiteSQL LMDB | 257418 | 208 | 43 | 29 | 302 | 182 |
-| KiteSQL RocksDB | 54504 | 349 | 82 | 143 | 13319 | 395 |
+| KiteSQL RocksDB | 106693 | 354 | 89 | 152 | 1626 | 373 |
 | KiteSQL SlateDB (S3) | 12016 | 677 | 240 | 399 | 74047 | 1638 |
 | SQLite | 220167 | 245 | 36 | 32 | 329 | 231 |
 
@@ -105,11 +105,11 @@ Local 720-second comparison on the machine above. Latencies are p90 in µs.
 | Backend | TpmC | New-Order p90 (µs) | Payment p90 (µs) | Order-Status p90 (µs) | Delivery p90 (µs) | Stock-Level p90 (µs) | Conflicts |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | KiteSQL LMDB | 240584 | 930 | 780 | 29 | 890 | 207 | 0 |
-| KiteSQL RocksDB | 212936 | 505 | 109 | 285 | 8991 | 400 | 529 |
+| KiteSQL RocksDB | 287497 | 544 | 134 | 275 | 2135 | 425 | 770 |
 | KiteSQL SlateDB (S3) | 19010 | 1749 | 1816 | 2481 | 66495 | 2523 | 51 |
 | SQLite | 205896 | 254 | 41 | 45 | 336 | 380 | 0 |
 
-- Run date: `2026-11-09`. Latency is measured in microseconds and includes commit and retries.
+- RocksDB was rerun on `2026-12-26` with `min_tombstones_for_range_conversion=256`. The other backends were measured on `2026-11-09`. Latency includes commit and retries.
 - The 1-thread rows are pinned to `cpu8`, the highest-frequency P-core on this machine (5.4 GHz), background threads included. The 4-thread rows are pinned to `cpu8,10,2,4`, four distinct physical P-cores. These runs used `taskset` directly, since the stable runner covers neither threads nor SlateDB.
 - The 4-thread rows give each terminal its own home warehouse, so they scale data with threads.
 - All rows use `--max-retry 5` and run without `--sync`, so commits are not fsynced and SlateDB does not wait for S3; SQLite uses WAL with `synchronous = OFF`.
