@@ -178,7 +178,7 @@ impl OptimisticRocksStorage {
         path: impl Into<PathBuf> + Send,
         config: StorageConfig,
     ) -> Result<Self, DatabaseError> {
-        let options = Arc::new(default_opts(config));
+        let options = Arc::new(default_opts(config)?);
         let storage = OptimisticTransactionDB::open(options.as_ref(), path.into())?;
 
         Ok(OptimisticRocksStorage {
@@ -205,7 +205,7 @@ impl RocksStorage {
         path: impl Into<PathBuf> + Send,
         config: StorageConfig,
     ) -> Result<Self, DatabaseError> {
-        let options = Arc::new(default_opts(config));
+        let options = Arc::new(default_opts(config)?);
         let txn_opts = rocksdb::TransactionDBOptions::default();
         let storage = TransactionDB::<rocksdb::MultiThreaded>::open(
             options.as_ref(),
@@ -302,13 +302,15 @@ fn subtract_optional_u64(lhs: Option<u64>, rhs: Option<u64>) -> Option<u64> {
     }
 }
 
-fn default_opts(config: StorageConfig) -> Options {
+fn default_opts(config: StorageConfig) -> Result<Options, DatabaseError> {
     let mut bb = rocksdb::BlockBasedOptions::default();
     bb.set_block_cache(&rocksdb::Cache::new_lru_cache(40 * 1_024 * 1_024));
     bb.set_bloom_filter(ROCKSDB_BLOOM_BITS_PER_KEY, true);
     bb.set_whole_key_filtering(false);
 
-    let mut opts = rocksdb::Options::default();
+    // Let repeated seeks skip long runs of deleted keys without waiting for compaction.
+    let mut opts =
+        Options::default().get_options_from_string("min_tombstones_for_range_conversion=256")?;
     opts.set_block_based_table_factory(&bb);
     opts.create_if_missing(true);
     if config.enable_statistics {
@@ -319,7 +321,7 @@ fn default_opts(config: StorageConfig) -> Options {
     opts.set_prefix_extractor(SliceTransform::create_fixed_prefix(
         ROCKSDB_FIXED_PREFIX_LEN,
     ));
-    opts
+    Ok(opts)
 }
 
 fn prepare_checkpoint_dir(path: &Path) -> Result<(), DatabaseError> {

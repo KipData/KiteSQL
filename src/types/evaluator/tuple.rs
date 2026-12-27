@@ -58,10 +58,10 @@ pub fn tuple_eq_binary_eval(
         (DataValue::Tuple(v1), DataValue::Tuple(v2)) => {
             tuple_eq(v1, v2).map_or(DataValue::Null, DataValue::Boolean)
         }
-        (DataValue::Null, DataValue::Boolean(_))
-        | (DataValue::Boolean(_), DataValue::Null)
+        (DataValue::Null, DataValue::Tuple(_))
+        | (DataValue::Tuple(_), DataValue::Null)
         | (DataValue::Null, DataValue::Null) => DataValue::Null,
-        _ => unsafe { hint::unreachable_unchecked() },
+        _ => return Err(DatabaseError::InvalidType),
     })
 }
 pub fn tuple_not_eq_binary_eval(
@@ -72,10 +72,10 @@ pub fn tuple_not_eq_binary_eval(
         (DataValue::Tuple(v1), DataValue::Tuple(v2)) => {
             tuple_eq(v1, v2).map_or(DataValue::Null, |eq| DataValue::Boolean(!eq))
         }
-        (DataValue::Null, DataValue::Boolean(_))
-        | (DataValue::Boolean(_), DataValue::Null)
+        (DataValue::Null, DataValue::Tuple(_))
+        | (DataValue::Tuple(_), DataValue::Null)
         | (DataValue::Null, DataValue::Null) => DataValue::Null,
-        _ => unsafe { hint::unreachable_unchecked() },
+        _ => return Err(DatabaseError::InvalidType),
     })
 }
 
@@ -86,10 +86,10 @@ macro_rules! tuple_order_binary {
                 (DataValue::Tuple(v1), DataValue::Tuple(v2)) => tuple_cmp(v1, v2)
                     .map(|order| DataValue::Boolean(order.$is_order()))
                     .unwrap_or(DataValue::Null),
-                (DataValue::Null, DataValue::Boolean(_))
-                | (DataValue::Boolean(_), DataValue::Null)
+                (DataValue::Null, DataValue::Tuple(_))
+                | (DataValue::Tuple(_), DataValue::Null)
                 | (DataValue::Null, DataValue::Null) => DataValue::Null,
-                _ => unsafe { hint::unreachable_unchecked() },
+                _ => return Err(DatabaseError::InvalidType),
             })
         }
     };
@@ -177,22 +177,29 @@ mod test {
             tuple_lt_binary_eval(&incomparable, &left).unwrap(),
             DataValue::Null
         );
-        assert_eq!(
-            tuple_eq_binary_eval(&DataValue::Null, &DataValue::Null).unwrap(),
-            DataValue::Null
-        );
-        assert_eq!(
-            tuple_not_eq_binary_eval(&DataValue::Boolean(true), &DataValue::Null).unwrap(),
-            DataValue::Null
-        );
-        assert_eq!(
-            tuple_gt_binary_eval(&DataValue::Null, &DataValue::Boolean(true)).unwrap(),
-            DataValue::Null
-        );
-        assert_eq!(
-            tuple_lt_eq_binary_eval(&DataValue::Null, &DataValue::Null).unwrap(),
-            DataValue::Null
-        );
+    }
+
+    #[test]
+    fn test_tuple_comparison_with_null() {
+        let row = tuple(vec![DataValue::Int32(1), DataValue::Int32(2)]);
+        let null = DataValue::Null;
+        for compare in [
+            tuple_not_eq_binary_eval
+                as fn(&DataValue, &DataValue) -> Result<DataValue, DatabaseError>,
+            tuple_eq_binary_eval,
+            tuple_gt_binary_eval,
+            tuple_gt_eq_binary_eval,
+            tuple_lt_binary_eval,
+            tuple_lt_eq_binary_eval,
+        ] {
+            assert_eq!(compare(&row, &null).unwrap(), DataValue::Null);
+            assert_eq!(compare(&null, &row).unwrap(), DataValue::Null);
+            assert_eq!(compare(&null, &null).unwrap(), DataValue::Null);
+            assert!(matches!(
+                compare(&row, &DataValue::Boolean(true)),
+                Err(DatabaseError::InvalidType)
+            ));
+        }
     }
 
     #[test]

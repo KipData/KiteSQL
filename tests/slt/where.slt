@@ -344,6 +344,14 @@ select id from tuple_in where (a, b) <> (1, 10);
 1
 2
 
+# A NULL operand is distinct from a row that contains NULL elements.
+query TTTTTT
+select (a, b) = null, (a, b) <> null, (a, b) < null,
+       null >= (a, b), null > (a, b), null <= (a, b)
+from tuple_in where id = 0;
+----
+NULL NULL NULL NULL NULL NULL
+
 statement ok
 drop table tuple_in
 
