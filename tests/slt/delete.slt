@@ -26,3 +26,25 @@ select * from t
 
 statement ok
 drop table t
+
+# The subquery reads the table as it was before the DELETE.
+statement ok
+create table tree(id int primary key, parent int)
+
+statement ok
+insert into tree values (1, 99), (2, 1), (3, 2), (4, 3)
+
+query I
+delete from tree where not exists (select 1 from tree p where p.id = tree.parent)
+----
+1
+
+query II rowsort
+select * from tree
+----
+2 1
+3 2
+4 3
+
+statement ok
+drop table tree

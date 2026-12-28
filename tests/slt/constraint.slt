@@ -917,6 +917,37 @@ select * from staff
 3 NULL
 4 NULL
 
+# The DELETE finds its rows before SET NULL changes any.
+statement ok
+insert into staff values (5, 3), (6, 5)
+
+query I
+delete from staff where manager is null
+----
+2
+
+query II rowsort
+select * from staff
+----
+5 NULL
+6 5
+
+# An UPDATE does not read a row again that it moved and a cascade then changed.
+statement ok
+insert into staff values (1, 5)
+
+query I
+update staff set id = id + 10 where id > 0
+----
+3
+
+query II rowsort
+select * from staff
+----
+11 15
+15 NULL
+16 15
+
 statement ok
 drop table staff
 

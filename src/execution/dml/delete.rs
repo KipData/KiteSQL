@@ -16,7 +16,7 @@ use crate::catalog::table::DmlTable;
 use crate::catalog::{TableCatalog, TableId};
 use crate::errors::DatabaseError;
 use crate::execution::dml::foreign_key::{check_children, run_actions, ChildRow, ParentChange};
-use crate::execution::dml::{write_index_entries, IndexWrite};
+use crate::execution::dml::{revisits, write_index_entries, IndexWrite};
 use crate::execution::{
     build_read, ExecBuilder, ExecContext, ExecNode, ExecutorNode, WriteExecutor,
 };
@@ -35,6 +35,7 @@ use std::mem;
 pub struct Delete<'a> {
     table_id: TableId,
     input: ExecNode<'a>,
+    revisits: bool,
     // Set once the statement ran; cleared when the executor is reset.
     done: bool,
 }
@@ -51,6 +52,7 @@ impl<'a> WriteExecutor<'a> for Delete<'a> {
         ExecNode::Delete(Box::new(Delete {
             table_id: *table_id,
             input,
+            revisits: revisits(input_plan, *table_id),
             done: false,
         }))
     }
@@ -88,6 +90,9 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
                 .and_then(|child| child.foreign_key(reference.constraint_id))
                 .is_some_and(|foreign_key| foreign_key.on_delete != ForeignKeyAction::Restrict)
         });
+        // A foreign key action may also change rows the input has yet to read.
+        let collects = has_cascades || self.revisits;
+        let mut tuple_ids = Vec::new();
         let mut cascaded = Vec::new();
         let mut set_tables = Vec::new();
         let mut changes = Vec::new();
@@ -95,19 +100,19 @@ impl<'a, T: StorageTransaction + 'a> ExecutorNode<'a, T> for Delete<'a> {
         let mut deleted_count = 0;
 
         while input.next_tuple(arena, plan_arena).await? {
-            let tuple = arena.take_tuple();
-            let Some(tuple_id) = tuple.pk() else {
+            let mut tuple = arena.take_tuple();
+            if collects {
+                tuple_ids.extend(tuple.take_pk());
+            } else if tuple.pk().is_some() {
+                delete_row(arena, plan_arena, table, &tuple, &mut cascaded).await?;
+                deleted_count += 1;
+            }
+        }
+        for tuple_id in tuple_ids {
+            if !read_row(arena, table, &tuple_id, &mut row).await? {
                 continue;
-            };
-            let target = if has_cascades {
-                if !read_row(arena, table, tuple_id, &mut row).await? {
-                    continue;
-                }
-                &row
-            } else {
-                &tuple
-            };
-            delete_row(arena, plan_arena, table, target, &mut cascaded).await?;
+            }
+            delete_row(arena, plan_arena, table, &row, &mut cascaded).await?;
             deleted_count += 1;
             run_actions(
                 arena,
