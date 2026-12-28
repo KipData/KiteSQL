@@ -2336,6 +2336,10 @@ async fn secondary_index_lookup<T: StorageTransaction>(
         )
         .await?
     {
+        // A joined DELETE or UPDATE would take it for the key of the row to change.
+        if !params.with_pk {
+            tuple.pk = None;
+        }
         Ok(())
     } else {
         Err(DatabaseError::TupleIdNotFound(tuple_id))
