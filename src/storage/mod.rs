@@ -14,6 +14,11 @@
 
 #[cfg(all(not(target_arch = "wasm32"), feature = "lmdb"))]
 pub mod lmdb;
+#[cfg(any(
+    all(not(target_arch = "wasm32"), feature = "lmdb"),
+    feature = "slatedb"
+))]
+pub(crate) mod write_overlay;
 #[cfg(not(feature = "async"))]
 pub mod memory;
 #[cfg(all(not(target_arch = "wasm32"), feature = "rocksdb"))]
@@ -1800,6 +1805,20 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
     fn set(&mut self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError>;
 
     fn remove(&mut self, key: &[u8]) -> Result<(), DatabaseError>;
+
+    /// Records the current state of this transaction so a later
+    /// [`rollback_to_savepoint`](Self::rollback_to_savepoint) can restore it.
+    ///
+    /// Used for opt-in statement-level atomicity (see
+    /// [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)).
+    fn savepoint(&mut self) -> Result<(), DatabaseError>;
+
+    /// Restores this transaction to the most recent [`savepoint`](Self::savepoint) and drops it.
+    fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError>;
+
+    /// Drops the most recent [`savepoint`](Self::savepoint) without restoring, keeping the
+    /// writes made since then.
+    fn release_savepoint(&mut self) -> Result<(), DatabaseError>;
 
     async fn range<'txn, 'key>(
         &'txn self,

@@ -175,6 +175,18 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
     fn foreign_key_creates_index(&self) -> bool {
         false
     }
+
+    /// Whether an `INSERT`, `UPDATE`, `DELETE` or `COPY .. FROM` that fails inside an explicit
+    /// transaction is undone on its own, leaving the transaction open as it was before the
+    /// statement (as in MySQL).
+    ///
+    /// The default implementation returns `false`: a failed write aborts the transaction
+    /// ([`DatabaseError::TransactionAborted`](crate::errors::DatabaseError::TransactionAborted)).
+    /// Returning `true` takes a storage savepoint around each such statement and rolls it back
+    /// on failure, so later statements in the same transaction can continue.
+    fn statement_atomicity(&self) -> bool {
+        false
+    }
 }
 
 /// The types an operator or aggregate is computed in and returns, chosen by a [`SqlDialect`].
@@ -281,6 +293,7 @@ pub trait ErasedSqlDialect: Debug + Send + Sync + 'static {
     fn erased_type_visitor(&self) -> &'static dyn TypeDisplayVisitor;
     fn erased_identity_zero_generates(&self) -> bool;
     fn erased_foreign_key_creates_index(&self) -> bool;
+    fn erased_statement_atomicity(&self) -> bool;
 }
 
 impl<D: SqlDialect> ErasedSqlDialect for D {
@@ -350,6 +363,10 @@ impl<D: SqlDialect> ErasedSqlDialect for D {
 
     fn erased_foreign_key_creates_index(&self) -> bool {
         self.foreign_key_creates_index()
+    }
+
+    fn erased_statement_atomicity(&self) -> bool {
+        self.statement_atomicity()
     }
 }
 
@@ -478,6 +495,10 @@ impl SqlDialect for DynDialect {
 
     fn foreign_key_creates_index(&self) -> bool {
         self.current().erased_foreign_key_creates_index()
+    }
+
+    fn statement_atomicity(&self) -> bool {
+        self.current().erased_statement_atomicity()
     }
 }
 
@@ -1362,6 +1383,183 @@ mod tests {
         ] {
             assert!(sqlite.ddl(sql).await.is_err(), "{sql}");
         }
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct AtomicDialect;
+
+    impl SqlDialect for AtomicDialect {
+        fn name(&self) -> &str {
+            "atomic"
+        }
+
+        fn parse(&self, sql: &str) -> Result<Vec<Statement>, DatabaseError> {
+            GenericSqlDialect::new().parse(sql)
+        }
+
+        fn statement_atomicity(&self) -> bool {
+            true
+        }
+    }
+
+    type Rows = Vec<Vec<DataValue>>;
+
+    async fn transaction_rows<S: Storage, D: SqlDialect>(
+        tx: &mut crate::db::Transaction<'_, S, D>,
+        sql: &str,
+    ) -> Result<Rows, DatabaseError> {
+        let mut iter = tx.run(sql).await?;
+        let mut rows = Vec::new();
+        while let Some(row) = iter.next_tuple(|_, row| row.take_values()).await? {
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
+    /// Runs three failing statements in one transaction and returns what it holds afterwards:
+    /// every `(id, v)` row, then the ids found through the unique index on `v`.
+    async fn after_failed_statements<S: Storage, D: SqlDialect>(
+        db: &mut Database<S, D>,
+    ) -> Result<(Rows, Rows), DatabaseError> {
+        db.ddl("create table t (id int primary key, v int)").await?;
+        db.ddl("create unique index t_v on t (v)").await?;
+        db.run("insert into t values (1, 10)").await?.done().await?;
+
+        let mut tx = db.new_transaction(false)?;
+        // Fails on its third row, a duplicate primary key.
+        assert!(tx
+            .run("insert into t values (2, 20), (3, 30), (1, 99)")
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(!tx.is_aborted());
+        tx.run("insert into t values (4, 40), (5, 50)")
+            .await?
+            .done()
+            .await?;
+        // Fails on the last row (id 5): division by zero, after rewriting row and index of id 4.
+        assert!(tx
+            .run("update t set v = 1000 / (v - 50) where id > 3")
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(!tx.is_aborted());
+        // Fails on its second row after deleting the first.
+        assert!(tx
+            .run("delete from t where 10 / (5 - id) > 0")
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(!tx.is_aborted());
+        tx.commit().await?;
+
+        let mut tx = db.new_transaction(true)?;
+        let rows = transaction_rows(&mut tx, "select id, v from t order by id").await?;
+        let mut by_index = Vec::new();
+        for v in [10, 20, 30, 40, 50, -100] {
+            by_index.extend(
+                transaction_rows(&mut tx, &format!("select id from t where v = {v}")).await?,
+            );
+        }
+        Ok((rows, by_index))
+    }
+
+    #[test]
+    async fn statement_atomicity_undoes_a_failed_statement_only() -> Result<(), DatabaseError> {
+        let ints = |rows: &[&[i32]]| -> Rows {
+            rows.iter()
+                .map(|row| row.iter().map(|v| DataValue::Int32(*v)).collect())
+                .collect()
+        };
+
+        let mut atomic = DataBaseBuilder::path(".")
+            .dialect(AtomicDialect)
+            .build_in_memory()
+            .await?;
+        let (rows, by_index) = after_failed_statements(&mut atomic).await?;
+        assert_eq!(rows, ints(&[&[1, 10], &[4, 40], &[5, 50]]));
+        assert_eq!(by_index, ints(&[&[1], &[4], &[5]]));
+
+        // By default a failed write aborts the transaction (#462).
+        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        generic
+            .ddl("create table t (id int primary key, v int)")
+            .await?;
+        generic
+            .run("insert into t values (1, 10)")
+            .await?
+            .done()
+            .await?;
+        let mut tx = generic.new_transaction(false)?;
+        assert!(tx
+            .run("insert into t values (2, 20), (3, 30), (1, 99)")
+            .await?
+            .done()
+            .await
+            .is_err());
+        assert!(tx.is_aborted());
+        assert!(matches!(
+            tx.run("select id from t").await,
+            Err(DatabaseError::TransactionAborted)
+        ));
+        Ok(())
+    }
+
+    #[cfg(all(feature = "rocksdb", not(feature = "async")))]
+    #[test]
+    fn statement_atomicity_on_rocksdb() -> Result<(), DatabaseError> {
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        let mut db = DataBaseBuilder::path(dir.path())
+            .dialect(AtomicDialect)
+            .build_rocksdb()?;
+        let (rows, by_index) = after_failed_statements(&mut db)?;
+        let ids: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
+        assert_eq!(
+            ids,
+            [1, 4, 5].map(DataValue::Int32).to_vec(),
+            "rows: {rows:?}"
+        );
+        assert_eq!(by_index.len(), 3);
+        Ok(())
+    }
+
+    #[cfg(all(feature = "lmdb", not(feature = "async")))]
+    #[test]
+    fn statement_atomicity_on_lmdb() -> Result<(), DatabaseError> {
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        let mut db = DataBaseBuilder::path(dir.path())
+            .dialect(AtomicDialect)
+            .build_lmdb()?;
+        let (rows, by_index) = after_failed_statements(&mut db)?;
+        let ids: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
+        assert_eq!(
+            ids,
+            [1, 4, 5].map(DataValue::Int32).to_vec(),
+            "rows: {rows:?}"
+        );
+        assert_eq!(by_index.len(), 3);
+        Ok(())
+    }
+
+    #[cfg(all(test, feature = "async", feature = "slatedb"))]
+    #[test]
+    async fn statement_atomicity_on_slatedb() -> Result<(), DatabaseError> {
+        let storage = crate::storage::new_test_storage().await;
+        let mut db = DataBaseBuilder::path(".")
+            .dialect(AtomicDialect)
+            .build_with_storage(storage)?;
+        let (rows, by_index) = after_failed_statements(&mut db).await?;
+        let ids: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
+        assert_eq!(
+            ids,
+            [1, 4, 5].map(DataValue::Int32).to_vec(),
+            "rows: {rows:?}"
+        );
+        assert_eq!(by_index.len(), 3);
         Ok(())
     }
 

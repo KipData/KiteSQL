@@ -935,6 +935,12 @@ impl<'a, 't, T: StorageTransaction + 'a> ExecArena<'a, 't, T> {
     pub(crate) fn take_ddl_apply(&mut self) -> Vec<DDLApply> {
         std::mem::take(&mut self.ddl_apply)
     }
+
+    pub(crate) fn transaction_mut(&mut self) -> &mut T {
+        // SAFETY: the execution holds the only reference to the transaction while its storage
+        // iterators, which borrow it, are released.
+        unsafe { &mut *self.transaction.0 }
+    }
 }
 
 impl<'c, 'a, 't, T: StorageTransaction + 'a> ExecContext<'c, 'a, 't, T> {

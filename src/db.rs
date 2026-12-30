@@ -726,6 +726,7 @@ where
         transaction,
         &mut executor,
         &mut plan_arena,
+        false,
     )
     .await?;
 
@@ -740,10 +741,22 @@ async fn start_execution_inner<'a, 'p, T: StorageTransaction + 'p, A: MetaArena 
     transaction: &'a mut T,
     executor: &mut Executor<'p>,
     plan_arena: &mut ExecMetaArena<A>,
+    statement_savepoint: bool,
 ) -> Result<ExecArena<'p, 'a, T>, DatabaseError>
 where
     'p: 'a,
 {
+    if statement_savepoint {
+        return start_execution_with_savepoint(
+            table_cache,
+            functions,
+            cte_max_recursion_depth,
+            transaction,
+            executor,
+            plan_arena,
+        )
+        .await;
+    }
     let stamp = statement_stamp(transaction, executor.plan())?;
     let iters = executor.buffer.iter_slots(executor.iters());
     let mut arena = ExecArena::new(table_cache, functions, transaction)
@@ -753,6 +766,49 @@ where
     executor.start(&mut arena, plan_arena).await?;
 
     Ok(arena)
+}
+
+/// Separate from [`start_execution_inner`] so the common path keeps a small future; nested
+/// scalar queries otherwise overflow the default test stack when the savepoint error path is
+/// compiled into every execution.
+#[inline(never)]
+#[maybe_async]
+async fn start_execution_with_savepoint<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p>(
+    table_cache: &'p TableCache,
+    functions: FunctionRegistries<'p>,
+    cte_max_recursion_depth: Option<usize>,
+    transaction: &'a mut T,
+    executor: &mut Executor<'p>,
+    plan_arena: &mut ExecMetaArena<A>,
+) -> Result<ExecArena<'p, 'a, T>, DatabaseError>
+where
+    'p: 'a,
+{
+    transaction.savepoint()?;
+    let stamp = statement_stamp(transaction, executor.plan())?;
+    let iters = executor.buffer.iter_slots(executor.iters());
+    let mut arena = ExecArena::new(table_cache, functions, transaction)
+        .with_iters(iters)
+        .with_cte_max_recursion_depth(cte_max_recursion_depth);
+    executor.buffer.set_statement_stamp(stamp);
+    if let Err(err) = executor.start(&mut arena, plan_arena).await {
+        arena.release_iters(Some(&mut executor.buffer));
+        arena.transaction_mut().rollback_to_savepoint()?;
+        return Err(err);
+    }
+    Ok(arena)
+}
+
+/// Whether a write statement run inside an explicit transaction takes a storage savepoint so that
+/// a failure undoes only that statement (see [`SqlDialect::statement_atomicity`]).
+pub(crate) fn statement_savepoint(dialect: &impl SqlDialect, plan: &LogicalPlan) -> bool {
+    let writes_rows = match &plan.operator {
+        Operator::Insert(_) | Operator::Update(_) | Operator::Delete(_) => true,
+        #[cfg(feature = "copy")]
+        Operator::CopyFromFile(_) => true,
+        _ => false,
+    };
+    writes_rows && dialect.statement_atomicity()
 }
 
 pub(crate) struct State<S, D> {
@@ -974,15 +1030,34 @@ impl<S: Storage, D: SqlDialect> State<S, D> {
         'txn: 'p,
         'p: 'a,
     {
-        start_execution(
+        self.execute_with_savepoint(transaction, executor, plan_arena, false)
+            .await
+    }
+
+    pub(crate) async fn execute_with_savepoint<'a, 'p, 'txn, A: MetaArena + 'p>(
+        &'p self,
+        transaction: &'a mut S::TransactionType<'txn>,
+        mut executor: Executor<'p>,
+        plan_arena: A,
+        statement_savepoint: bool,
+    ) -> Result<Execution<'a, 'p, A, S::TransactionType<'txn>>, DatabaseError>
+    where
+        S: 'txn,
+        'txn: 'p,
+        'p: 'a,
+    {
+        let mut plan_arena = ExecMetaArena::new(plan_arena);
+        let arena = start_execution_inner(
             self.table_cache(),
             self.functions(),
             self.cte_max_recursion_depth,
             transaction,
-            executor,
-            plan_arena,
+            &mut executor,
+            &mut plan_arena,
+            statement_savepoint,
         )
-        .await
+        .await?;
+        Ok((plan_arena, (executor, arena)))
     }
 
     pub(crate) async fn execute_mut<'a, 'txn, A, F>(
@@ -1883,7 +1958,9 @@ impl<S: Storage> ResultIter for DatabaseIter<'_, S> {
 
 /// Explicit transaction handle created by [`Database::new_transaction`].
 ///
-/// A failed write statement aborts the transaction; it then only accepts a rollback.
+/// A failed write statement aborts the transaction; it then only accepts a rollback. Dialects
+/// that opt into [`SqlDialect::statement_atomicity`] undo only the failed statement and leave
+/// the transaction open.
 pub struct Transaction<'a, S: Storage + 'a, D: SqlDialect = GenericSqlDialect> {
     pub(crate) inner: S::TransactionType<'a>,
     pub(crate) state: &'a State<S, D>,
@@ -1937,15 +2014,22 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
             ));
         }
         let writes = !executor.plan().command_type().is_read_only();
-        let (arena, executor) = match self.state.execute(&mut self.inner, executor, arena).await {
-            Ok(execution) => execution,
-            Err(err) => {
-                self.aborted |= writes;
-                return Err(err);
-            }
-        };
+        let savepoint = statement_savepoint(self.state.dialect(), executor.plan());
+        let (arena, executor) =
+            match self
+                .state
+                .execute_with_savepoint(&mut self.inner, executor, arena, savepoint)
+                .await
+            {
+                Ok(execution) => execution,
+                Err(err) => {
+                    self.aborted |= writes && !savepoint;
+                    return Err(err);
+                }
+            };
         Ok(TransactionIter::new(arena, executor)
-            .abort_on_error(writes.then_some(&mut self.aborted)))
+            .statement_savepoint(savepoint)
+            .abort_on_error((writes && !savepoint).then_some(&mut self.aborted)))
     }
 
     #[cfg(feature = "orm")]
@@ -1966,6 +2050,7 @@ struct TransactionGuard<'a, 'p, T: StorageTransaction + 'p> {
     arena: ExecArena<'p, 'a, T>,
     active: bool,
     aborted: Option<&'a mut bool>,
+    statement_savepoint: bool,
 }
 
 impl<T: StorageTransaction> TransactionGuard<'_, '_, T> {
@@ -1976,6 +2061,22 @@ impl<T: StorageTransaction> TransactionGuard<'_, '_, T> {
         }
         self.active = false;
         self.arena.release_iters(buffer);
+    }
+
+    fn release_statement_savepoint(&mut self) -> Result<(), DatabaseError> {
+        if !self.statement_savepoint {
+            return Ok(());
+        }
+        self.statement_savepoint = false;
+        self.arena.transaction_mut().release_savepoint()
+    }
+
+    fn rollback_statement_savepoint(&mut self) -> Result<(), DatabaseError> {
+        if !self.statement_savepoint {
+            return Ok(());
+        }
+        self.statement_savepoint = false;
+        self.arena.transaction_mut().rollback_to_savepoint()
     }
 }
 
@@ -2005,11 +2106,14 @@ impl<'p, T: StorageTransaction + 'p> TransactionGuard<'_, 'p, T> {
             }
             Ok(false) => {
                 self.finish(Some(&mut executor.buffer));
+                self.release_statement_savepoint()?;
                 Ok(None)
             }
             Err(err) => {
                 self.finish(Some(&mut executor.buffer));
-                if let Some(aborted) = self.aborted.as_deref_mut() {
+                if self.statement_savepoint {
+                    self.rollback_statement_savepoint()?;
+                } else if let Some(aborted) = self.aborted.as_deref_mut() {
                     *aborted = true;
                 }
                 Err(err)
@@ -2021,6 +2125,7 @@ impl<'p, T: StorageTransaction + 'p> TransactionGuard<'_, 'p, T> {
 impl<T: StorageTransaction> Drop for TransactionGuard<'_, '_, T> {
     fn drop(&mut self) {
         self.finish(None);
+        let _ = self.release_statement_savepoint();
     }
 }
 
@@ -2046,6 +2151,7 @@ impl<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p> TransactionIter<'a, 
                 arena,
                 active: true,
                 aborted: None,
+                statement_savepoint: false,
             },
             executor,
             plan_arena,
@@ -2054,6 +2160,11 @@ impl<'a, 'p, T: StorageTransaction + 'p, A: MetaArena + 'p> TransactionIter<'a, 
 
     pub(crate) fn abort_on_error(mut self, aborted: Option<&'a mut bool>) -> Self {
         self.guard.aborted = aborted;
+        self
+    }
+
+    pub(crate) fn statement_savepoint(mut self, enabled: bool) -> Self {
+        self.guard.statement_savepoint = enabled;
         self
     }
 
