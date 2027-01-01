@@ -14,7 +14,6 @@
 
 use crate::errors::DatabaseError;
 use crate::storage::table_codec::Bytes;
-use crate::storage::write_overlay::{OverlayRangeIter, WriteOverlayStack};
 use crate::storage::{
     bounds_contain, bytes_bound_as_slice, InnerIter, KeyValueRef, Storage, StorageTransaction,
     TransactionIsolationLevel,
@@ -149,7 +148,6 @@ impl Storage for LmdbStorage {
             tx,
             db: self.db,
             statements: 0,
-            overlays: WriteOverlayStack::default(),
         })
     }
 
@@ -181,9 +179,6 @@ pub struct LmdbTransaction<'env> {
     tx: LmdbTxn<'env>,
     db: Database,
     statements: u64,
-    /// Local write overlays used as savepoints; LMDB nested transactions would also work, but
-    /// they conflict with Rust lifetimes of cursors held on the parent.
-    overlays: WriteOverlayStack,
 }
 
 /// Read transactions do not take LMDB's single-writer lock.
@@ -225,12 +220,8 @@ impl<'env> LmdbTxn<'env> {
 }
 
 pub struct LmdbIter<'txn> {
-    inner: LmdbIterInner<'txn>,
-}
-
-enum LmdbIterInner<'txn> {
-    Cursor { cursor: RoCursor<'txn>, scan: Scan },
-    Overlay(OverlayRangeIter),
+    cursor: RoCursor<'txn>,
+    scan: Scan,
 }
 
 struct Scan {
@@ -331,17 +322,11 @@ impl Scan {
 
 impl InnerIter for LmdbIter<'_> {
     fn try_next(&mut self) -> Result<Option<KeyValueRef<'_>>, DatabaseError> {
-        match &mut self.inner {
-            LmdbIterInner::Cursor { cursor, scan } => scan.next(cursor),
-            LmdbIterInner::Overlay(iter) => iter.try_next(),
-        }
+        self.scan.next(&self.cursor)
     }
 
     fn recycle(self, pool: &mut BytesPool) {
-        match self.inner {
-            LmdbIterInner::Cursor { scan, .. } => scan.recycle(pool),
-            LmdbIterInner::Overlay(iter) => iter.recycle(pool),
-        }
+        self.scan.recycle(pool);
     }
 }
 
@@ -394,9 +379,6 @@ impl StorageTransaction for LmdbTransaction<'_> {
         &'a self,
         key: &[u8],
     ) -> Result<Option<Self::BorrowedBytes<'a>>, DatabaseError> {
-        if let Some(value) = self.overlays.get(key) {
-            return Ok(value);
-        }
         match self.tx.get(self.db, key) {
             Ok(value) => Ok(Some(value)),
             Err(lmdb::Error::NotFound) => Ok(None),
@@ -417,9 +399,6 @@ impl StorageTransaction for LmdbTransaction<'_> {
         cursor: &Self::PointCursor<'a>,
         key: &[u8],
     ) -> Result<Option<Self::BorrowedBytes<'a>>, DatabaseError> {
-        if let Some(value) = self.overlays.get(key) {
-            return Ok(value);
-        }
         match cursor.get(Some(key), None, lmdb_sys::MDB_SET) {
             Ok((_, value)) => Ok(Some(value)),
             Err(lmdb::Error::NotFound) => Ok(None),
@@ -428,9 +407,6 @@ impl StorageTransaction for LmdbTransaction<'_> {
     }
 
     fn set(&mut self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        if !self.overlays.is_empty() {
-            return self.overlays.set(key, value);
-        }
         self.tx
             .writable()?
             .put(self.db, &key, &value, lmdb::WriteFlags::empty())?;
@@ -438,42 +414,10 @@ impl StorageTransaction for LmdbTransaction<'_> {
     }
 
     fn remove(&mut self, key: &[u8]) -> Result<(), DatabaseError> {
-        if !self.overlays.is_empty() {
-            return self.overlays.remove(key);
-        }
         match self.tx.writable()?.del(self.db, &key, None) {
             Ok(()) | Err(lmdb::Error::NotFound) => Ok(()),
             Err(err) => Err(err.into()),
         }
-    }
-
-    fn savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.overlays.push();
-        Ok(())
-    }
-
-    fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.overlays.pop()
-    }
-
-    fn release_savepoint(&mut self) -> Result<(), DatabaseError> {
-        let Some(overlay) = self.overlays.release()? else {
-            return Ok(());
-        };
-        for (key, value) in overlay {
-            match value {
-                Some(value) => {
-                    self.tx
-                        .writable()?
-                        .put(self.db, &key, &value, WriteFlags::empty())?;
-                }
-                None => match self.tx.writable()?.del(self.db, &key, None) {
-                    Ok(()) | Err(lmdb::Error::NotFound) => {}
-                    Err(err) => return Err(err.into()),
-                },
-            }
-        }
-        Ok(())
     }
 
     fn range<'txn, 'key>(
@@ -482,7 +426,10 @@ impl StorageTransaction for LmdbTransaction<'_> {
         max: Bound<&'key [u8]>,
         pool: &mut BytesPool,
     ) -> Result<Self::IterType<'txn>, DatabaseError> {
-        self.range_inner(min, max, false, pool)
+        Ok(LmdbIter {
+            cursor: self.tx.open_ro_cursor(self.db)?,
+            scan: Scan::new(min, max, false, pool),
+        })
     }
 
     fn range_rev<'txn, 'key>(
@@ -491,7 +438,10 @@ impl StorageTransaction for LmdbTransaction<'_> {
         max: Bound<&'key [u8]>,
         pool: &mut BytesPool,
     ) -> Result<Self::RevIterType<'txn>, DatabaseError> {
-        self.range_inner(min, max, true, pool)
+        Ok(LmdbIter {
+            cursor: self.tx.open_ro_cursor(self.db)?,
+            scan: Scan::new(min, max, true, pool),
+        })
     }
 
     fn remove_range(
@@ -500,20 +450,6 @@ impl StorageTransaction for LmdbTransaction<'_> {
         max: Bound<&[u8]>,
         pool: &mut BytesPool,
     ) -> Result<(), DatabaseError> {
-        if !self.overlays.is_empty() {
-            let mut keys = Vec::new();
-            {
-                let mut iter = self.range(min, max, pool)?;
-                while let Some((key, _)) = iter.try_next()? {
-                    keys.push(key.to_vec());
-                }
-                iter.recycle(pool);
-            }
-            for key in keys {
-                self.remove(&key)?;
-            }
-            return Ok(());
-        }
         let mut cursor = self.tx.writable()?.open_rw_cursor(self.db)?;
         let mut scan = Scan::new(min, max, false, pool);
         while scan.next(&cursor)?.is_some() {
@@ -524,55 +460,13 @@ impl StorageTransaction for LmdbTransaction<'_> {
     }
 
     fn commit(self) -> Result<(), DatabaseError> {
-        let LmdbTransaction {
-            mapped,
-            tx,
-            overlays,
-            ..
-        } = self;
-        debug_assert!(
-            overlays.is_empty(),
-            "release or roll back savepoints before commit"
-        );
-        drop(overlays);
+        let LmdbTransaction { mapped, tx, .. } = self;
         drop(mapped);
         match tx {
             LmdbTxn::Ro(tx) => tx.commit()?,
             LmdbTxn::Rw(tx) => tx.commit()?,
         }
         Ok(())
-    }
-}
-
-impl LmdbTransaction<'_> {
-    fn range_inner<'txn>(
-        &'txn self,
-        min: Bound<&[u8]>,
-        max: Bound<&[u8]>,
-        reverse: bool,
-        pool: &mut BytesPool,
-    ) -> Result<LmdbIter<'txn>, DatabaseError> {
-        if self.overlays.is_empty() {
-            return Ok(LmdbIter {
-                inner: LmdbIterInner::Cursor {
-                    cursor: self.tx.open_ro_cursor(self.db)?,
-                    scan: Scan::new(min, max, reverse, pool),
-                },
-            });
-        }
-        let cursor = self.tx.open_ro_cursor(self.db)?;
-        let mut scan = Scan::new(min, max, false, pool);
-        let mut base = std::collections::BTreeMap::new();
-        while let Some((key, value)) = scan.next(&cursor)? {
-            base.insert(key.to_vec(), Some(value.to_vec()));
-        }
-        scan.recycle(pool);
-        let merged = self.overlays.merge_into(base);
-        Ok(LmdbIter {
-            inner: LmdbIterInner::Overlay(OverlayRangeIter::from_merged(
-                merged, min, max, reverse, pool,
-            )),
-        })
     }
 }
 

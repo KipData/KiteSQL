@@ -29,10 +29,6 @@
 //! fails, and the transaction must be retried.
 
 use crate::errors::DatabaseError;
-use crate::storage::write_overlay::{OverlayRangeIter, WriteOverlayStack};
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use crate::storage::{
     EmptyStorageMetrics, InnerIter, KeyValueRef, Storage, StorageTransaction,
     TransactionIsolationLevel,
@@ -334,7 +330,6 @@ impl Storage for SlateDbStorage {
             await_durable: self.await_durable,
             scan_options: self.scan_options,
             statements: 0,
-            overlays: WriteOverlayStack::default(),
         })
     }
 }
@@ -344,47 +339,21 @@ pub struct SlateDbTransaction {
     await_durable: bool,
     scan_options: SlateDbScanOptions,
     statements: u64,
-    /// SlateDB 0.18 has no savepoints; overlays stand in for them.
-    overlays: WriteOverlayStack,
 }
 
 pub struct SlateDbIter {
     iter: DbIterator,
     // The entry returned last, which the returned slices borrow.
     current: Option<KeyValue>,
-    overlay_entries: Vec<(Vec<u8>, Vec<u8>)>,
-    overlay_index: usize,
-    use_overlay: bool,
 }
 
 impl InnerIter for SlateDbIter {
     async fn try_next(&mut self) -> Result<Option<KeyValueRef<'_>>, DatabaseError> {
-        if self.use_overlay {
-            return Ok(self.next_overlay());
-        }
         self.current = self.iter.next().await?;
         Ok(self
             .current
             .as_ref()
             .map(|entry| (entry.key.as_ref(), entry.value.as_ref())))
-    }
-
-    fn recycle(self, pool: &mut BytesPool) {
-        if self.use_overlay {
-            for (key, value) in self.overlay_entries {
-                pool.recycle_buffer(key);
-                pool.recycle_buffer(value);
-            }
-        }
-    }
-}
-
-impl SlateDbIter {
-    #[inline(never)]
-    fn next_overlay(&mut self) -> Option<KeyValueRef<'_>> {
-        let (key, value) = self.overlay_entries.get(self.overlay_index)?;
-        self.overlay_index += 1;
-        Some((key.as_slice(), value.as_slice()))
     }
 }
 
@@ -414,33 +383,6 @@ impl SlateDbTransaction {
         Ok(SlateDbIter {
             iter: self.txn.scan_with_options(range, &options).await?,
             current: None,
-            overlay_entries: Vec::new(),
-            overlay_index: 0,
-            use_overlay: false,
-        })
-    }
-
-    /// Boxed so awaiting it from [`range`] / [`range_rev`] does not enlarge those futures with
-    /// the merge-loop state machine (nested scalar-query views overflow the default test stack).
-    fn range_with_overlays<'a>(
-        &'a self,
-        min: Bound<&'a [u8]>,
-        max: Bound<&'a [u8]>,
-        reverse: bool,
-        pool: &'a mut BytesPool,
-    ) -> Pin<Box<dyn Future<Output = Result<SlateDbIter, DatabaseError>> + Send + 'a>> {
-        Box::pin(async move {
-            let mut base = BTreeMap::new();
-            let mut iter = self.scan(min, max, IterationOrder::Ascending).await?;
-            while let Some((key, value)) = iter.try_next().await? {
-                base.insert(key.to_vec(), Some(value.to_vec()));
-            }
-            let merged = self.overlays.merge_into(base);
-            let overlay = OverlayRangeIter::from_merged(merged, min, max, reverse, pool);
-            iter.overlay_entries = overlay.entries;
-            iter.overlay_index = 0;
-            iter.use_overlay = true;
-            Ok(iter)
         })
     }
 }
@@ -483,77 +425,36 @@ impl StorageTransaction for SlateDbTransaction {
     }
 
     async fn get_borrowed(&self, key: &[u8]) -> Result<Option<Bytes>, DatabaseError> {
-        if let Some(value) = self.overlays.get(key) {
-            return Ok(value.map(Bytes::copy_from_slice));
-        }
         Ok(self.txn.get(key).await?)
     }
 
     fn set(&mut self, key: &[u8], value: &[u8]) -> Result<(), DatabaseError> {
-        if !self.overlays.is_empty() {
-            return self.overlays.set(key, value);
-        }
         Ok(self.txn.put(key, value)?)
     }
 
     fn remove(&mut self, key: &[u8]) -> Result<(), DatabaseError> {
-        if !self.overlays.is_empty() {
-            return self.overlays.remove(key);
-        }
         Ok(self.txn.delete(key)?)
-    }
-
-    fn savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.overlays.push();
-        Ok(())
-    }
-
-    fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.overlays.pop()
-    }
-
-    fn release_savepoint(&mut self) -> Result<(), DatabaseError> {
-        let Some(overlay) = self.overlays.release()? else {
-            return Ok(());
-        };
-        for (key, value) in overlay {
-            match value {
-                Some(value) => self.txn.put(&key, &value)?,
-                None => self.txn.delete(&key)?,
-            }
-        }
-        Ok(())
     }
 
     async fn range(
         &self,
         min: Bound<&[u8]>,
         max: Bound<&[u8]>,
-        pool: &mut BytesPool,
+        _pool: &mut BytesPool,
     ) -> Result<SlateDbIter, DatabaseError> {
-        if self.overlays.is_empty() {
-            return self.scan(min, max, IterationOrder::Ascending).await;
-        }
-        self.range_with_overlays(min, max, false, pool).await
+        self.scan(min, max, IterationOrder::Ascending).await
     }
 
     async fn range_rev(
         &self,
         min: Bound<&[u8]>,
         max: Bound<&[u8]>,
-        pool: &mut BytesPool,
+        _pool: &mut BytesPool,
     ) -> Result<SlateDbIter, DatabaseError> {
-        if self.overlays.is_empty() {
-            return self.scan(min, max, IterationOrder::Descending).await;
-        }
-        self.range_with_overlays(min, max, true, pool).await
+        self.scan(min, max, IterationOrder::Descending).await
     }
 
     async fn commit(self) -> Result<(), DatabaseError> {
-        debug_assert!(
-            self.overlays.is_empty(),
-            "release or roll back savepoints before commit"
-        );
         let handle = self.txn.commit().await?;
         if let (Some(handle), true) = (handle, self.await_durable) {
             handle.await_durable().await?;

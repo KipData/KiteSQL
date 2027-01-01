@@ -86,7 +86,7 @@ impl<'p> Program<'p> {
             ));
         }
         let writes = !self.read_only();
-        let savepoint = statement_savepoint(transaction.state.dialect(), self.executor.plan());
+        let savepoint = statement_savepoint(transaction.state.dialect(), self.executor.plan(), &transaction.inner);
         let arena = match start_execution_inner(
             transaction.state.table_cache(),
             transaction.state.functions(),

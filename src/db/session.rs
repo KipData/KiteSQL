@@ -18,8 +18,9 @@ use super::*;
 ///
 /// Outside a transaction each statement commits on its own, as with [`Database::run`]; inside
 /// one, statements run as with [`Transaction::run`]. A failed write aborts the transaction
-/// unless the dialect undoes failed statements
-/// (see [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)).
+/// unless the dialect opts into
+/// [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)
+/// and the storage supports savepoints.
 /// DDL and `ANALYZE` still go through [`Database::ddl`]/[`Database::analyze`].
 /// `COMMIT`/`ROLLBACK` without a transaction do nothing, and dropping the session rolls back.
 /// Nested `BEGIN` follows [`SqlDialect::begin_commits_active_transaction`]. With

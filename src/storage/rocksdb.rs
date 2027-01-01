@@ -605,6 +605,10 @@ macro_rules! impl_transaction {
                 Ok(())
             }
 
+            fn supports_savepoints(&self) -> bool {
+                true
+            }
+
             fn savepoint(&mut self) -> Result<(), DatabaseError> {
                 self.tx.set_savepoint();
                 Ok(())

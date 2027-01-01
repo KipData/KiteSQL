@@ -52,7 +52,6 @@ impl Storage for MemoryStorage {
         Ok(MemoryTransaction {
             inner: self.inner.clone(),
             statements: self.statements.clone(),
-            savepoints: Vec::new(),
         })
     }
 }
@@ -60,7 +59,6 @@ impl Storage for MemoryStorage {
 pub struct MemoryTransaction {
     inner: Rc<RefCell<BTreeMap<Vec<u8>, Vec<u8>>>>,
     statements: Rc<Cell<u64>>,
-    savepoints: Vec<BTreeMap<Vec<u8>, Vec<u8>>>,
 }
 
 pub struct MemoryIter<'txn> {
@@ -212,28 +210,6 @@ impl StorageTransaction for MemoryTransaction {
     fn remove(&mut self, key: &[u8]) -> Result<(), DatabaseError> {
         self.inner.borrow_mut().remove(key);
         Ok(())
-    }
-
-    fn savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.savepoints.push(self.inner.borrow().clone());
-        Ok(())
-    }
-
-    fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError> {
-        let snapshot = self.savepoints.pop().ok_or_else(|| {
-            DatabaseError::UnsupportedStmt("no savepoint to release or roll back".into())
-        })?;
-        *self.inner.borrow_mut() = snapshot;
-        Ok(())
-    }
-
-    fn release_savepoint(&mut self) -> Result<(), DatabaseError> {
-        self.savepoints
-            .pop()
-            .map(|_| ())
-            .ok_or_else(|| {
-                DatabaseError::UnsupportedStmt("no savepoint to release or roll back".into())
-            })
     }
 
     fn range<'txn, 'key>(

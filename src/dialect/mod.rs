@@ -176,14 +176,15 @@ pub trait SqlDialect: Debug + Send + Sync + 'static {
         false
     }
 
-    /// Whether an `INSERT`, `UPDATE`, `DELETE` or `COPY .. FROM` that fails inside an explicit
-    /// transaction is undone on its own, leaving the transaction open as it was before the
-    /// statement (as in MySQL).
+    /// When `true`, a failed INSERT / UPDATE / DELETE / COPY FROM inside an explicit
+    /// transaction undoes only that statement if the storage
+    /// [`supports_savepoints`](crate::storage::StorageTransaction::supports_savepoints),
+    /// leaving the transaction open (as in MySQL).
     ///
-    /// The default implementation returns `false`: a failed write aborts the transaction
+    /// The default is `false`: a failed write aborts the transaction
     /// ([`DatabaseError::TransactionAborted`](crate::errors::DatabaseError::TransactionAborted)).
-    /// Returning `true` takes a storage savepoint around each such statement and rolls it back
-    /// on failure, so later statements in the same transaction can continue.
+    /// On storages without native savepoints the hook has no effect and that abort
+    /// behaviour still applies.
     fn statement_atomicity(&self) -> bool {
         false
     }
@@ -509,7 +510,7 @@ mod tests {
     use crate::ast::{Expr, Value, ValueWithSpan};
     use crate::db::{DataBaseBuilder, Database};
     use crate::parser::DataTypeMapper;
-    use crate::storage::Storage;
+    use crate::storage::{Storage, StorageTransaction};
     use crate::types::value::DataValue;
     use sqlparser::ast::DataType;
 
@@ -1403,8 +1404,10 @@ mod tests {
         }
     }
 
+    #[cfg(all(feature = "rocksdb", not(feature = "async")))]
     type Rows = Vec<Vec<DataValue>>;
 
+    #[cfg(all(feature = "rocksdb", not(feature = "async")))]
     async fn transaction_rows<S: Storage, D: SqlDialect>(
         tx: &mut crate::db::Transaction<'_, S, D>,
         sql: &str,
@@ -1419,6 +1422,7 @@ mod tests {
 
     /// Runs three failing statements in one transaction and returns what it holds afterwards:
     /// every `(id, v)` row, then the ids found through the unique index on `v`.
+    #[cfg(all(feature = "rocksdb", not(feature = "async")))]
     async fn after_failed_statements<S: Storage, D: SqlDialect>(
         db: &mut Database<S, D>,
     ) -> Result<(Rows, Rows), DatabaseError> {
@@ -1468,33 +1472,12 @@ mod tests {
         Ok((rows, by_index))
     }
 
-    #[test]
-    async fn statement_atomicity_undoes_a_failed_statement_only() -> Result<(), DatabaseError> {
-        let ints = |rows: &[&[i32]]| -> Rows {
-            rows.iter()
-                .map(|row| row.iter().map(|v| DataValue::Int32(*v)).collect())
-                .collect()
-        };
-
-        let mut atomic = DataBaseBuilder::path(".")
-            .dialect(AtomicDialect)
-            .build_in_memory()
-            .await?;
-        let (rows, by_index) = after_failed_statements(&mut atomic).await?;
-        assert_eq!(rows, ints(&[&[1, 10], &[4, 40], &[5, 50]]));
-        assert_eq!(by_index, ints(&[&[1], &[4], &[5]]));
-
-        // By default a failed write aborts the transaction (#462).
-        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
-        generic
-            .ddl("create table t (id int primary key, v int)")
-            .await?;
-        generic
-            .run("insert into t values (1, 10)")
-            .await?
-            .done()
-            .await?;
-        let mut tx = generic.new_transaction(false)?;
+    async fn assert_failed_write_aborts<S: Storage, D: SqlDialect>(
+        db: &mut Database<S, D>,
+    ) -> Result<(), DatabaseError> {
+        db.ddl("create table t (id int primary key, v int)").await?;
+        db.run("insert into t values (1, 10)").await?.done().await?;
+        let mut tx = db.new_transaction(false)?;
         assert!(tx
             .run("insert into t values (2, 20), (3, 30), (1, 99)")
             .await?
@@ -1506,6 +1489,28 @@ mod tests {
             tx.run("select id from t").await,
             Err(DatabaseError::TransactionAborted)
         ));
+        Ok(())
+    }
+
+    /// Storages without native savepoints ignore `statement_atomicity` and keep #462.
+    #[test]
+    async fn statement_atomicity_ignored_without_storage_savepoints() -> Result<(), DatabaseError> {
+        let mut atomic = DataBaseBuilder::path(".")
+            .dialect(AtomicDialect)
+            .build_in_memory()
+            .await?;
+        assert_failed_write_aborts(&mut atomic).await?;
+
+        let mut generic = DataBaseBuilder::path(".").build_in_memory().await?;
+        assert_failed_write_aborts(&mut generic).await?;
+
+        // Default StorageTransaction savepoint methods reject when unsupported.
+        let storage = crate::storage::new_test_storage().await;
+        let mut txn = storage.transaction()?;
+        assert!(!txn.supports_savepoints());
+        assert!(txn.savepoint().is_err());
+        assert!(txn.rollback_to_savepoint().is_err());
+        assert!(txn.release_savepoint().is_err());
         Ok(())
     }
 
@@ -1524,43 +1529,56 @@ mod tests {
             "rows: {rows:?}"
         );
         assert_eq!(by_index.len(), 3);
+
+        // Without the dialect opt-in, RocksDB still aborts on a failed write (#462).
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        let mut generic = DataBaseBuilder::path(dir.path()).build_rocksdb()?;
+        assert_failed_write_aborts(&mut generic)?;
+
+        // Prepared programs take the same savepoint around a failed write.
+        let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
+        let mut db = DataBaseBuilder::path(dir.path())
+            .dialect(AtomicDialect)
+            .build_rocksdb()?;
+        db.ddl("create table p (id int primary key)")?;
+        db.run("insert into p values (1)")?.done()?;
+        let mut insert = db.program_sql(
+            "insert into p values ($1)",
+            &[(1, crate::types::LogicalType::Integer)],
+        )?;
+        let mut tx = db.new_transaction(false)?;
+        assert!(insert
+            .execute(&mut tx, [(1, DataValue::Int32(1).into())])?
+            .done()
+            .is_err());
+        assert!(!tx.is_aborted());
+        insert
+            .execute(&mut tx, [(1, DataValue::Int32(2).into())])?
+            .done()?;
+        tx.commit()?;
+        let mut tx = db.new_transaction(true)?;
+        let rows = transaction_rows(&mut tx, "select id from p order by id")?;
+        assert_eq!(
+            rows,
+            [[1], [2]].map(|ids| ids.map(DataValue::Int32).to_vec()).to_vec()
+        );
+
+        // DynDialect forwards statement_atomicity to the current dialect.
+        let mut dialect = DynDialect::new();
+        dialect.register(AtomicDialect);
+        assert!(dialect.switch("atomic"));
+        assert!(dialect.statement_atomicity());
         Ok(())
     }
 
     #[cfg(all(feature = "lmdb", not(feature = "async")))]
     #[test]
-    fn statement_atomicity_on_lmdb() -> Result<(), DatabaseError> {
+    fn statement_atomicity_ignored_on_lmdb() -> Result<(), DatabaseError> {
         let dir = tempfile::TempDir::new().expect("unable to create a temporary directory");
         let mut db = DataBaseBuilder::path(dir.path())
             .dialect(AtomicDialect)
             .build_lmdb()?;
-        let (rows, by_index) = after_failed_statements(&mut db)?;
-        let ids: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
-        assert_eq!(
-            ids,
-            [1, 4, 5].map(DataValue::Int32).to_vec(),
-            "rows: {rows:?}"
-        );
-        assert_eq!(by_index.len(), 3);
-        Ok(())
-    }
-
-    #[cfg(all(test, feature = "async", feature = "slatedb"))]
-    #[test]
-    async fn statement_atomicity_on_slatedb() -> Result<(), DatabaseError> {
-        let storage = crate::storage::new_test_storage().await;
-        let mut db = DataBaseBuilder::path(".")
-            .dialect(AtomicDialect)
-            .build_with_storage(storage)?;
-        let (rows, by_index) = after_failed_statements(&mut db).await?;
-        let ids: Vec<_> = rows.iter().map(|row| row[0].clone()).collect();
-        assert_eq!(
-            ids,
-            [1, 4, 5].map(DataValue::Int32).to_vec(),
-            "rows: {rows:?}"
-        );
-        assert_eq!(by_index.len(), 3);
-        Ok(())
+        assert_failed_write_aborts(&mut db)
     }
 
     #[cfg(feature = "sqlite-parser")]

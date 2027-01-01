@@ -801,14 +801,21 @@ where
 
 /// Whether a write statement run inside an explicit transaction takes a storage savepoint so that
 /// a failure undoes only that statement (see [`SqlDialect::statement_atomicity`]).
-pub(crate) fn statement_savepoint(dialect: &impl SqlDialect, plan: &LogicalPlan) -> bool {
+///
+/// Requires both the dialect opt-in and [`StorageTransaction::supports_savepoints`]; otherwise
+/// a failed write still aborts the transaction (#462).
+pub(crate) fn statement_savepoint(
+    dialect: &impl SqlDialect,
+    plan: &LogicalPlan,
+    txn: &impl StorageTransaction,
+) -> bool {
     let writes_rows = match &plan.operator {
         Operator::Insert(_) | Operator::Update(_) | Operator::Delete(_) => true,
         #[cfg(feature = "copy")]
         Operator::CopyFromFile(_) => true,
         _ => false,
     };
-    writes_rows && dialect.statement_atomicity()
+    writes_rows && dialect.statement_atomicity() && txn.supports_savepoints()
 }
 
 pub(crate) struct State<S, D> {
@@ -1960,7 +1967,7 @@ impl<S: Storage> ResultIter for DatabaseIter<'_, S> {
 ///
 /// A failed write statement aborts the transaction; it then only accepts a rollback. Dialects
 /// that opt into [`SqlDialect::statement_atomicity`] undo only the failed statement and leave
-/// the transaction open.
+/// the transaction open when the storage [`supports_savepoints`](StorageTransaction::supports_savepoints).
 pub struct Transaction<'a, S: Storage + 'a, D: SqlDialect = GenericSqlDialect> {
     pub(crate) inner: S::TransactionType<'a>,
     pub(crate) state: &'a State<S, D>,
@@ -2014,7 +2021,7 @@ impl<'a, 'txn, S: Storage, D: SqlDialect> BindSource for &'a mut Transaction<'tx
             ));
         }
         let writes = !executor.plan().command_type().is_read_only();
-        let savepoint = statement_savepoint(self.state.dialect(), executor.plan());
+        let savepoint = statement_savepoint(self.state.dialect(), executor.plan(), &self.inner);
         let (arena, executor) =
             match self
                 .state
