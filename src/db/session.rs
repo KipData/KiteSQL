@@ -17,12 +17,16 @@ use super::*;
 /// Runs SQL with `BEGIN`/`START TRANSACTION`, `COMMIT` and `ROLLBACK` as statements.
 ///
 /// Outside a transaction each statement commits on its own, as with [`Database::run`]; inside
-/// one, statements run as with [`Transaction::run`]. DDL and `ANALYZE` still go through
-/// [`Database::ddl`]/[`Database::analyze`]. `COMMIT`/`ROLLBACK` without a transaction do
-/// nothing, and dropping the session rolls back. Nested `BEGIN` follows
-/// [`SqlDialect::begin_commits_active_transaction`]. With `SET autocommit = 0`, which needs a
-/// dialect that parses it, a statement outside a transaction opens one that stays open until
-/// `COMMIT` or `ROLLBACK`, and `SET autocommit = 1` commits it.
+/// one, statements run as with [`Transaction::run`]. A failed write aborts the transaction
+/// unless the dialect opts into
+/// [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)
+/// and the storage supports savepoints.
+/// DDL and `ANALYZE` still go through [`Database::ddl`]/[`Database::analyze`].
+/// `COMMIT`/`ROLLBACK` without a transaction do nothing, and dropping the session rolls back.
+/// Nested `BEGIN` follows [`SqlDialect::begin_commits_active_transaction`]. With
+/// `SET autocommit = 0`, which needs a dialect that parses it, a statement outside a
+/// transaction opens one that stays open until `COMMIT` or `ROLLBACK`, and `SET autocommit = 1`
+/// commits it.
 ///
 /// While a transaction is open, send every statement through the session: on single-writer
 /// storage such as LMDB, writing through the [`Database`] on the same thread waits for it.

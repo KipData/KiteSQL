@@ -605,6 +605,26 @@ macro_rules! impl_transaction {
                 Ok(())
             }
 
+            fn supports_savepoints(&self) -> bool {
+                true
+            }
+
+            fn savepoint(&mut self) -> Result<(), DatabaseError> {
+                self.tx.set_savepoint();
+                Ok(())
+            }
+
+            fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError> {
+                self.tx.rollback_to_savepoint()?;
+                Ok(())
+            }
+
+            fn release_savepoint(&mut self) -> Result<(), DatabaseError> {
+                // rocksdb's C API exposes set/rollback but not pop for transactions; leaving the
+                // marker is correct, and commit discards the stack.
+                Ok(())
+            }
+
             // Tips: rocksdb has weak support for `Include` and `Exclude`, so precision will be lost
             #[inline]
             fn range<'a, 'key>(

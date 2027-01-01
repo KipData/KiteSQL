@@ -1801,6 +1801,39 @@ pub trait StorageTransaction: Sized + MaybeSend + MaybeSync + MaybeStatic {
 
     fn remove(&mut self, key: &[u8]) -> Result<(), DatabaseError>;
 
+    /// Whether [`savepoint`](Self::savepoint) is implemented by the storage engine.
+    ///
+    /// When `false` (the default), a dialect that opts into
+    /// [`SqlDialect::statement_atomicity`](crate::dialect::SqlDialect::statement_atomicity)
+    /// still gets the #462 behaviour: a failed write aborts the whole transaction.
+    fn supports_savepoints(&self) -> bool {
+        false
+    }
+
+    /// Marks a point that [`rollback_to_savepoint`](Self::rollback_to_savepoint) can restore.
+    ///
+    /// Only call this when [`supports_savepoints`](Self::supports_savepoints) is true.
+    fn savepoint(&mut self) -> Result<(), DatabaseError> {
+        Err(DatabaseError::UnsupportedStmt(
+            "storage does not support savepoints".into(),
+        ))
+    }
+
+    /// Restores this transaction to the most recent [`savepoint`](Self::savepoint) and drops it.
+    fn rollback_to_savepoint(&mut self) -> Result<(), DatabaseError> {
+        Err(DatabaseError::UnsupportedStmt(
+            "storage does not support savepoints".into(),
+        ))
+    }
+
+    /// Drops the most recent [`savepoint`](Self::savepoint) without restoring, keeping the
+    /// writes made since then.
+    fn release_savepoint(&mut self) -> Result<(), DatabaseError> {
+        Err(DatabaseError::UnsupportedStmt(
+            "storage does not support savepoints".into(),
+        ))
+    }
+
     async fn range<'txn, 'key>(
         &'txn self,
         min: Bound<&'key [u8]>,

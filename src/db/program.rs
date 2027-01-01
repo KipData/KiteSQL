@@ -86,6 +86,7 @@ impl<'p> Program<'p> {
             ));
         }
         let writes = !self.read_only();
+        let savepoint = statement_savepoint(transaction.state.dialect(), self.executor.plan(), &transaction.inner);
         let arena = match start_execution_inner(
             transaction.state.table_cache(),
             transaction.state.functions(),
@@ -93,12 +94,13 @@ impl<'p> Program<'p> {
             &mut transaction.inner,
             &mut self.executor,
             &mut self.arena,
+            savepoint,
         )
         .await
         {
             Ok(arena) => arena,
             Err(err) => {
-                transaction.aborted |= writes;
+                transaction.aborted |= writes && !savepoint;
                 return Err(err);
             }
         };
@@ -106,7 +108,8 @@ impl<'p> Program<'p> {
             guard: TransactionGuard {
                 arena,
                 active: true,
-                aborted: writes.then_some(&mut transaction.aborted),
+                aborted: (writes && !savepoint).then_some(&mut transaction.aborted),
+                statement_savepoint: savepoint,
             },
             program: self,
         })
